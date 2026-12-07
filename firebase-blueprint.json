@@ -1,0 +1,336 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile and listening preferences stored per authenticated account.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "accentColor": {
+          "type": "string",
+          "enum": ["amber", "crimson", "cobalt", "emerald", "violet"]
+        },
+        "preferredLanguages": {
+          "type": "array",
+          "description": "Up to 12 preferred music languages."
+        },
+        "explicitFilter": {
+          "type": "boolean"
+        },
+        "audioQuality": {
+          "type": "string",
+          "enum": ["standard", "high", "lossless"]
+        },
+        "crossfadeSeconds": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "displayName", "theme", "accentColor", "explicitFilter", "audioQuality", "crossfadeSeconds", "createdAt", "updatedAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "User-curated custom music playlist synchronized to Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "trackIds": {
+          "type": "array",
+          "description": "Ordered list of up to 100 track IDs."
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Bounded list of up to 100 compact track metadata objects."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "description", "trackIds", "tracks", "createdAt", "updatedAt"]
+    },
+    "LikedTrack": {
+      "title": "LikedTrack",
+      "description": "A track favorited by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["audius", "itunes", "jamendo", "youtube", "saavn", "local"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "duration": {
+          "type": "number"
+        },
+        "playbackRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "isExplicit": {
+          "type": "boolean"
+        },
+        "isDownloadable": {
+          "type": "boolean"
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "trackId", "provider", "title", "artist", "duration", "playbackRef", "addedAt"]
+    },
+    "SavedAlbum": {
+      "title": "SavedAlbum",
+      "description": "An album saved to the user's library.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "albumId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["audius", "itunes", "jamendo", "youtube", "saavn", "local"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "language": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "albumId", "provider", "title", "artist", "savedAt"]
+    },
+    "FavoriteArtist": {
+      "title": "FavoriteArtist",
+      "description": "An artist followed or favorited by the user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "artistId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["audius", "itunes", "jamendo", "youtube", "saavn", "local"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "genre": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "artistId", "provider", "name", "savedAt"]
+    },
+    "HistoryEntry": {
+      "title": "HistoryEntry",
+      "description": "A listening history record for recently played tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["audius", "itunes", "jamendo", "youtube", "saavn", "local"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "artist": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "album": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "artwork": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "duration": {
+          "type": "number"
+        },
+        "playbackRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1200
+        },
+        "playedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "trackId", "provider", "title", "artist", "duration", "playbackRef", "playedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and playback preferences owned strictly by userId."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Custom playlists created by userId."
+    },
+    "/users/{userId}/likedTracks/{trackId}": {
+      "schema": { "$ref": "#/entities/LikedTrack" },
+      "description": "Favorited tracks saved by userId."
+    },
+    "/users/{userId}/savedAlbums/{albumId}": {
+      "schema": { "$ref": "#/entities/SavedAlbum" },
+      "description": "Albums saved by userId."
+    },
+    "/users/{userId}/favoriteArtists/{artistId}": {
+      "schema": { "$ref": "#/entities/FavoriteArtist" },
+      "description": "Artists favorited by userId."
+    },
+    "/users/{userId}/history/{historyId}": {
+      "schema": { "$ref": "#/entities/HistoryEntry" },
+      "description": "Recently played listening history entries for userId."
+    }
+  }
+}

@@ -1,0 +1,397 @@
+export type MusicProviderId =
+  | 'saavn'
+  | 'audius'
+  | 'itunes'
+  | 'jamendo'
+  | 'youtube'
+  | 'deezer'
+  | 'local'
+  | 'addon'
+  | 'webdav';
+
+export type PlaybackSourceStatus = 'full-audio' | 'official-video' | 'preview-only' | 'unavailable';
+
+export type AudioCodec =
+  | 'FLAC'
+  | 'ALAC'
+  | 'WAV'
+  | 'AAC'
+  | 'MP3'
+  | 'OPUS'
+  | 'OGG'
+  | 'UNKNOWN';
+
+export interface AudioStreamInfo {
+  codec: AudioCodec;
+  container?: string;
+  bitrateKbps?: number;
+  sampleRateHz?: number;
+  bitDepth?: number;
+  channels?: number;
+  isLossless: boolean;
+  sourceId: string;
+  sourceName: string;
+  matchConfidence?: number; // 0 - 1
+  matchReason?: string;
+  verifiedByHeader?: boolean;
+}
+
+export type SourceHealthState =
+  | 'connected'
+  | 'checking'
+  | 'no_matching_track'
+  | 'unavailable'
+  | 'invalid_manifest'
+  | 'auth_required'
+  | 'unsupported_format';
+
+export type AudioSourceType = 'builtin' | 'local' | 'addon' | 'webdav' | 'smb';
+
+export interface AudioSourceCapabilities {
+  supportsSearch: boolean;
+  supportsFullPlayback: boolean;
+  supportsLossless: boolean;
+  supportsDownloads: boolean;
+  supportsRangeRequests: boolean;
+  supportedFormats: AudioCodec[];
+  maxQualityLabel: string;
+  requiresAuth: boolean;
+}
+
+export interface AddonSettingSchema {
+  key: string;
+  label: string;
+  type: 'select' | 'boolean' | 'text';
+  options?: { value: string; label: string }[];
+  defaultValue?: string | boolean;
+  description?: string;
+}
+
+export interface AddonManifest {
+  id: string;
+  name: string;
+  version: string;
+  description?: string;
+  icon?: string;
+  resources: string[];
+  formats?: string[];
+  quality?: string;
+  allowDownloads?: boolean;
+  requiresAuth?: boolean;
+  authHeaderName?: string;
+  searchPath?: string;
+  streamPathTemplate?: string;
+  settings?: AddonSettingSchema[];
+}
+
+export interface CustomAddonConfig {
+  id: string;
+  baseUrl: string;
+  manifestUrl: string;
+  name: string;
+  version: string;
+  description?: string;
+  icon?: string;
+  authToken?: string;
+  authHeaderName?: string;
+  allowDownloads: boolean;
+  supportedFormats: AudioCodec[];
+  maxQualityLabel: string;
+  requiresAuth: boolean;
+  searchPath: string;
+  streamPathTemplate?: string;
+  settingsSchema?: AddonSettingSchema[];
+  addedAt: number;
+}
+
+export interface WebDavSourceConfig {
+  id: string;
+  name: string;
+  baseUrl: string;
+  username?: string;
+  password?: string;
+  musicPath?: string;
+  allowDownloads: boolean;
+  addedAt: number;
+}
+
+export interface AudioSourceDescriptor {
+  id: string;
+  name: string;
+  type: AudioSourceType;
+  description: string;
+  iconKey: string;
+  enabled: boolean;
+  priority: number;
+  health: SourceHealthState;
+  healthMessage: string;
+  lastCheckedAt?: number;
+  capabilities: AudioSourceCapabilities;
+  removable?: boolean;
+  configurable?: boolean;
+  baseUrl?: string;
+  version?: string;
+  settingsSchema?: AddonSettingSchema[];
+}
+
+export interface SourceResolutionAttempt {
+  sourceId: string;
+  sourceName: string;
+  status: SourceHealthState;
+  message: string;
+  confidence?: number;
+  latencyMs?: number;
+  codec?: AudioCodec;
+  bitrateKbps?: number;
+  isLossless?: boolean;
+}
+
+export interface ResolvedStreamCandidate {
+  sourceId: string;
+  sourceName: string;
+  provider: MusicProviderId;
+  track: Track;
+  audioInfo: AudioStreamInfo;
+  confidence: number;
+  qualityScore: number;
+}
+
+export interface TrackCapabilities {
+  audioOnly: boolean;
+  requiresVisibleVideo: boolean;
+  supportsEqualizer: boolean;
+  supportsVisualizer: boolean;
+  supportsCrossfade: boolean;
+  supportsPlaybackSpeed: boolean;
+  supportsOfflineDownload: boolean;
+  isPreviewOnly: boolean;
+  qualityLabel: string;
+}
+
+export interface Track {
+  id: string;
+  provider: MusicProviderId;
+  title: string;
+  artist: string;
+  album: string;
+  artwork: string;
+  duration: number; // seconds
+  playbackRef: string; // direct audio URL, stream proxy ticket URL, YouTube videoId, or IndexedDB local key
+  downloadUrl?: string;
+  externalUrl?: string;
+  genre?: string;
+  language?: string;
+  releaseYear?: string;
+  isrc?: string;
+  videoId?: string;
+  sourceId?: string;
+  sourceName?: string;
+  audioInfo?: AudioStreamInfo;
+  isExplicit?: boolean;
+  isDownloadable?: boolean;
+  isOfflineCached?: boolean;
+  playbackStatus?: PlaybackSourceStatus;
+  capabilities: TrackCapabilities;
+}
+
+export interface OfficialVideoCandidate {
+  videoId: string;
+  title: string;
+  artist: string;
+  duration: number;
+  artwork: string;
+}
+
+export interface ResolvedPlaybackPayload {
+  resolved: boolean;
+  sourceType: PlaybackSourceStatus;
+  track: Track | null;
+  audioInfo?: AudioStreamInfo | null;
+  sourceId?: string;
+  sourceName?: string;
+  candidates?: ResolvedStreamCandidate[];
+  attempts?: SourceResolutionAttempt[];
+  officialVideoCandidate?: OfficialVideoCandidate | null;
+  qualityUpgradeAvailable?: boolean;
+  reason?: string;
+}
+
+export interface ArtistSummary {
+  id: string;
+  provider: MusicProviderId;
+  name: string;
+  artwork: string;
+  genre?: string;
+  followerCount?: number;
+  signatureUrl?: string;
+}
+
+export interface AlbumSummary {
+  id: string;
+  provider: MusicProviderId;
+  title: string;
+  artist: string;
+  artwork: string;
+  releaseYear?: string;
+  trackCount?: number;
+  language?: string;
+}
+
+export interface Playlist {
+  id: string;
+  name: string;
+  description: string;
+  artwork?: string;
+  tracks: Track[];
+  createdAt: number;
+  updatedAt: number;
+  isSystemMix?: boolean;
+}
+
+export interface LyricWord {
+  time: number;
+  endTime?: number;
+  text: string;
+}
+
+export interface LyricLine {
+  time: number;
+  endTime?: number;
+  text: string;
+  words?: LyricWord[];
+}
+
+export type LyricsProviderId =
+  | 'lrc_red'
+  | 'lyricsplus'
+  | 'unison'
+  | 'lrclib'
+  | 'netease'
+  | 'kugou'
+  | 'youtube_music'
+  | 'youtube_captions'
+  | 'better_lyrics'
+  | 'paxsenix'
+  | 'simpmusic'
+  | 'binilyrics';
+
+export type LyricsSyncType = 'syllable' | 'word' | 'line' | 'plain' | 'none';
+
+export interface LyricsProviderResult {
+  providerId: LyricsProviderId;
+  providerName: string;
+  status: 'found' | 'not_found' | 'error' | 'auth_required';
+  syncType: LyricsSyncType;
+  lineCount: number;
+  lines: LyricLine[];
+  plainLyrics?: string;
+  attribution?: string;
+  errorMessage?: string;
+  requiresAuth?: boolean;
+}
+
+export interface LyricsPayload {
+  status: 'synced' | 'plain' | 'unavailable';
+  source: string;
+  sourceLabel?: string;
+  selectedMode?: 'auto' | LyricsProviderId;
+  syncType?: LyricsSyncType;
+  attribution?: string;
+  lines: LyricLine[];
+  plainLyrics?: string;
+  hasWordTimestamps?: boolean;
+  message?: string;
+  providers?: LyricsProviderResult[];
+}
+
+export interface ProviderStatus {
+  id: MusicProviderId | 'youtube_music' | 'gemini' | 'lrclib' | 'firebase';
+  name: string;
+  configured: boolean;
+  mode: 'active' | 'optional-unconfigured';
+  description: string;
+}
+
+export interface HomeFeedPayload {
+  trending: Track[];
+  recommended: Track[];
+  featuredAlbums: AlbumSummary[];
+  popularArtists: ArtistSummary[];
+  discoverNew: Track[];
+  dailyMixes: {
+    id: string;
+    title: string;
+    subtitle: string;
+    artwork: string;
+    tracks: Track[];
+  }[];
+  languageCollections: {
+    language: string;
+    label: string;
+    tracks: Track[];
+  }[];
+  providerErrors?: { provider: string; message: string }[];
+}
+
+export interface SearchResponsePayload {
+  query: string;
+  filter: string;
+  tracks: Track[];
+  artists: ArtistSummary[];
+  albums: AlbumSummary[];
+  videos: Track[];
+  suggestions: string[];
+  providerErrors?: { provider: string; message: string }[];
+}
+
+export interface AiDiscoveryResponse {
+  playlistTitle: string;
+  mood: string;
+  summary: string;
+  intents: string[];
+  tracks: Track[];
+  providerNotes?: string[];
+}
+
+export type ThemeMode = 'dark' | 'light' | 'amoled';
+export type AccentKey = 'amber' | 'crimson' | 'cobalt' | 'emerald' | 'violet';
+export type GlassIntensity = 'subtle' | 'balanced' | 'rich';
+export type RepeatMode = 'off' | 'queue' | 'track';
+export type AudioQualityPreference = 'standard' | 'high' | 'lossless';
+
+export interface EqualizerBand {
+  frequency: number;
+  label: string;
+  gain: number; // -12 to +12 dB
+}
+
+export interface UserPreferences {
+  theme: ThemeMode;
+  accentColor: AccentKey;
+  glassIntensity: GlassIntensity;
+  blurIntensity: number; // 0 - 28 px
+  dynamicArtworkColors: boolean;
+  audioQuality: AudioQualityPreference;
+  crossfadeSeconds: number; // 0 - 12
+  gaplessPlayback: boolean;
+  preferredLanguages: string[];
+  explicitFilter: boolean;
+  eqEnabled: boolean;
+  eqPreset: string;
+  eqBands: number[]; // 5 bands: 60, 230, 910, 3600, 14000 Hz
+  bassBoost: number; // 0 - 12 dB
+  cloudSyncEnabled: boolean;
+  reduceMotion: boolean;
+  lyricsOffsetMs?: number;
+  hideLyricsPreview?: boolean;
+  romanizedLyrics?: boolean;
+  musicRegion?: string;
+  lyricsAutoSelect?: boolean;
+  lyricsSourceOrder?: LyricsProviderId[];
+  disabledLyricsProviders?: LyricsProviderId[];
+  audioSourceOrder?: string[];
+  disabledAudioSources?: string[];
+  customAudioAddons?: CustomAddonConfig[];
+  webdavSources?: WebDavSourceConfig[];
+  sourceConfigs?: Record<string, Record<string, string | boolean>>;
+}

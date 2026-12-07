@@ -1,0 +1,6 @@
+{
+  "name": "WaveChord",
+  "description": "High-fidelity multi-provider music streaming, local audio library, synchronized lyrics, and Gemini-powered music discovery application.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

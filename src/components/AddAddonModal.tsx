@@ -45,6 +45,7 @@ export const AddAddonModal: React.FC<AddAddonModalProps> = ({
     message: string;
     latencyMs?: number;
   } | null>(null);
+  const [iconFailed, setIconFailed] = useState(false);
 
   // Sync initial URL if passed
   useEffect(() => {
@@ -58,6 +59,7 @@ export const AddAddonModal: React.FC<AddAddonModalProps> = ({
     if (!isOpen) {
       setError(null);
       setValidatedData(null);
+      setIconFailed(false);
       setIsConnecting(false);
       setIsSaving(false);
     }
@@ -102,10 +104,14 @@ export const AddAddonModal: React.FC<AddAddonModalProps> = ({
       const latencyMs = Date.now() - startTime;
 
       if (!res.ok || !json?.ok || !json.addon) {
+        if (json?.health === 'auth_required') {
+          setShowAuthOptions(true);
+        }
         setError(json?.message || 'Manifest validation failed. Check the URL and try again.');
         return;
       }
 
+      setIconFailed(false);
       setValidatedData({
         addon: json.addon as CustomAddonConfig,
         manifest: json.manifest as AddonManifest,
@@ -295,8 +301,18 @@ export const AddAddonModal: React.FC<AddAddonModalProps> = ({
           {validatedData && (
             <div className="rounded-2xl bg-emerald-500/10 border border-emerald-500/30 p-4 space-y-3 text-xs animate-in fade-in duration-150">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-emerald-400 font-semibold min-w-0">
-                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <div className="flex items-center gap-2.5 text-emerald-400 font-semibold min-w-0">
+                  {validatedData.addon.icon && !iconFailed ? (
+                    <img
+                      src={validatedData.addon.icon}
+                      alt={validatedData.addon.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => setIconFailed(true)}
+                      className="w-6 h-6 rounded-lg object-cover border border-white/15 shrink-0 bg-zinc-800"
+                    />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                  )}
                   <span className="truncate">{validatedData.addon.name}</span>
                   <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 shrink-0">
                     v{validatedData.manifest.version}

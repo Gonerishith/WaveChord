@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowUpRight,
   Bookmark,
   CheckCircle2,
   Loader2,
@@ -120,7 +121,7 @@ export const SearchView: React.FC = () => {
       } finally {
         setLoading(false);
       }
-    }, 350);
+    }, 300);
 
     return () => {
       window.clearTimeout(timer);
@@ -171,29 +172,32 @@ export const SearchView: React.FC = () => {
     };
   };
 
+  const isSearching = query.trim().length > 0;
+
   return (
-    <div className="space-y-5 pb-12">
-      {/* Top Pill Search Input + Profile Ring */}
-      <div className="flex items-center gap-3 pt-1">
+    <div className="space-y-4 pb-28 pt-2 px-4 max-w-4xl mx-auto w-full bg-black text-white min-h-screen">
+      {/* Top Search Bar + Profile Ring */}
+      <div className="flex items-center gap-3">
         <div className="relative flex-1">
-          <SearchIcon className="w-[18px] h-[18px] text-zinc-500 dark:text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <SearchIcon className="w-4 h-4 text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Artists, Songs, Lyrics and More"
             aria-label="Artists, Songs, Lyrics and More"
-            className="w-full h-11 rounded-full wc-card-surface backdrop-blur-xl pl-11 pr-11 text-[15px] text-zinc-900 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none focus:border-zinc-400 dark:focus:border-white/25 transition-colors"
+            className="w-full h-12 rounded-full bg-zinc-900/80 dark:bg-zinc-900/90 border border-white/10 backdrop-blur-2xl pl-11 pr-11 text-[15px] text-white placeholder:text-zinc-400 focus:outline-none focus:border-white/30 transition-all shadow-lg"
+            autoFocus
           />
           {loading ? (
-            <Loader2 className="w-4 h-4 text-zinc-500 dark:text-zinc-300 animate-spin absolute right-4 top-1/2 -translate-y-1/2" />
+            <Loader2 className="w-4 h-4 text-zinc-300 animate-spin absolute right-4 top-1/2 -translate-y-1/2" />
           ) : (
             query && (
               <button
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Clear search"
-                className="p-1.5 rounded-full text-zinc-500 hover:text-zinc-900 dark:hover:text-white absolute right-2.5 top-1/2 -translate-y-1/2"
+                className="p-1.5 rounded-full text-zinc-400 hover:text-white absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -205,7 +209,7 @@ export const SearchView: React.FC = () => {
           type="button"
           onClick={() => (user ? setActiveSection('settings') : setAuthModalOpen(true))}
           aria-label={user ? 'Account settings' : 'Sign in'}
-          className="w-10 h-10 rounded-full bg-zinc-900/[0.06] dark:bg-white/[0.08] border border-zinc-900/10 dark:border-white/14 backdrop-blur-md flex items-center justify-center text-zinc-700 dark:text-zinc-200 overflow-hidden shrink-0"
+          className="w-11 h-11 rounded-full bg-white/[0.08] border border-white/14 backdrop-blur-md flex items-center justify-center text-zinc-200 overflow-hidden shrink-0 shadow-md hover:bg-white/[0.12] transition-colors"
         >
           {user?.photoURL ? (
             <img
@@ -220,84 +224,68 @@ export const SearchView: React.FC = () => {
         </button>
       </div>
 
-      {/* 3-Segment Capsule Switcher (Catalog | Library | Sources) */}
-      <div
-        role="tablist"
-        aria-label="Search scope"
-        className="grid grid-cols-3 rounded-full wc-card-surface backdrop-blur-xl p-1"
-      >
-        {(
-          [
-            { id: 'catalog', label: 'Catalog' },
-            { id: 'library', label: 'Library' },
-            { id: 'sources', label: 'Sources' },
-          ] as const
-        ).map((seg) => {
-          const active = scope === seg.id;
-          return (
-            <button
-              key={seg.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setScope(seg.id)}
-              className={`py-2 rounded-full text-sm font-semibold transition-all whitespace-nowrap ${
-                active
-                  ? 'bg-white dark:bg-white/[0.16] text-zinc-950 dark:text-white shadow-sm'
-                  : 'text-zinc-600 dark:text-zinc-300 hover:text-zinc-950 dark:hover:text-white'
-              }`}
-            >
-              {seg.label}
-            </button>
-          );
-        })}
-      </div>
+      {/* 3-Segment Capsule Switcher (Hidden during active search suggestion state, matching BitChord reference) */}
+      {!isSearching && (
+        <div
+          role="tablist"
+          aria-label="Search scope"
+          className="grid grid-cols-3 rounded-full bg-zinc-900/90 border border-white/10 backdrop-blur-2xl p-1"
+        >
+          {(
+            [
+              { id: 'catalog', label: 'YouTube' },
+              { id: 'library', label: 'Library' },
+              { id: 'sources', label: 'Addons' },
+            ] as const
+          ).map((seg) => {
+            const active = scope === seg.id;
+            return (
+              <button
+                key={seg.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setScope(seg.id)}
+                className={`py-2.5 rounded-full text-xs font-bold tracking-wide transition-all whitespace-nowrap ${
+                  active
+                    ? 'bg-white/15 text-white shadow-md'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                {seg.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* SCOPE 1: CATALOG */}
       {scope === 'catalog' && (
         <>
-          {/* Filter & Language Bar (shown when querying) */}
-          {query.trim() && (
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+          {/* Filter Bar (shown when querying) */}
+          {isSearching && (
+            <div className="flex items-center justify-between gap-3 pt-1">
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                 {CATALOG_FILTERS.map((f) => (
                   <button
                     key={f.id}
                     type="button"
                     onClick={() => setFilter(f.id)}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       filter === f.id
-                        ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
-                        : 'bg-zinc-900/[0.05] dark:bg-white/[0.06] text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                        ? 'bg-white text-black font-bold'
+                        : 'bg-white/[0.08] text-zinc-300 hover:bg-white/[0.12] hover:text-white'
                     }`}
                   >
                     {f.label}
                   </button>
                 ))}
               </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                <label htmlFor="search-lang-select" className="text-xs text-zinc-500 whitespace-nowrap">
-                  Language
-                </label>
-                <select
-                  id="search-lang-select"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  className="rounded-full wc-card-surface px-3 py-1.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 focus:outline-none focus:border-amber-500"
-                >
-                  {LANGUAGES.map((lang) => (
-                    <option key={lang} value={lang}>
-                      {lang}
-                    </option>
-                  ))}
-                </select>
-              </div>
             </div>
           )}
 
           {error && (
-            <div className="flex items-center gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-700 dark:text-rose-200">
+            <div className="flex items-center gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-200">
               <AlertCircle className="w-5 h-5 shrink-0" />
               <span>{error}</span>
             </div>
@@ -308,7 +296,7 @@ export const SearchView: React.FC = () => {
               {results.providerErrors.map((pe, idx) => (
                 <div
                   key={idx}
-                  className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200"
+                  className="flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
                 >
                   <AlertCircle className="w-4 h-4 shrink-0" />
                   <span>
@@ -320,24 +308,24 @@ export const SearchView: React.FC = () => {
           )}
 
           {/* Empty Query: Recent searches vertical list with thumbnails & individual X remove */}
-          {!query.trim() && (
-            <div className="space-y-8 pt-1">
+          {!isSearching && (
+            <div className="space-y-6 pt-2">
               {recentSearches.length > 0 && (
-                <section className="space-y-2">
+                <section className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <h2 className="font-display text-lg font-bold tracking-tight text-zinc-900 dark:text-white">
+                    <h2 className="text-[17px] font-bold tracking-tight text-white">
                       Recent searches
                     </h2>
                     <button
                       type="button"
                       onClick={clearRecentSearches}
-                      className="text-sm font-medium text-zinc-500 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white px-2 py-1"
+                      className="text-sm font-medium text-zinc-400 hover:text-white px-2 py-1 transition-colors"
                     >
                       Clear
                     </button>
                   </div>
 
-                  <div className="divide-y divide-zinc-200/60 dark:divide-white/[0.06]">
+                  <div className="divide-y divide-white/[0.06]">
                     {recentSearches.map((item) => {
                       const meta = recentArtworkFor(item);
                       return (
@@ -355,10 +343,10 @@ export const SearchView: React.FC = () => {
                               iconSize={18}
                             />
                             <div className="min-w-0 flex-1">
-                              <p className="text-[15px] font-semibold text-zinc-900 dark:text-white truncate">
+                              <p className="text-[15px] font-semibold text-white truncate">
                                 {item}
                               </p>
-                              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                              <p className="text-xs text-zinc-400 truncate mt-0.5">
                                 {meta.subtitle}
                               </p>
                             </div>
@@ -367,7 +355,7 @@ export const SearchView: React.FC = () => {
                             type="button"
                             onClick={() => removeRecentSearch(item)}
                             aria-label={`Remove ${item} from recent searches`}
-                            className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 dark:hover:text-white shrink-0"
+                            className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-white shrink-0 transition-colors"
                           >
                             <X className="w-4 h-4" />
                           </button>
@@ -378,22 +366,22 @@ export const SearchView: React.FC = () => {
                 </section>
               )}
 
-              <section className="space-y-3">
+              <section className="space-y-3 pt-2">
                 <div className="space-y-0.5">
-                  <h2 className="font-display text-base font-bold text-zinc-900 dark:text-white">
-                    Browse genres &amp; regional scenes
+                  <h2 className="text-base font-bold text-white">
+                    Explore genres &amp; worldwide scenes
                   </h2>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Search songs, movie soundtracks like Taxiwaala, or Telugu, Hindi &amp; global artists for full-length playback.
+                  <p className="text-xs text-zinc-400">
+                    Discover Indian regional hits, global pop, soundtracks, and independent releases.
                   </p>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                   {QUICK_GENRES.map((genre) => (
                     <button
                       key={genre}
                       type="button"
                       onClick={() => setQuery(genre)}
-                      className="rounded-xl wc-card-surface px-4 py-3.5 text-left text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:border-amber-500/50 transition-colors"
+                      className="rounded-xl bg-zinc-900/80 border border-white/10 px-4 py-3.5 text-left text-sm font-semibold text-zinc-100 hover:border-white/30 hover:bg-zinc-900 transition-all shadow-sm"
                     >
                       {genre}
                     </button>
@@ -403,42 +391,45 @@ export const SearchView: React.FC = () => {
             </div>
           )}
 
-          {/* Live Catalog Results */}
-          {results && query.trim() && (
-            <div className="space-y-8">
-              {results.suggestions.length > 0 && (
-                <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                  <span className="text-xs text-zinc-500 shrink-0">Related:</span>
-                  {results.suggestions.slice(0, 6).map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setQuery(s)}
-                      className="px-3 py-1 rounded-full border border-zinc-900/10 dark:border-white/12 bg-zinc-900/[0.03] dark:bg-white/[0.04] text-xs text-zinc-600 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-zinc-100 whitespace-nowrap shrink-0"
-                    >
-                      {s}
-                    </button>
+          {/* Active Query: Live Suggestions & Direct Results matching BitChord reference */}
+          {isSearching && (
+            <div className="space-y-6 pt-1">
+              {/* Live Query Suggestions (matching screenshot 2 with magnifying glass on left and diagonal arrow on right) */}
+              {results?.suggestions && results.suggestions.length > 0 && (
+                <div className="divide-y divide-white/[0.06]">
+                  {results.suggestions.slice(0, 4).map((s) => (
+                    <div key={s} className="flex items-center justify-between py-3 group">
+                      <button
+                        type="button"
+                        onClick={() => setQuery(s)}
+                        className="flex items-center gap-3.5 flex-1 min-w-0 text-left"
+                      >
+                        <SearchIcon className="w-4 h-4 text-zinc-400 shrink-0" />
+                        <span className="text-[15px] font-medium text-white truncate flex-1">
+                          {s}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setQuery(s);
+                        }}
+                        aria-label={`Fill query ${s}`}
+                        className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-white shrink-0 transition-colors"
+                      >
+                        <ArrowUpRight className="w-4 h-4" />
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}
 
+              {/* Direct Music Results */}
               {(filter === 'all' || filter === 'songs' || filter === 'videos') && (
                 <section className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                      {filter === 'videos' ? 'Official music videos' : 'Tracks'}
-                    </h2>
-                    <span className="text-xs text-zinc-500 tabular-nums">
-                      {results.tracks.length} results
-                    </span>
-                  </div>
-
-                  {results.tracks.length === 0 ? (
-                    <p className="rounded-2xl wc-card-surface p-8 text-center text-sm text-zinc-500">
-                      No playable tracks found for &ldquo;{query}&rdquo;. Try another title, artist, or language filter.
-                    </p>
-                  ) : (
-                    <div className="rounded-2xl wc-card-surface p-2 divide-y divide-zinc-900/[0.06] dark:divide-white/[0.06]">
+                  {results?.tracks && results.tracks.length > 0 && (
+                    <div className="rounded-2xl bg-zinc-950 p-1 divide-y divide-white/[0.06]">
                       {results.tracks.map((track, idx) => (
                         <TrackRow key={track.id} track={track} index={idx} contextQueue={results.tracks} />
                       ))}
@@ -447,30 +438,30 @@ export const SearchView: React.FC = () => {
                 </section>
               )}
 
-              {filter === 'all' && results.videos.length > 0 && (
+              {filter === 'all' && results?.videos && results.videos.length > 0 && (
                 <section className="space-y-3">
                   <div className="flex items-center gap-2">
                     <Video className="w-4 h-4 text-zinc-400" />
-                    <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                      Music videos (YouTube)
+                    <h2 className="text-base font-semibold text-white">
+                      Music videos
                     </h2>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     {results.videos.slice(0, 6).map((vid) => (
                       <button
                         key={vid.id}
                         type="button"
                         onClick={() => playTrack(vid, results.videos)}
-                        className="group rounded-2xl wc-card-surface overflow-hidden text-left hover:border-amber-500/50 transition-colors"
+                        className="group rounded-2xl bg-zinc-900/80 border border-white/10 overflow-hidden text-left hover:border-white/30 transition-all"
                       >
                         <div className="aspect-video w-full overflow-hidden">
                           <Artwork src={vid.artwork} alt={vid.title} className="w-full h-full" rounded="rounded-none" />
                         </div>
                         <div className="p-3">
-                          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-1">
+                          <p className="text-sm font-semibold text-white line-clamp-1">
                             {vid.title}
                           </p>
-                          <p className="text-xs text-zinc-500 mt-0.5 truncate">{vid.artist}</p>
+                          <p className="text-xs text-zinc-400 mt-0.5 truncate">{vid.artist}</p>
                         </div>
                       </button>
                     ))}
@@ -478,39 +469,39 @@ export const SearchView: React.FC = () => {
                 </section>
               )}
 
-              {(filter === 'all' || filter === 'artists') && results.artists.length > 0 && (
+              {(filter === 'all' || filter === 'artists') && results?.artists && results.artists.length > 0 && (
                 <section className="space-y-3">
-                  <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                  <h2 className="text-base font-semibold text-white">
                     Artists
                   </h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
                     {results.artists.slice(0, 5).map((artist) => {
                       const followed = isArtistFavorited(artist.id);
                       return (
                         <div
                           key={artist.id}
-                          className="flex flex-col items-center text-center gap-2.5 p-3.5 rounded-2xl wc-card-surface"
+                          className="flex flex-col items-center text-center gap-2.5 p-3.5 rounded-2xl bg-zinc-900/80 border border-white/10"
                         >
                           <button
                             type="button"
                             onClick={() => navigateToArtist({ name: artist.name, artwork: artist.artwork })}
-                            className="w-20 h-20 rounded-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+                            className="w-20 h-20 rounded-full overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50"
                           >
                             <Artwork src={artist.artwork} alt={artist.name} className="w-20 h-20" rounded="rounded-full" />
                           </button>
                           <p
                             onClick={() => navigateToArtist({ name: artist.name, artwork: artist.artwork })}
-                            className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate w-full cursor-pointer hover:underline"
+                            className="text-sm font-semibold text-white truncate w-full cursor-pointer hover:underline"
                           >
                             {artist.name}
                           </p>
                           <button
                             type="button"
                             onClick={() => toggleFavoriteArtist(artist)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium ${
+                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium transition-colors ${
                               followed
-                                ? 'bg-zinc-900 dark:bg-zinc-100 text-white dark:text-zinc-950'
-                                : 'border border-zinc-900/12 dark:border-white/12 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.08]'
+                                ? 'bg-white text-black font-bold'
+                                : 'border border-white/15 text-zinc-300 hover:bg-white/10 hover:text-white'
                             }`}
                           >
                             <UserPlus className="w-3 h-3" />
@@ -523,18 +514,18 @@ export const SearchView: React.FC = () => {
                 </section>
               )}
 
-              {(filter === 'all' || filter === 'albums') && results.albums.length > 0 && (
+              {(filter === 'all' || filter === 'albums') && results?.albums && results.albums.length > 0 && (
                 <section className="space-y-3">
-                  <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                  <h2 className="text-base font-semibold text-white">
                     Albums
                   </h2>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
                     {results.albums.slice(0, 5).map((album) => {
                       const saved = isAlbumSaved(album.id);
                       return (
                         <div
                           key={album.id}
-                          className="flex flex-col gap-2 p-3 rounded-2xl wc-card-surface"
+                          className="flex flex-col gap-2 p-3 rounded-2xl bg-zinc-900/80 border border-white/10"
                         >
                           <button
                             type="button"
@@ -548,16 +539,16 @@ export const SearchView: React.FC = () => {
                               className="min-w-0 flex-1 cursor-pointer"
                               onClick={() => navigateToAlbum({ title: album.title, artist: album.artist, artwork: album.artwork })}
                             >
-                              <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                              <p className="text-sm font-semibold text-white truncate">
                                 {album.title}
                               </p>
-                              <p className="text-xs text-zinc-500 truncate">{album.artist}</p>
+                              <p className="text-xs text-zinc-400 truncate">{album.artist}</p>
                             </div>
                             <button
                               type="button"
                               onClick={() => toggleSaveAlbum(album)}
                               aria-label={saved ? 'Unsave album' : 'Save album'}
-                              className={saved ? 'text-amber-500 p-1' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 p-1'}
+                              className={saved ? 'text-amber-400 p-1' : 'text-zinc-400 hover:text-white p-1'}
                             >
                               <Bookmark className={`w-4 h-4 ${saved ? 'fill-current' : ''}`} />
                             </button>
@@ -568,6 +559,13 @@ export const SearchView: React.FC = () => {
                   </div>
                 </section>
               )}
+
+              {results && !loading && results.tracks.length === 0 && results.artists.length === 0 && results.albums.length === 0 && (
+                <div className="rounded-2xl bg-zinc-900/80 border border-white/10 p-12 text-center text-zinc-400">
+                  <p className="text-base font-medium text-white">No results found for &ldquo;{query}&rdquo;</p>
+                  <p className="text-xs text-zinc-400 mt-1">Check spelling or try searching for another track, artist, or album.</p>
+                </div>
+              )}
             </div>
           )}
         </>
@@ -575,10 +573,10 @@ export const SearchView: React.FC = () => {
 
       {/* SCOPE 2: PERSONAL LIBRARY SEARCH */}
       {scope === 'library' && (
-        <div className="space-y-6">
+        <div className="space-y-6 pt-2">
           {libraryMatches.playlists.length > 0 && (
             <section className="space-y-3">
-              <h2 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+              <h2 className="text-base font-bold text-white">
                 Playlists
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
@@ -590,7 +588,7 @@ export const SearchView: React.FC = () => {
                       setSelectedPlaylistId(pl.id);
                       setActiveSection('playlists');
                     }}
-                    className="rounded-2xl wc-card-surface p-3 text-left space-y-2 hover:border-amber-500/50 transition-colors"
+                    className="rounded-2xl bg-zinc-900/80 border border-white/10 p-3 text-left space-y-2 hover:border-white/30 transition-all"
                   >
                     <Artwork
                       src={pl.artwork || pl.tracks[0]?.artwork}
@@ -598,8 +596,8 @@ export const SearchView: React.FC = () => {
                       className="w-full aspect-square"
                       rounded="rounded-xl"
                     />
-                    <p className="text-sm font-semibold text-zinc-900 dark:text-white truncate">{pl.name}</p>
-                    <p className="text-xs text-zinc-500 tabular-nums">{pl.tracks.length} tracks</p>
+                    <p className="text-sm font-semibold text-white truncate">{pl.name}</p>
+                    <p className="text-xs text-zinc-400 tabular-nums">{pl.tracks.length} tracks</p>
                   </button>
                 ))}
               </div>
@@ -607,15 +605,15 @@ export const SearchView: React.FC = () => {
           )}
 
           <section className="space-y-3">
-            <h2 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+            <h2 className="text-base font-bold text-white">
               Saved &amp; Offline Tracks
             </h2>
             {libraryMatches.tracks.length === 0 ? (
-              <p className="rounded-2xl wc-card-surface p-10 text-center text-sm text-zinc-500">
+              <p className="rounded-2xl bg-zinc-900/80 border border-white/10 p-10 text-center text-sm text-zinc-400">
                 No matching tracks in your liked songs, local audio, or history.
               </p>
             ) : (
-              <div className="rounded-2xl wc-card-surface p-2 divide-y divide-zinc-900/[0.06] dark:divide-white/[0.06]">
+              <div className="rounded-2xl bg-zinc-950 border border-white/10 p-2 divide-y divide-white/[0.06]">
                 {libraryMatches.tracks.map((track, idx) => (
                   <TrackRow
                     key={track.id}
@@ -630,17 +628,17 @@ export const SearchView: React.FC = () => {
         </div>
       )}
 
-      {/* SCOPE 3: MUSIC SOURCES & INTEGRATIONS */}
+      {/* SCOPE 3: ADDONS & INTEGRATIONS */}
       {scope === 'sources' && (
-        <div className="space-y-4">
+        <div className="space-y-4 pt-2">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-white">
+            <h2 className="text-lg font-bold text-white">
               Connected Music Sources
             </h2>
             <button
               type="button"
               onClick={() => setActiveSection('settings')}
-              className="text-xs font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+              className="text-xs font-semibold text-amber-400 hover:underline"
             >
               Manage in Settings
             </button>
@@ -649,25 +647,25 @@ export const SearchView: React.FC = () => {
             {providerStatuses.map((p) => (
               <div
                 key={p.id}
-                className="rounded-2xl wc-card-surface p-4 flex items-start gap-3"
+                className="rounded-2xl bg-zinc-900/80 border border-white/10 p-4 flex items-start gap-3"
               >
-                <div className="w-10 h-10 rounded-xl bg-zinc-100 dark:bg-white/[0.06] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-white/[0.06] flex items-center justify-center shrink-0">
                   {p.configured ? (
-                    <CheckCircle2 className="w-5 h-5 text-emerald-500" />
+                    <CheckCircle2 className="w-5 h-5 text-emerald-400" />
                   ) : (
                     <Radio className="w-5 h-5 text-zinc-400" />
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="font-display text-sm font-bold text-zinc-900 dark:text-white truncate">
+                    <p className="text-sm font-bold text-white truncate">
                       {p.name}
                     </p>
-                    <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400 shrink-0">
+                    <span className="text-[11px] font-medium text-zinc-400 shrink-0">
                       {p.configured ? 'Ready' : 'Optional'}
                     </span>
                   </div>
-                  <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 leading-relaxed">
+                  <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
                     {p.description}
                   </p>
                 </div>

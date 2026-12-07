@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { Play, User as UserIcon } from 'lucide-react';
+import { AccountMenuModal } from './components/AccountMenuModal';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -21,6 +22,7 @@ import { WaveChordAiView } from './views/WaveChordAiView';
 import { RadioView } from './views/RadioView';
 import { AlbumDetailView } from './views/AlbumDetailView';
 import { ArtistDetailView } from './views/ArtistDetailView';
+import { CategoryDetailView } from './views/CategoryDetailView';
 
 const WaveChordShell: React.FC = () => {
   const {
@@ -67,22 +69,46 @@ const WaveChordShell: React.FC = () => {
         return <AlbumDetailView />;
       case 'artist':
         return <ArtistDetailView />;
+      case 'category':
+        return <CategoryDetailView />;
       default:
         return <HomeView />;
     }
   };
 
+  const isExplorePureBlack =
+    activeSection === 'discover' ||
+    activeSection === 'category' ||
+    activeSection === 'radio' ||
+    activeSection === 'library' ||
+    activeSection === 'liked' ||
+    activeSection === 'playlists' ||
+    activeSection === 'recent' ||
+    activeSection === 'local' ||
+    activeSection === 'search';
+
   return (
-    <div className="min-h-screen flex bg-[#f8f8fa] dark:bg-[#050507] text-zinc-900 dark:text-zinc-100 transition-colors duration-200">
+    <div
+      className={`min-h-screen flex transition-colors duration-200 ${
+        isExplorePureBlack
+          ? 'bg-black text-white'
+          : 'bg-[#f8f8fa] dark:bg-[#050507] text-zinc-900 dark:text-zinc-100'
+      }`}
+    >
       <Sidebar />
 
       <div
         className={`flex-1 flex flex-col min-w-0 min-h-screen ${
-          activeSection === 'artist' || activeSection === 'album' ? '' : 'wc-ambient-shell'
+          activeSection === 'artist' || activeSection === 'album'
+            ? ''
+            : isExplorePureBlack
+            ? 'bg-black text-white'
+            : 'wc-ambient-shell'
         }`}
       >
         {/* Minimal Mobile Top Bar (hidden on tabs with dedicated native headers) */}
         {activeSection !== 'discover' &&
+          activeSection !== 'category' &&
           activeSection !== 'radio' &&
           activeSection !== 'library' &&
           activeSection !== 'search' &&
@@ -144,8 +170,14 @@ const WaveChordShell: React.FC = () => {
         {/* Scrollable Primary Viewport with dynamic safe-area bottom clearance */}
         <main
           className={
-            activeSection === 'artist' || activeSection === 'album'
-              ? 'flex-1 w-full min-h-screen'
+            activeSection === 'artist' || activeSection === 'album' || isExplorePureBlack
+              ? `flex-1 w-full min-h-screen ${
+                  isExplorePureBlack
+                    ? currentTrack
+                      ? 'pb-[calc(168px+env(safe-area-inset-bottom,0px))] md:pb-28'
+                      : 'pb-[calc(96px+env(safe-area-inset-bottom,0px))] md:pb-12'
+                    : ''
+                }`
               : `flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 pt-2 sm:pt-7 ${
                   currentTrack
                     ? 'pb-[calc(172px+env(safe-area-inset-bottom,0px))] md:pb-28'
@@ -156,9 +188,9 @@ const WaveChordShell: React.FC = () => {
           <AnimatePresence mode="wait">
             <motion.div
               key={activeSection}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
+              initial={isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={isExplorePureBlack ? { opacity: 1 } : { opacity: 1, y: 0 }}
+              exit={isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: -4 }}
               transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               {renderView()}
@@ -173,6 +205,7 @@ const WaveChordShell: React.FC = () => {
       <NowPlayingOverlay />
       <OfficialVideoModal />
       <AuthModal />
+      <AccountMenuModal />
       <AddToPlaylistModal />
       <OfflineIndicator />
 

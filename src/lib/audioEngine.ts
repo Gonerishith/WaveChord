@@ -36,6 +36,7 @@ class WaveChordAudioEngine {
   private bassBoostDb = 0;
   private playbackRate = 1;
   private fadeTimer: number | null = null;
+  private pendingStartTime = 0;
   private callbacks: AudioEngineCallbacks | null = null;
 
   constructor() {
@@ -60,6 +61,16 @@ class WaveChordAudioEngine {
     });
     el.addEventListener('loadedmetadata', () => {
       if (el !== this.primaryAudio) return;
+      if (this.pendingStartTime > 0 && Number.isFinite(el.duration) && el.duration > 1) {
+        const clamped = Math.min(this.pendingStartTime, Math.max(0, el.duration - 0.5));
+        this.pendingStartTime = 0;
+        try {
+          el.currentTime = clamped;
+        } catch {
+          // Will retry on canplay if seekable range wasn't ready
+          this.pendingStartTime = clamped;
+        }
+      }
       const dur = Number.isFinite(el.duration) ? el.duration : 0;
       this.callbacks?.onTimeUpdate(el.currentTime, dur);
     });
@@ -77,6 +88,18 @@ class WaveChordAudioEngine {
     });
     el.addEventListener('canplay', () => {
       if (el !== this.primaryAudio) return;
+      if (this.pendingStartTime > 0) {
+        const clamped =
+          Number.isFinite(el.duration) && el.duration > 1
+            ? Math.min(this.pendingStartTime, Math.max(0, el.duration - 0.5))
+            : this.pendingStartTime;
+        this.pendingStartTime = 0;
+        try {
+          el.currentTime = clamped;
+        } catch {
+          // Ignore seek rejection
+        }
+      }
       this.callbacks?.onBufferingChange?.(false);
     });
     el.addEventListener('waiting', () => {
@@ -270,10 +293,15 @@ class WaveChordAudioEngine {
       this.activeObjectUrl = src;
     }
 
+    this.pendingStartTime = options.startTime && options.startTime > 0 ? options.startTime : 0;
     this.primaryAudio.src = src;
     this.primaryAudio.playbackRate = this.playbackRate;
-    if (options.startTime && options.startTime > 0) {
-      this.primaryAudio.currentTime = options.startTime;
+    if (this.pendingStartTime > 0) {
+      try {
+        this.primaryAudio.currentTime = this.pendingStartTime;
+      } catch {
+        // Applied on loadedmetadata / canplay once headers arrive
+      }
     }
 
     this.ensureWebAudioGraph();
@@ -301,6 +329,7 @@ class WaveChordAudioEngine {
   }
 
   stop(): void {
+    this.pendingStartTime = 0;
     this.primaryAudio.pause();
     this.primaryAudio.removeAttribute('src');
     this.primaryAudio.load();

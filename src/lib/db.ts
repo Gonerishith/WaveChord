@@ -124,7 +124,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   lyricsSourceOrder: DEFAULT_LYRICS_PROVIDER_ORDER,
   disabledLyricsProviders: [],
   audioSourceOrder: DEFAULT_AUDIO_SOURCE_ORDER,
-  disabledAudioSources: ['smb'],
+  disabledAudioSources: [],
   customAudioAddons: [],
   webdavSources: [],
   sourceConfigs: {},
@@ -144,13 +144,24 @@ export async function loadPreferences(): Promise<UserPreferences> {
   if (typeof merged.lyricsAutoSelect !== 'boolean') {
     merged.lyricsAutoSelect = true;
   }
-  merged.audioSourceOrder =
+  const rawOrder =
     Array.isArray(merged.audioSourceOrder) && merged.audioSourceOrder.length > 0
-      ? merged.audioSourceOrder
-      : DEFAULT_AUDIO_SOURCE_ORDER;
+      ? merged.audioSourceOrder.filter((id) => id !== 'smb')
+      : [...DEFAULT_AUDIO_SOURCE_ORDER];
+  for (const builtinId of DEFAULT_AUDIO_SOURCE_ORDER) {
+    if (!rawOrder.includes(builtinId)) {
+      if (builtinId === 'spotify') {
+        const localIdx = rawOrder.indexOf('local');
+        rawOrder.splice(localIdx >= 0 ? localIdx + 1 : 0, 0, 'spotify');
+      } else {
+        rawOrder.push(builtinId);
+      }
+    }
+  }
+  merged.audioSourceOrder = rawOrder;
   merged.disabledAudioSources = Array.isArray(merged.disabledAudioSources)
-    ? merged.disabledAudioSources
-    : ['smb'];
+    ? merged.disabledAudioSources.filter((id) => id !== 'smb')
+    : [];
   merged.customAudioAddons = Array.isArray(merged.customAudioAddons)
     ? merged.customAudioAddons
     : [];

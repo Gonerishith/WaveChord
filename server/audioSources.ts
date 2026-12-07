@@ -38,8 +38,14 @@ import {
   searchSaavn,
   searchYouTubeMusic,
 } from './providers.ts';
+import { checkInnertubeHealth } from './innertube.ts';
+import {
+  isSpotifyConfigured,
+  searchSpotifyTracks,
+  type SpotifySessionRecord,
+} from './spotify.ts';
 
-export const DEFAULT_BUILTIN_SOURCE_ORDER = ['local', 'audius', 'jamendo', 'saavn', 'youtube_music'];
+export const DEFAULT_BUILTIN_SOURCE_ORDER = ['local', 'spotify', 'audius', 'jamendo', 'saavn', 'youtube_music'];
 
 export interface SourceHealthCheckResult {
   state: SourceHealthState;
@@ -50,6 +56,7 @@ export interface SourceHealthCheckResult {
 export interface AudioSourceResolveOptions {
   preferredQuality: AudioQualityPreference;
   sourceConfig?: Record<string, string | boolean>;
+  spotifySession?: SpotifySessionRecord | null;
 }
 
 export interface AudioSourceResolveResult {
@@ -65,6 +72,7 @@ export interface AudioSource {
   readonly type: AudioSourceType;
   readonly description: string;
   readonly iconKey: string;
+  readonly iconUrl?: string;
   readonly capabilities: AudioSourceCapabilities;
   readonly removable?: boolean;
   readonly configurable?: boolean;
@@ -588,28 +596,12 @@ class YouTubeMusicAudioSource implements AudioSource {
   };
 
   async checkHealth(): Promise<SourceHealthCheckResult> {
-    const start = Date.now();
-    try {
-      const res = await safeFetch(
-        'https://music.youtube.com/youtubei/v1/search?prettyPrint=false',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            context: { client: { clientName: 'WEB_REMIX', clientVersion: '1.20241201.01.00', hl: 'en', gl: 'US' } },
-            query: 'test',
-          }),
-          timeoutMs: 4500,
-        }
-      );
-      const latencyMs = Date.now() - start;
-      if (res.ok) {
-        return { state: 'connected', message: `Connected (${latencyMs} ms)`, latencyMs };
-      }
-      return { state: 'connected', message: 'Connected · Global Catalog', latencyMs };
-    } catch {
-      return { state: 'connected', message: 'Connected · Global Catalog', latencyMs: 20 };
-    }
+    const res = await checkInnertubeHealth();
+    return {
+      state: res.ok ? 'connected' : 'unavailable',
+      message: res.message,
+      latencyMs: res.latencyMs,
+    };
   }
 
   async resolveTrack(
@@ -720,6 +712,140 @@ class YouTubeMusicAudioSource implements AudioSource {
   }
 }
 
+class SpotifyAudioSource implements AudioSource {
+  readonly id = 'spotify';
+  readonly name = 'Spotify';
+  readonly type: AudioSourceType = 'builtin';
+  readonly description = 'Optional official Spotify OAuth catalog, playlists, and Premium Web Playback SDK.';
+  readonly iconKey = 'spotify';
+  readonly configurable = false;
+  readonly capabilities: AudioSourceCapabilities = {
+    supportsSearch: true,
+    supportsFullPlayback: true,
+    supportsLossless: false,
+    supportsDownloads: false,
+    supportsRangeRequests: false,
+    supportedFormats: ['AAC', 'OGG'],
+    maxQualityLabel: 'Spotify Connect SDK (Premium)',
+    requiresAuth: true,
+  };
+
+  async checkHealth(): Promise<SourceHealthCheckResult> {
+    if (!isSpotifyConfigured()) {
+      return {
+        state: 'auth_required',
+        message: 'Optional · Requires Spotify developer credentials (SPOTIFY_CLIENT_ID)',
+      };
+    }
+    return {
+      state: 'auth_required',
+      message: 'Connect your Spotify account in Audio Sources',
+    };
+  }
+
+  async resolveTrack(
+    target: MatchTarget,
+    options: AudioSourceResolveOptions
+  ): Promise<AudioSourceResolveResult> {
+    const start = Date.now();
+    const session = options.spotifySession;
+    if (!isSpotifyConfigured()) {
+      return {
+        status: 'auth_required',
+        message: 'Spotify developer credentials not configured (optional)',
+        latencyMs: Date.now() - start,
+      };
+    }
+    if (!session) {
+      return {
+        status: 'auth_required',
+        message: 'Spotify account not connected',
+        latencyMs: Date.now() - start,
+      };
+    }
+    if (!session.profile.isPremium) {
+      return {
+        status: 'auth_required',
+        message: 'Spotify Premium required for official Spotify playback; using audio fallback',
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    try {
+      const cleanTitle = extractCoreTrackTitle(target.title) || target.title;
+      const primaryArtist = target.artist.split(/[,&]/)[0]?.trim() || target.artist;
+      const query = `${cleanTitle} ${primaryArtist}`.trim();
+      const tracks = await searchSpotifyTracks(query, session.accessToken, true, 8);
+      const latencyMs = Date.now() - start;
+
+      if (!tracks.length) {
+        return { status: 'no_matching_track', message: 'No matching track on Spotify', latencyMs };
+      }
+
+      let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
+      for (const cand of tracks) {
+        const evalRes = evaluateTrackMatch(target, {
+          title: cand.title,
+          artist: cand.artist,
+          album: cand.album,
+          duration: cand.duration,
+          releaseYear: cand.releaseYear,
+          isrc: cand.isrc,
+        });
+        if (!evalRes.accepted) continue;
+        if (!best || evalRes.score > best.evalRes.score) {
+          best = { track: cand, evalRes };
+        }
+      }
+
+      if (!best) {
+        return { status: 'no_matching_track', message: 'No matching original recording on Spotify', latencyMs };
+      }
+
+      const audioInfo: AudioStreamInfo = {
+        codec: 'AAC',
+        container: 'Spotify Web Playback SDK',
+        bitrateKbps: 256,
+        sampleRateHz: 44100,
+        channels: 2,
+        isLossless: false,
+        sourceId: this.id,
+        sourceName: this.name,
+        matchConfidence: best.evalRes.confidence,
+        matchReason: best.evalRes.matchedBy.join(', '),
+      };
+
+      const resolvedTrack: Track = {
+        ...best.track,
+        sourceId: this.id,
+        sourceName: this.name,
+        audioInfo,
+      };
+
+      return {
+        status: 'connected',
+        message: `Matched on Spotify (${Math.round(best.evalRes.confidence * 100)}% confidence)`,
+        latencyMs,
+        candidate: {
+          sourceId: this.id,
+          sourceName: this.name,
+          provider: 'spotify',
+          track: resolvedTrack,
+          audioInfo,
+          confidence: best.evalRes.confidence,
+          qualityScore: computeQualityScore(audioInfo, options.preferredQuality),
+        },
+      };
+    } catch {
+      return {
+        status: 'unavailable',
+        message: 'Spotify API temporarily unreachable',
+        latencyMs: Date.now() - start,
+      };
+    }
+  }
+}
+
 // ============================================================================
 // Custom BitChord-Compatible Audio Addon Validation & Adapter
 // ============================================================================
@@ -742,12 +868,41 @@ function buildAuthHeaders(token?: string, headerName?: string): Record<string, s
   return { [name]: clean };
 }
 
-function parseAddonFormats(rawFormats: unknown): AudioCodec[] {
-  if (!Array.isArray(rawFormats) || rawFormats.length === 0) return ['AAC', 'MP3'];
-  const parsed = rawFormats
-    .map((f) => normalizeCodec(String(f)))
-    .filter((c): c is AudioCodec => c !== 'UNKNOWN');
-  return parsed.length > 0 ? Array.from(new Set(parsed)) : ['AAC', 'MP3'];
+function parseFlexibleBool(raw: unknown, defaultValue: boolean): boolean {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'number') return raw > 0;
+  if (typeof raw === 'string') {
+    const s = raw.trim().toLowerCase();
+    if (s === 'true' || s === '1' || s === 'yes') return true;
+    if (s === 'false' || s === '0' || s === 'no') return false;
+  }
+  return defaultValue;
+}
+
+function parseAddonFormats(rawFormats: unknown, settings?: AddonSettingSchema[]): AudioCodec[] {
+  if (Array.isArray(rawFormats) && rawFormats.length > 0) {
+    const parsed = rawFormats
+      .map((f) => normalizeCodec(String(f)))
+      .filter((c): c is AudioCodec => c !== 'UNKNOWN');
+    if (parsed.length > 0) return Array.from(new Set(parsed));
+  }
+  // Infer lossless / standard formats from BitChord manifest quality options when formats array is omitted
+  const qualitySetting = settings?.find((s) => s.key.toLowerCase() === 'quality');
+  if (qualitySetting?.options && qualitySetting.options.length > 0) {
+    const joined = qualitySetting.options.map((o) => `${o.value} ${o.label}`).join(' ').toLowerCase();
+    const inferred: AudioCodec[] = [];
+    if (joined.includes('lossless') || joined.includes('flac') || joined.includes('hi_res') || joined.includes('hires')) {
+      inferred.push('FLAC');
+    }
+    if (joined.includes('aac') || joined.includes('m4a') || joined.includes('high')) {
+      inferred.push('AAC');
+    }
+    if (joined.includes('mp3')) {
+      inferred.push('MP3');
+    }
+    if (inferred.length > 0) return inferred;
+  }
+  return ['AAC', 'MP3'];
 }
 
 function parseAddonSettingsSchema(raw: unknown): AddonSettingSchema[] | undefined {
@@ -777,15 +932,20 @@ function parseAddonSettingsSchema(raw: unknown): AddonSettingSchema[] | undefine
           })
           .filter((o): o is { value: string; label: string } => Boolean(o && o.value))
       : undefined;
+    // BitChord spec uses "default" (and falls back to first option for select); also honor "defaultValue"
+    const rawDefault = obj.defaultValue !== undefined ? obj.defaultValue : obj.default;
+    const resolvedDefault =
+      typeof rawDefault === 'boolean' || typeof rawDefault === 'string'
+        ? rawDefault
+        : type === 'select' && options && options.length > 0
+        ? options[0].value
+        : undefined;
     result.push({
       key,
       label,
       type,
       options,
-      defaultValue:
-        typeof obj.defaultValue === 'boolean' || typeof obj.defaultValue === 'string'
-          ? obj.defaultValue
-          : undefined,
+      defaultValue: resolvedDefault,
       description: typeof obj.description === 'string' ? obj.description.slice(0, 160) : undefined,
     });
   }
@@ -868,17 +1028,21 @@ export async function validateAddonManifest(params: {
 
     const obj = rawJson as Record<string, unknown>;
     const manifestId = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
-    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 80) : '';
+    const hostnameFallback = new URL(normalizedBaseUrl).hostname;
+    const name =
+      typeof obj.name === 'string' && obj.name.trim()
+        ? obj.name.trim().slice(0, 80)
+        : manifestId || hostnameFallback;
     const version = typeof obj.version === 'string' ? obj.version.trim().slice(0, 32) : '1.0.0';
     const resources = Array.isArray(obj.resources)
       ? obj.resources.map((r) => String(r).toLowerCase())
       : [];
 
-    if (!manifestId || !name) {
+    if (!manifestId) {
       return {
         ok: false,
         health: 'invalid_manifest',
-        message: 'Manifest is missing required "id" or "name" fields.',
+        message: 'Manifest is missing the required "id" field.',
       };
     }
 
@@ -895,24 +1059,52 @@ export async function validateAddonManifest(params: {
       };
     }
 
-    const requiresAuth = Boolean(obj.bitchordAuth || obj.requiresAuth || obj.authRequired);
-    if (requiresAuth && !params.authToken?.trim()) {
-      return {
-        ok: false,
-        health: 'auth_required',
-        message: 'This addon requires an authorization token to connect.',
-      };
+    const bitchordAuth = parseFlexibleBool(obj.bitchordAuth, false);
+    const explicitRequiresAuth = parseFlexibleBool(obj.requiresAuth ?? obj.authRequired, false);
+    const requiresAuth = bitchordAuth || explicitRequiresAuth;
+
+    const searchPath =
+      typeof obj.searchPath === 'string' && obj.searchPath.startsWith('/')
+        ? obj.searchPath.slice(0, 120)
+        : '/search';
+
+    // Probe search endpoint cleanly (never impersonate BitChord attestation headers) to check live auth/status
+    if ((bitchordAuth || explicitRequiresAuth) && !params.authToken?.trim()) {
+      try {
+        const probeRes = await safeFetch(`${normalizedBaseUrl}${searchPath}?q=test`, {
+          headers,
+          timeoutMs: 5000,
+        });
+        if (probeRes.status === 401 || probeRes.status === 403) {
+          const wwwAuth = probeRes.headers.get('www-authenticate') || '';
+          const msg =
+            bitchordAuth || /bitchord/i.test(wwwAuth)
+              ? 'This addon requires BitChord app authentication (or an access token) to access /search and /stream.'
+              : 'This addon requires an authorization token to connect.';
+          return {
+            ok: false,
+            health: 'auth_required',
+            message: msg,
+          };
+        }
+      } catch {
+        return {
+          ok: false,
+          health: 'auth_required',
+          message: bitchordAuth
+            ? 'This addon enforces BitChord authentication and could not be queried anonymously.'
+            : 'This addon requires an authorization token to connect.',
+        };
+      }
     }
 
-    const allowDownloads =
-      typeof obj.allowDownloads === 'boolean'
-        ? obj.allowDownloads
-        : typeof obj.allowDownloads === 'number'
-        ? obj.allowDownloads > 0
-        : false;
-
-    const supportedFormats = parseAddonFormats(obj.formats || obj.codecs);
+    // BitChord manifest defaults allowDownloads to true unless explicitly false/0
+    const allowDownloads = parseFlexibleBool(obj.allowDownloads, true);
+    const checkValidLossless = parseFlexibleBool(obj.checkValidLossless, false);
+    const settingsSchema = parseAddonSettingsSchema(obj.settings);
+    const supportedFormats = parseAddonFormats(obj.formats || obj.codecs, settingsSchema);
     const hasLossless = supportedFormats.some(isLosslessCodec);
+
     const maxQualityLabel =
       typeof obj.quality === 'string' && obj.quality.trim()
         ? obj.quality.trim().slice(0, 48)
@@ -920,16 +1112,22 @@ export async function validateAddonManifest(params: {
         ? `Lossless (${supportedFormats.join(' / ')})`
         : supportedFormats.join(' / ');
 
-    const searchPath =
-      typeof obj.searchPath === 'string' && obj.searchPath.startsWith('/')
-        ? obj.searchPath.slice(0, 120)
-        : '/search';
     const streamPathTemplate =
       typeof obj.streamPathTemplate === 'string' && obj.streamPathTemplate.startsWith('/')
         ? obj.streamPathTemplate.slice(0, 160)
         : undefined;
 
-    const settingsSchema = parseAddonSettingsSchema(obj.settings);
+    let validatedIcon: string | undefined;
+    if (typeof obj.icon === 'string' && obj.icon.trim()) {
+      try {
+        const absIcon = new URL(obj.icon.trim(), `${normalizedBaseUrl}/`).toString();
+        const iconCheck = await validateSafeExternalUrl(absIcon);
+        if (iconCheck.ok) validatedIcon = absIcon.slice(0, 400);
+      } catch {
+        // Ignore invalid icon URL
+      }
+    }
+
     const safeId = `addon_${manifestId.toLowerCase().replace(/[^a-z0-9_-]/g, '_').slice(0, 48)}`;
 
     const manifest: AddonManifest = {
@@ -937,12 +1135,14 @@ export async function validateAddonManifest(params: {
       name,
       version,
       description: typeof obj.description === 'string' ? obj.description.slice(0, 220) : undefined,
-      icon: typeof obj.icon === 'string' ? obj.icon.slice(0, 400) : undefined,
+      icon: validatedIcon,
       resources: resources.length > 0 ? resources : ['search', 'stream'],
       formats: supportedFormats,
       quality: maxQualityLabel,
       allowDownloads,
       requiresAuth,
+      bitchordAuth,
+      checkValidLossless,
       authHeaderName: params.authHeaderName?.trim() || undefined,
       searchPath,
       streamPathTemplate,
@@ -956,13 +1156,15 @@ export async function validateAddonManifest(params: {
       name,
       version,
       description: manifest.description,
-      icon: manifest.icon,
+      icon: validatedIcon,
       authToken: params.authToken?.trim() || undefined,
       authHeaderName: params.authHeaderName?.trim() || undefined,
       allowDownloads,
       supportedFormats,
       maxQualityLabel,
       requiresAuth,
+      bitchordAuth,
+      checkValidLossless,
       searchPath,
       streamPathTemplate,
       settingsSchema,
@@ -992,6 +1194,7 @@ class CustomAddonAudioSource implements AudioSource {
   readonly type: AudioSourceType = 'addon';
   readonly description: string;
   readonly iconKey = 'puzzle';
+  readonly iconUrl?: string;
   readonly removable = true;
   readonly configurable = true;
   readonly baseUrl: string;
@@ -1006,6 +1209,7 @@ class CustomAddonAudioSource implements AudioSource {
     this.name = config.name;
     this.description =
       config.description || `Custom BitChord-compatible audio addon (${new URL(config.baseUrl).hostname})`;
+    this.iconUrl = config.icon;
     this.baseUrl = config.baseUrl;
     this.version = config.version;
     this.settingsSchema = config.settingsSchema;
@@ -1052,9 +1256,37 @@ class CustomAddonAudioSource implements AudioSource {
       searchUrl.searchParams.set('q', query);
       searchUrl.searchParams.set('limit', '10');
       if (target.isrc) searchUrl.searchParams.set('isrc', target.isrc);
-      if (options.preferredQuality) searchUrl.searchParams.set('quality', options.preferredQuality);
+
+      // Determine BitChord quality query parameter from sourceConfig, manifest select schema, or preferredQuality
+      const qualitySetting = this.config.settingsSchema?.find((s) => s.key.toLowerCase() === 'quality');
+      let effectiveQuality =
+        typeof options.sourceConfig?.quality === 'string' && options.sourceConfig.quality
+          ? options.sourceConfig.quality
+          : '';
+      if (!effectiveQuality && qualitySetting?.options && qualitySetting.options.length > 0) {
+        const opts = qualitySetting.options;
+        if (options.preferredQuality === 'lossless') {
+          effectiveQuality =
+            opts.find((o) => /hi_?res|lossless|flac/i.test(`${o.value} ${o.label}`))?.value ||
+            String(qualitySetting.defaultValue || opts[0].value);
+        } else if (options.preferredQuality === 'standard') {
+          effectiveQuality =
+            opts.find((o) => /low|standard|160|128|96/i.test(`${o.value} ${o.label}`))?.value ||
+            String(qualitySetting.defaultValue || opts[0].value);
+        } else {
+          effectiveQuality = String(qualitySetting.defaultValue || opts[0].value);
+        }
+      }
+      if (!effectiveQuality && options.preferredQuality) {
+        effectiveQuality = options.preferredQuality;
+      }
+      if (effectiveQuality) {
+        searchUrl.searchParams.set('quality', effectiveQuality);
+      }
+
       if (options.sourceConfig) {
         for (const [k, v] of Object.entries(options.sourceConfig)) {
+          if (k === 'quality') continue;
           if (typeof v === 'string' || typeof v === 'boolean') {
             searchUrl.searchParams.set(k, String(v));
           }
@@ -1124,17 +1356,71 @@ class CustomAddonAudioSource implements AudioSource {
       }
 
       const item = best.item;
+      // Check BitChord search result inline streamURL first; otherwise resolve GET /stream/{id} per BitChord docs
       let rawStreamUrl =
-        typeof item.streamUrl === 'string' && item.streamUrl.trim()
+        typeof item.streamURL === 'string' && item.streamURL.trim()
+          ? item.streamURL.trim()
+          : typeof item.streamUrl === 'string' && item.streamUrl.trim()
           ? item.streamUrl.trim()
           : typeof item.url === 'string' && item.url.trim()
           ? item.url.trim()
           : '';
 
+      let streamMeta: Record<string, any> = {};
+
       if (!rawStreamUrl && item.id) {
         const template = this.config.streamPathTemplate || '/stream/{id}';
         const resolvedPath = template.replace('{id}', encodeURIComponent(String(item.id)));
-        rawStreamUrl = `${this.config.baseUrl}${resolvedPath}`;
+        const streamEndpointUrl = new URL(`${this.config.baseUrl}${resolvedPath}`);
+        if (effectiveQuality && !streamEndpointUrl.searchParams.has('quality')) {
+          streamEndpointUrl.searchParams.set('quality', effectiveQuality);
+        }
+
+        const streamRes = await safeFetch(streamEndpointUrl.toString(), { headers, timeoutMs: 8500 });
+        if (streamRes.status === 401 || streamRes.status === 403) {
+          return { status: 'auth_required', message: 'Addon stream endpoint requires authentication', latencyMs };
+        }
+        if (streamRes.status === 404) {
+          return { status: 'no_matching_track', message: 'Track stream unavailable on addon (404)', latencyMs };
+        }
+        if (!streamRes.ok) {
+          return {
+            status: 'unavailable',
+            message: `Addon stream endpoint returned HTTP ${streamRes.status}`,
+            latencyMs,
+          };
+        }
+
+        const ct = (streamRes.headers.get('content-type') || '').toLowerCase();
+        if (ct.includes('application/json') || ct.includes('text/json')) {
+          streamMeta = await readBoundedJson<Record<string, any>>(streamRes, 131_072);
+          if (streamMeta?.error) {
+            return {
+              status: 'no_matching_track',
+              message: String(streamMeta.error).slice(0, 120),
+              latencyMs,
+            };
+          }
+          if (streamMeta?.encrypted === true) {
+            return {
+              status: 'unsupported_format',
+              message: 'DRM-encrypted streams from external addons are not supported',
+              latencyMs,
+            };
+          }
+          if (String(streamMeta?.manifest || '').toLowerCase() === 'dash') {
+            return {
+              status: 'unsupported_format',
+              message: 'DASH manifests require specialized decryption and are skipped in browser fallback',
+              latencyMs,
+            };
+          }
+          rawStreamUrl = String(
+            streamMeta?.url || streamMeta?.streamURL || streamMeta?.streamUrl || ''
+          ).trim();
+        } else if (ct.startsWith('audio/') || ct.includes('application/octet-stream') || ct.includes('video/mp4')) {
+          rawStreamUrl = streamEndpointUrl.toString();
+        }
       }
 
       if (!rawStreamUrl) {
@@ -1152,29 +1438,48 @@ class CustomAddonAudioSource implements AudioSource {
         };
       }
 
+      const rawManifest = String(streamMeta.manifest || item.manifest || 'none').toLowerCase();
+      const manifestType: AudioStreamInfo['manifestType'] =
+        rawManifest === 'hls' ? 'hls' : rawManifest === 'dash' ? 'dash' : 'none';
+      const rawAudioMode = String(streamMeta.audioMode || item.audioMode || '').toLowerCase();
+      const audioMode: AudioStreamInfo['audioMode'] =
+        rawAudioMode === 'atmos' || item.atmos === true ? 'atmos' : 'stereo';
+
       const codec = normalizeCodec(
-        String(item.codec || item.format || item.mimeType || ''),
+        String(
+          streamMeta.codec ||
+            streamMeta.container ||
+            item.codec ||
+            item.format ||
+            item.mimeType ||
+            ''
+        ),
         absoluteStreamUrl
       );
-      const isLossless = isLosslessCodec(codec);
+      const isLossless =
+        isLosslessCodec(codec) ||
+        String(item.audioQuality || streamMeta.audioQuality || '').toUpperCase().includes('LOSSLESS');
+      const rawBitrate = streamMeta.bitrate ?? streamMeta.bitrateKbps ?? item.bitrateKbps ?? item.bitrate;
       const bitrateKbps =
-        typeof item.bitrateKbps === 'number'
-          ? Math.round(item.bitrateKbps)
-          : typeof item.bitrate === 'number'
-          ? Math.round(item.bitrate > 10000 ? item.bitrate / 1000 : item.bitrate)
+        typeof rawBitrate === 'number' && Number.isFinite(rawBitrate)
+          ? Math.round(rawBitrate > 10000 ? rawBitrate / 1000 : rawBitrate)
           : undefined;
       const sampleRateHz =
-        typeof item.sampleRateHz === 'number'
-          ? item.sampleRateHz
-          : typeof item.sampleRate === 'number'
-          ? item.sampleRate
+        typeof (streamMeta.sampleRate ?? item.sampleRateHz ?? item.sampleRate) === 'number'
+          ? Number(streamMeta.sampleRate ?? item.sampleRateHz ?? item.sampleRate)
           : undefined;
-      const bitDepth = typeof item.bitDepth === 'number' ? item.bitDepth : undefined;
+      const bitDepth =
+        typeof (streamMeta.bitDepth ?? item.bitDepth) === 'number'
+          ? Number(streamMeta.bitDepth ?? item.bitDepth)
+          : undefined;
       const channels = typeof item.channels === 'number' ? item.channels : 2;
 
       const audioInfo: AudioStreamInfo = {
         codec,
-        container: typeof item.container === 'string' ? item.container : undefined,
+        container:
+          typeof (streamMeta.container ?? item.container) === 'string'
+            ? String(streamMeta.container ?? item.container)
+            : undefined,
         bitrateKbps,
         sampleRateHz,
         bitDepth,
@@ -1184,6 +1489,8 @@ class CustomAddonAudioSource implements AudioSource {
         sourceName: this.name,
         matchConfidence: best.evalRes.confidence,
         matchReason: best.evalRes.matchedBy.join(', '),
+        manifestType,
+        audioMode,
       };
 
       const ticket = registerStreamTicket({
@@ -1205,13 +1512,24 @@ class CustomAddonAudioSource implements AudioSource {
         ? item.artistNames.join(', ')
         : String(item.artist || item.artistName || target.artist);
 
+      const resolvedArtwork =
+        typeof item.artworkURL === 'string' && item.artworkURL
+          ? item.artworkURL
+          : typeof item.albumArtworkURL === 'string' && item.albumArtworkURL
+          ? item.albumArtworkURL
+          : typeof item.artwork === 'string' && item.artwork
+          ? item.artwork
+          : typeof item.cover === 'string'
+          ? item.cover
+          : '';
+
       const resolvedTrack: Track = {
         id: `${this.id}_${String(item.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64)}`,
         provider: 'addon',
         title: String(item.title || item.name || target.title),
         artist: artistStr,
         album: typeof item.album === 'string' ? item.album : item.album?.name || target.album || 'Single',
-        artwork: typeof item.artwork === 'string' ? item.artwork : typeof item.cover === 'string' ? item.cover : '',
+        artwork: resolvedArtwork,
         duration: durationSec,
         playbackRef: proxiedUrl,
         downloadUrl: this.config.allowDownloads ? proxiedUrl : undefined,
@@ -1614,6 +1932,7 @@ class WebDavAudioSource implements AudioSource {
 // ============================================================================
 
 const BUILTIN_BACKEND_SOURCES: AudioSource[] = [
+  new SpotifyAudioSource(),
   new SaavnAudioSource(),
   new AudiusAudioSource(),
   new JamendoAudioSource(),
@@ -1627,6 +1946,7 @@ export interface RegistryRequestOptions {
   webdavSources?: WebDavSourceConfig[];
   refresh?: boolean;
   localTrackCount?: number;
+  spotifySession?: SpotifySessionRecord | null;
 }
 
 function buildOrderedSourceIds(
@@ -1672,6 +1992,7 @@ export async function getSourceRegistryDescriptors(
     'local',
     ...customSources.map((s) => s.id),
     ...webdavSources.map((s) => s.id),
+    'spotify',
     'audius',
     'jamendo',
     'saavn',
@@ -1711,6 +2032,49 @@ export async function getSourceRegistryDescriptors(
         };
       }
 
+      if (id === 'spotify') {
+        const configured = isSpotifyConfigured();
+        const session = options.spotifySession;
+        const isConnected = Boolean(session);
+        const isPremium = Boolean(session?.profile.isPremium);
+        const health: SourceHealthState = isConnected ? 'connected' : 'auth_required';
+        const healthMessage = !configured
+          ? 'Optional · Developer credentials (SPOTIFY_CLIENT_ID) not set'
+          : !session
+          ? 'Optional · Click Connect Spotify to link your account'
+          : isPremium
+          ? `Connected as ${session.profile.displayName} (Premium)`
+          : `Connected as ${session.profile.displayName} (Free · Playlists/Metadata; Premium needed for Spotify playback)`;
+
+        return {
+          id: 'spotify',
+          name: 'Spotify',
+          type: 'builtin',
+          description:
+            'Optional official Spotify OAuth for playlists, track ID, and Premium Web Playback SDK.',
+          iconKey: 'spotify',
+          enabled: enabled && isConnected,
+          priority: index,
+          health,
+          healthMessage,
+          lastCheckedAt: Date.now(),
+          capabilities: {
+            supportsSearch: true,
+            supportsFullPlayback: isPremium,
+            supportsLossless: false,
+            supportsDownloads: false,
+            supportsRangeRequests: false,
+            supportedFormats: ['AAC', 'OGG'],
+            maxQualityLabel: isPremium
+              ? 'Spotify Connect SDK · 256 kbps AAC'
+              : 'Catalog & Playlists (Premium for Playback)',
+            requiresAuth: true,
+          },
+          removable: false,
+          configurable: false,
+        };
+      }
+
       if (id === 'youtube_music') {
         return {
           id: 'youtube_music',
@@ -1721,7 +2085,7 @@ export async function getSourceRegistryDescriptors(
           enabled: true,
           priority: index,
           health: 'connected',
-          healthMessage: 'Lossy · Full catalogue · Radio',
+          healthMessage: 'Lossy · Full catalogue · Radio (YouTube.js Innertube)',
           lastCheckedAt: Date.now(),
           capabilities: {
             supportsSearch: true,
@@ -1755,6 +2119,7 @@ export async function getSourceRegistryDescriptors(
         type: src.type,
         description: src.description,
         iconKey: src.iconKey,
+        iconUrl: src.iconUrl,
         enabled,
         priority: index,
         health: healthResult.state,
@@ -1789,6 +2154,7 @@ export interface MultiSourceResolveRequest {
   customAddons?: CustomAddonConfig[];
   webdavSources?: WebDavSourceConfig[];
   sourceConfigs?: Record<string, Record<string, string | boolean>>;
+  spotifySession?: SpotifySessionRecord | null;
 }
 
 async function enrichTargetWithCatalog(title: string, artist: string): Promise<{
@@ -1919,6 +2285,7 @@ export async function resolvePlaybackAcrossSources(
   const allBackendIds = [
     ...customSources.map((s) => s.id),
     ...webdavSources.map((s) => s.id),
+    ...(req.spotifySession ? ['spotify'] : []),
     'saavn',
     'audius',
     'jamendo',
@@ -1935,6 +2302,7 @@ export async function resolvePlaybackAcrossSources(
       const res = await source.resolveTrack(target, {
         preferredQuality,
         sourceConfig: req.sourceConfigs?.[id],
+        spotifySession: req.spotifySession,
       });
       return { source, priorityIndex, res };
     })
@@ -1978,7 +2346,7 @@ export async function resolvePlaybackAcrossSources(
     }
   }
 
-  // Determine official video candidate (for explicit cinema video mode or fallback)
+  // Determine official video candidate (for unified playback or fallback)
   let officialVideoCandidate: OfficialVideoCandidate | null = null;
   if (req.videoId) {
     officialVideoCandidate = {
@@ -1999,15 +2367,76 @@ export async function resolvePlaybackAcrossSources(
     };
   } else {
     try {
-      const ytMatches = await searchYouTubeMusic(`${title} ${artist}`, 3, { mode: 'videos', gl: 'US' });
-      const topYt = ytMatches[0];
-      if (topYt?.playbackRef) {
+      const cleanTitle = extractCoreTrackTitle(title) || title;
+      const primaryArtist = artist.split(/[,&]/)[0]?.trim() || artist;
+      const [songMatches, videoMatches] = await Promise.all([
+        searchYouTubeMusic(`${cleanTitle} ${primaryArtist}`, 6, { mode: 'songs', gl: 'US' }).catch(() => []),
+        searchYouTubeMusic(`${cleanTitle} ${primaryArtist}`, 6, { mode: 'videos', gl: 'US' }).catch(() => []),
+      ]);
+
+      const allMatches = [...songMatches, ...videoMatches];
+      const targetTags = extractRecordingVersions(`${target.title} ${target.album || ''}`);
+      const targetCoreTitle = extractCoreTrackTitle(target.title);
+      const targetArtistNorm = normalizeMatchText(target.artist);
+
+      // Score candidates to reject bad variants (extended, slowed, sped_up, etc.) and match duration
+      const scoredCandidates = allMatches
+        .map((cand) => {
+          if (!cand.playbackRef) return { cand, score: -999 };
+          const candTags = extractRecordingVersions(`${cand.title} ${cand.album || ''} ${cand.artist}`);
+          const candTitleLower = cand.title.toLowerCase();
+
+          // Reject unrequested variants
+          const badVariants = ['extended', 'slowed', 'sped_up', 'remix', 'mashup', 'lofi', 'karaoke', 'cover', 'instrumental'] as const;
+          for (const b of badVariants) {
+            if (
+              !targetTags.has(b) &&
+              (candTags.has(b) ||
+                candTitleLower.includes('extended') ||
+                candTitleLower.includes('1 hour') ||
+                candTitleLower.includes('1h') ||
+                candTitleLower.includes('loop') ||
+                candTitleLower.includes('bass boosted'))
+            ) {
+              return { cand, score: -500 };
+            }
+          }
+
+          let score = 0;
+          const candCoreTitle = extractCoreTrackTitle(cand.title);
+          if (candCoreTitle && candCoreTitle === targetCoreTitle) {
+            score += 55;
+          } else if (targetCoreTitle && (candCoreTitle.includes(targetCoreTitle) || targetCoreTitle.includes(candCoreTitle))) {
+            score += 35;
+          }
+
+          const candArtistNorm = normalizeMatchText(cand.artist);
+          const candTitleNorm = normalizeMatchText(cand.title);
+          if (targetArtistNorm && (candArtistNorm.includes(targetArtistNorm) || candTitleNorm.includes(targetArtistNorm))) {
+            score += 30;
+          }
+
+          if (target.duration && target.duration > 35 && cand.duration && cand.duration > 35) {
+            const diff = Math.abs(cand.duration - target.duration);
+            if (diff <= 3) score += 40;
+            else if (diff <= 8) score += 25;
+            else if (diff <= 16) score += 10;
+            else if (diff > 45) score -= 60;
+          }
+
+          return { cand, score };
+        })
+        .filter((item) => item.score > 0)
+        .sort((a, b) => b.score - a.score);
+
+      const topMatch = scoredCandidates[0]?.cand || allMatches[0];
+      if (topMatch?.playbackRef) {
         officialVideoCandidate = {
-          videoId: topYt.playbackRef,
-          title: topYt.title,
-          artist: topYt.artist,
-          duration: topYt.duration,
-          artwork: topYt.artwork,
+          videoId: topMatch.playbackRef,
+          title: topMatch.title,
+          artist: topMatch.artist,
+          duration: topMatch.duration,
+          artwork: topMatch.artwork,
         };
       }
     } catch {
@@ -2059,16 +2488,61 @@ export async function resolvePlaybackAcrossSources(
     };
   }
 
+  // 3. Official YouTube recording found via fallback matching
+  if (officialVideoCandidate) {
+    const fallbackTrack: Track = {
+      id: `yt-${officialVideoCandidate.videoId}`,
+      title: officialVideoCandidate.title || title,
+      artist: officialVideoCandidate.artist || artist,
+      album: target.album || '',
+      artwork: officialVideoCandidate.artwork || target.artwork || '',
+      duration: officialVideoCandidate.duration || target.duration || 0,
+      provider: 'youtube',
+      playbackRef: officialVideoCandidate.videoId,
+      videoId: officialVideoCandidate.videoId,
+      playbackStatus: 'official-video',
+      capabilities: {
+        audioOnly: false,
+        requiresVisibleVideo: true,
+        canFavorite: true,
+        canDownload: false,
+        qualityLabel: 'YouTube Official Video',
+      },
+    };
+
+    const fallbackAudioInfo: AudioStreamInfo = {
+      codec: 'AAC/Opus',
+      container: 'YouTube IFrame',
+      bitrateKbps: 256,
+      sampleRateHz: 48000,
+      channels: 2,
+      isLossless: false,
+      sourceId: 'youtube',
+      sourceName: 'YouTube IFrame Player',
+    };
+
+    return {
+      resolved: true,
+      sourceType: 'official-video',
+      track: fallbackTrack,
+      audioInfo: fallbackAudioInfo,
+      sourceId: 'youtube',
+      sourceName: 'YouTube Player API',
+      candidates: [],
+      attempts,
+      officialVideoCandidate,
+      qualityUpgradeAvailable: false,
+    };
+  }
+
   return {
     resolved: false,
-    sourceType: officialVideoCandidate ? 'official-video' : 'unavailable',
+    sourceType: 'unavailable',
     track: null,
     audioInfo: null,
     candidates: [],
     attempts,
-    officialVideoCandidate,
-    reason: officialVideoCandidate
-      ? 'No direct full-length audio stream found on configured audio providers. Official recording is available in Cinema Video mode.'
-      : 'No enabled audio source has a verified recording for this track.',
+    officialVideoCandidate: null,
+    reason: 'No enabled audio source has a verified recording for this track.',
   };
 }

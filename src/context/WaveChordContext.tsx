@@ -63,6 +63,7 @@ import type {
   AudioSourceDescriptor,
   AudioStreamInfo,
   CustomAddonConfig,
+  ExploreCategory,
   HomeFeedPayload,
   LyricsPayload,
   LyricsProviderId,
@@ -72,7 +73,9 @@ import type {
   RepeatMode,
   ResolvedPlaybackPayload,
   ResolvedStreamCandidate,
+  SourceHealthState,
   SourceResolutionAttempt,
+  SpotifyConnectionStatus,
   Track,
   UserPreferences,
   WebDavSourceConfig,
@@ -82,7 +85,9 @@ import {
   inspectLocalAudioBlob,
   matchLocalLibraryTrack,
 } from '../lib/audioSources';
+import { spotifyPlayer } from '../lib/spotifyPlayer';
 import { LYRICS_PROVIDER_CATALOG } from '../lib/lyricsProviders';
+import { loadCachedExploreCategories, saveCachedExploreCategories } from '../lib/exploreCache';
 import type { YouTubeController } from '../components/YouTubePlayerSurface';
 
 export type NavSection =
@@ -98,7 +103,8 @@ export type NavSection =
   | 'ai'
   | 'settings'
   | 'album'
-  | 'artist';
+  | 'artist'
+  | 'category';
 
 export interface ToastMessage {
   id: string;
@@ -125,12 +131,21 @@ interface WaveChordContextValue {
   selectedArtist: { name: string; artwork?: string } | null;
   setSelectedArtist: (artist: { name: string; artwork?: string } | null) => void;
   navigateToArtist: (artist: { name: string; artwork?: string }) => void;
+  selectedCategory: ExploreCategory | null;
+  navigateToCategory: (category: ExploreCategory) => void;
+  navigateBackFromCategory: () => void;
+  exploreScrollTopRef: React.MutableRefObject<number>;
+  exploreCategories: ExploreCategory[];
+  exploreCategoriesLoading: boolean;
+  refreshExploreCategories: (force?: boolean) => Promise<void>;
   nowPlayingOpen: boolean;
   setNowPlayingOpen: (open: boolean) => void;
   nowPlayingTab: 'artwork' | 'lyrics' | 'queue' | 'eq';
   setNowPlayingTab: (tab: 'artwork' | 'lyrics' | 'queue' | 'eq') => void;
   authModalOpen: boolean;
   setAuthModalOpen: (open: boolean) => void;
+  accountMenuOpen: boolean;
+  setAccountMenuOpen: (open: boolean) => void;
   playlistModalTrack: Track | null;
   setPlaylistModalTrack: (track: Track | null) => void;
   quickSearchQuery: string;
@@ -176,7 +191,18 @@ interface WaveChordContextValue {
   setSettingsSubView: (view: 'main' | 'audioSources') => void;
   openAudioSourcesSettings: () => void;
 
+  // Optional Spotify Integration
+  spotifyStatus: SpotifyConnectionStatus | null;
+  spotifyConnecting: boolean;
+  spotifyPlaylists: Playlist[];
+  connectSpotify: () => Promise<void>;
+  disconnectSpotify: () => Promise<void>;
+  refreshSpotifyStatus: () => Promise<void>;
+  loadSpotifyPlaylistTracks: (playlistId: string) => Promise<Track[]>;
+
   // Player state
+  activePlaybackEngine: 'audio' | 'youtube' | 'spotify';
+  setActivePlaybackEngine: (engine: 'audio' | 'youtube' | 'spotify') => void;
   queue: Track[];
   currentIndex: number;
   currentTrack: Track | null;
@@ -317,6 +343,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [selectedAlbum, setSelectedAlbum] = useState<{ title: string; artist: string; artwork?: string } | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<{ name: string; artwork?: string } | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<ExploreCategory | null>(null);
+  const exploreScrollTopRef = useRef<number>(0);
 
   const navigateToAlbum = useCallback((album: { title: string; artist: string; artwork?: string }) => {
     setSelectedAlbum(album);
@@ -328,9 +356,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setActiveSection('artist');
   }, []);
 
+  const navigateToCategory = useCallback((category: ExploreCategory) => {
+    if (typeof window !== 'undefined') {
+      exploreScrollTopRef.current = window.scrollY || window.pageYOffset || 0;
+    }
+    setSelectedCategory(category);
+    setActiveSection('category');
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
+  const navigateBackFromCategory = useCallback(() => {
+    setActiveSection('discover');
+  }, []);
+
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowPlayingTab, setNowPlayingTab] = useState<'artwork' | 'lyrics' | 'queue' | 'eq'>('artwork');
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
 
@@ -343,6 +387,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [homeLoading, setHomeLoading] = useState(true);
   const [homeError, setHomeError] = useState<string | null>(null);
   const [providerStatuses, setProviderStatuses] = useState<ProviderStatus[]>([]);
+  const [exploreCategories, setExploreCategories] = useState<ExploreCategory[]>(
+    () => loadCachedExploreCategories()?.categories || []
+  );
+  const [exploreCategoriesLoading, setExploreCategoriesLoading] = useState(false);
 
   // Player
   const [queue, setQueue] = useState<Track[]>([]);
@@ -367,6 +415,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   });
   const [playerError, setPlayerError] = useState<string | null>(null);
   const [youtubeAnchorRect, setYouTubeAnchorRect] = useState<YouTubeAnchorRect | null>(null);
+  const [activePlaybackEngine, setActivePlaybackEngine] = useState<'audio' | 'youtube' | 'spotify'>('audio');
+  const activePlaybackEngineRef = useRef<'audio' | 'youtube' | 'spotify'>('audio');
+
+  useEffect(() => {
+    activePlaybackEngineRef.current = activePlaybackEngine;
+  }, [activePlaybackEngine]);
 
   // Lyrics
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
@@ -404,12 +458,30 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [officialVideoModal, setOfficialVideoModal] = useState<OfficialVideoCandidate | null>(null);
   const [settingsSubView, setSettingsSubView] = useState<'main' | 'audioSources'>('main');
 
+  // Optional Spotify OAuth state
+  const [spotifyStatus, setSpotifyStatus] = useState<SpotifyConnectionStatus | null>(null);
+  const [spotifyConnecting, setSpotifyConnecting] = useState(false);
+  const [spotifyPlaylists, setSpotifyPlaylists] = useState<Playlist[]>([]);
+  const [spotifySessionToken, setSpotifySessionToken] = useState<string | null>(() => {
+    try {
+      return typeof window !== 'undefined' ? window.sessionStorage.getItem('wc_spotify_session') : null;
+    } catch {
+      return null;
+    }
+  });
+
   const ytControllerRef = useRef<YouTubeController | null>(null);
   const playbackAttemptRef = useRef(0);
   const activeSessionSecRef = useRef(0);
   const pendingStatsSecRef = useRef(0);
   const sessionPlayCountedRef = useRef(false);
   const sessionTrackRef = useRef<Track | null>(null);
+  const resolvedCandidatesRef = useRef<ResolvedStreamCandidate[]>([]);
+  const failedSourceIdsRef = useRef<Set<string>>(new Set());
+  const isFailingOverRef = useRef(false);
+  const currentTimeRef = useRef(0);
+  const spotifyStatusRef = useRef<SpotifyConnectionStatus | null>(spotifyStatus);
+  const spotifySessionTokenRef = useRef<string | null>(spotifySessionToken);
   const queueRef = useRef(queue);
   const indexRef = useRef(currentIndex);
   const shuffleRef = useRef(shuffle);
@@ -428,6 +500,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => { userRef.current = user; }, [user]);
   useEffect(() => { localFilesRef.current = localFiles; }, [localFiles]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
+  useEffect(() => { currentTimeRef.current = currentTime; }, [currentTime]);
+  useEffect(() => { spotifyStatusRef.current = spotifyStatus; }, [spotifyStatus]);
+  useEffect(() => {
+    spotifySessionTokenRef.current = spotifySessionToken;
+    spotifyPlayer.setSessionToken(spotifySessionToken);
+  }, [spotifySessionToken]);
 
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -621,9 +699,36 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
+  const refreshExploreCategories = useCallback(async (force = false) => {
+    if (!force) {
+      const cached = loadCachedExploreCategories();
+      if (cached && cached.isFresh && cached.categories.length > 0) {
+        setExploreCategories((prev) => (prev.length > 0 ? prev : cached.categories));
+        return;
+      }
+    }
+
+    setExploreCategoriesLoading(true);
+    try {
+      const res = await fetch('/api/explore/categories');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.categories) && data.categories.length > 0) {
+          setExploreCategories(data.categories);
+          saveCachedExploreCategories(data.categories);
+        }
+      }
+    } catch {
+      // Non-fatal; view keeps any cached state
+    } finally {
+      setExploreCategoriesLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     refreshHomeFeed();
-  }, [refreshHomeFeed]);
+    refreshExploreCategories();
+  }, [refreshHomeFeed, refreshExploreCategories]);
 
   // Persist queue/player preferences (debounced)
   useEffect(() => {
@@ -697,6 +802,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       activeSessionSecRef.current = 0;
       pendingStatsSecRef.current = 0;
       sessionPlayCountedRef.current = false;
+      failedSourceIdsRef.current = new Set();
+      resolvedCandidatesRef.current = [];
+      isFailingOverRef.current = false;
 
       setPlayerError(null);
       setIsBuffering(false);
@@ -747,15 +855,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       // 2. Multi-Source Audio Resolution:
-      // Always resolve catalog-only / preview-only tracks, YouTube song entries (non-video mode),
-      // or whenever user has custom addons/WebDAV or lossless preference prioritized ahead of built-in streams.
-      const hasCustomHigherPrioritySource =
-        (prefs.customAudioAddons && prefs.customAudioAddons.length > 0) ||
-        (prefs.webdavSources && prefs.webdavSources.length > 0);
+      // Resolve catalog-only / preview-only tracks, YouTube song entries,
+      // Spotify tracks when user isn't Premium, OR whenever an enabled higher-priority source
+      // (including custom addons, WebDAV, Spotify, Audius, Jamendo) sits ahead of the track's origin source.
       const isExplicitMusicVideo =
         track.provider === 'youtube' &&
         track.capabilities.requiresVisibleVideo &&
         (track.album === 'Music Video' || track.album === 'YouTube Music Video');
+
+      const currentTrackSourceId = track.sourceId || track.provider;
+      const currentPriorityIdx = sourceOrder.indexOf(currentTrackSourceId);
+      const hasHigherPriorityAudioSource = sourceOrder.some((id, idx) => {
+        if (id === 'local' || id === 'youtube_music' || disabledSources.has(id)) return false;
+        if (id === 'spotify' && !spotifyStatusRef.current?.isPremium) return false;
+        if (currentPriorityIdx === -1) return true;
+        return idx < currentPriorityIdx;
+      });
+
+      const spotifyNeedsAudioFallback =
+        track.provider === 'spotify' && !spotifyStatusRef.current?.isPremium;
 
       const shouldResolveAcrossSources =
         !matchedLocalBlob &&
@@ -765,23 +883,30 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           track.provider === 'deezer' ||
           track.capabilities.isPreviewOnly ||
           track.provider === 'youtube' ||
-          hasCustomHigherPrioritySource ||
-          disabledSources.has(track.sourceId || track.provider));
+          spotifyNeedsAudioFallback ||
+          hasHigherPriorityAudioSource ||
+          disabledSources.has(currentTrackSourceId));
 
       let resolvedCandidates: ResolvedStreamCandidate[] = [];
 
       if (shouldResolveAcrossSources) {
         setIsResolvingPlayback(true);
         audioEngine.stop();
+        spotifyPlayer.pause().catch(() => {});
         try {
           ytControllerRef.current?.pause();
         } catch {
           // Ignore
         }
         try {
+          const resolveHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (spotifySessionTokenRef.current) {
+            resolveHeaders['x-spotify-session'] = spotifySessionTokenRef.current;
+          }
           const res = await fetch('/api/playback/resolve', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: resolveHeaders,
+            credentials: 'include',
             body: JSON.stringify({
               title: track.title,
               artist: track.artist,
@@ -811,6 +936,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
             if (Array.isArray(payload.candidates)) {
               resolvedCandidates = payload.candidates;
+              resolvedCandidatesRef.current = payload.candidates;
               setAvailableStreamCandidates(payload.candidates);
             }
 
@@ -895,14 +1021,16 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                     setDynamicPalette(pal);
                   });
                   audioEngine.stop();
-                  setIsPlaying(false);
-                  setOfficialVideoModal({
-                    videoId: videoCand.videoId,
-                    title: track.title,
-                    artist: track.artist,
-                    duration: videoCand.duration || track.duration,
-                    artwork: track.artwork,
-                  });
+                  spotifyPlayer.pause().catch(() => {});
+                  setActivePlaybackEngine('youtube');
+                  activePlaybackEngineRef.current = 'youtube';
+                  setIsPlaying(true);
+                  setIsBuffering(true);
+                  try {
+                    ytControllerRef.current?.play();
+                  } catch {
+                    // Controller will start when ready
+                  }
                   return;
                 }
 
@@ -941,24 +1069,33 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         syncHistoryToCloud(userRef.current, track, prefsRef.current).catch(() => {});
       }
 
-      // Explicit Music Video tracks or tracks resolved to Official Video mode open in the separate Official Video screen (never replacing Now Playing artwork)
+      // Unified YouTube Video Playback Mode
       if (
-        (track.provider === 'youtube' && track.capabilities.requiresVisibleVideo) ||
+        (track.provider === 'youtube' &&
+          (track.capabilities.requiresVisibleVideo || track.videoId || track.playbackRef)) ||
         track.playbackStatus === 'official-video'
       ) {
         audioEngine.stop();
-        setIsPlaying(false);
-        setOfficialVideoModal({
-          videoId: track.videoId || track.playbackRef,
-          title: track.title,
-          artist: track.artist,
-          duration: track.duration,
-          artwork: track.artwork,
-        });
+        spotifyPlayer.pause().catch(() => {});
+        setActivePlaybackEngine('youtube');
+        activePlaybackEngineRef.current = 'youtube';
+        setIsPlaying(true);
+        setIsBuffering(true);
+        try {
+          ytControllerRef.current?.play();
+        } catch {
+          // Ignore
+        }
         return;
       }
 
-      // Stop YouTube controller if previously active
+      // Direct Audio Playback Mode
+      const directEngine =
+        track.provider === 'spotify' && track.playbackRef.startsWith('spotify:track:')
+          ? 'spotify'
+          : 'audio';
+      setActivePlaybackEngine(directEngine);
+      activePlaybackEngineRef.current = directEngine;
       try {
         ytControllerRef.current?.pause();
       } catch {
@@ -967,6 +1104,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         if (matchedLocalBlob) {
+          spotifyPlayer.pause().catch(() => {});
           const blobUrl = URL.createObjectURL(matchedLocalBlob);
           if (matchedLocalInfo) {
             setActiveAudioInfo(matchedLocalInfo);
@@ -1032,8 +1170,18 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 c.track.provider !== 'youtube'
             )
             .map((c) => ({
-              ...c.track,
-              artwork: c.track.artwork || track.artwork,
+              ...initialTrack,
+              provider: c.track.provider,
+              playbackRef: c.track.playbackRef,
+              downloadUrl: c.track.downloadUrl,
+              sourceId: c.sourceId,
+              sourceName: c.sourceName,
+              capabilities: {
+                ...initialTrack.capabilities,
+                ...c.track.capabilities,
+                isPreviewOnly: false,
+                requiresVisibleVideo: false,
+              },
               audioInfo: c.audioInfo,
             })),
         ];
@@ -1043,11 +1191,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         for (const candTrack of attemptList) {
           if (attemptId !== playbackAttemptRef.current) return;
           try {
-            await audioEngine.loadAndPlay(candTrack.playbackRef, {
-              isBlob: false,
-              crossfadeSeconds: prefsRef.current.crossfadeSeconds,
-              autoplay: true,
-            });
+            if (candTrack.provider === 'spotify' && candTrack.playbackRef.startsWith('spotify:track:')) {
+              audioEngine.stop();
+              await spotifyPlayer.playUri(candTrack.playbackRef, 0);
+            } else {
+              spotifyPlayer.pause().catch(() => {});
+              await audioEngine.loadAndPlay(candTrack.playbackRef, {
+                isBlob: false,
+                crossfadeSeconds: prefsRef.current.crossfadeSeconds,
+                autoplay: true,
+              });
+            }
             if (candTrack.audioInfo) {
               setActiveAudioInfo(candTrack.audioInfo);
             }
@@ -1063,6 +1217,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             played = true;
             break;
           } catch (innerErr) {
+            failedSourceIdsRef.current.add(candTrack.sourceId || candTrack.provider);
             lastErr = innerErr;
           }
         }
@@ -1173,6 +1328,19 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
+    if (track.provider === 'spotify' && track.playbackRef.startsWith('spotify:track:')) {
+      try {
+        if (isPlaying) {
+          await spotifyPlayer.pause();
+        } else {
+          await spotifyPlayer.resume();
+        }
+      } catch {
+        await startTrackAtIndex(indexRef.current, queueRef.current);
+      }
+      return;
+    }
+
     if (isPlaying) {
       audioEngine.pause();
     } else {
@@ -1189,6 +1357,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setCurrentTime(seconds);
     if (currentTrackRef.current?.provider === 'youtube') {
       ytControllerRef.current?.seekTo(seconds);
+    } else if (
+      currentTrackRef.current?.provider === 'spotify' &&
+      currentTrackRef.current.playbackRef.startsWith('spotify:track:')
+    ) {
+      spotifyPlayer.seek(seconds).catch(() => {});
     } else {
       audioEngine.seek(seconds);
     }
@@ -1199,6 +1372,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setVolumeState(clamped);
     setMuted(clamped === 0);
     audioEngine.setVolume(clamped);
+    spotifyPlayer.setVolume(clamped).catch(() => {});
     try {
       ytControllerRef.current?.setVolume(clamped);
     } catch {
@@ -1211,6 +1385,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const effVol = nextMuted ? 0 : volume || 0.7;
     setMuted(nextMuted);
     audioEngine.setVolume(effVol);
+    spotifyPlayer.setVolume(effVol).catch(() => {});
     try {
       ytControllerRef.current?.setVolume(effVol);
     } catch {
@@ -1267,7 +1442,147 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => window.clearInterval(id);
   }, [sleepTimerEndsAt, pushToast]);
 
-  // Wire audio engine callbacks once
+  // Runtime automatic fallback preserving selected song, artwork, and playback position
+  const triggerRuntimeFallback = useCallback(
+    async (reasonMsg: string) => {
+      if (isFailingOverRef.current) return;
+      const curIdx = indexRef.current;
+      const cur = currentTrackRef.current;
+      if (!cur || curIdx < 0) {
+        setPlayerError(reasonMsg);
+        setIsPlaying(false);
+        return;
+      }
+
+      isFailingOverRef.current = true;
+      const attemptId = playbackAttemptRef.current;
+      const resumePos = Math.max(
+        audioEngine.getAccurateCurrentTime(),
+        spotifyPlayer.getAccurateCurrentTime(),
+        currentTimeRef.current || 0
+      );
+      const activeSourceId = cur.sourceId || cur.provider;
+      if (activeSourceId) {
+        failedSourceIdsRef.current.add(activeSourceId);
+      }
+
+      try {
+        const failedSet = failedSourceIdsRef.current;
+        let nextCandidates = resolvedCandidatesRef.current.filter(
+          (c) =>
+            !failedSet.has(c.sourceId) &&
+            !failedSet.has(c.track.provider) &&
+            c.track.playbackRef !== cur.playbackRef &&
+            c.track.capabilities?.audioOnly !== false &&
+            c.track.provider !== 'youtube'
+        );
+
+        if (nextCandidates.length === 0) {
+          const prefs = prefsRef.current;
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (spotifySessionTokenRef.current) {
+            headers['x-spotify-session'] = spotifySessionTokenRef.current;
+          }
+          const res = await fetch('/api/playback/resolve', {
+            method: 'POST',
+            headers,
+            credentials: 'include',
+            body: JSON.stringify({
+              title: cur.title,
+              artist: cur.artist,
+              album: cur.album || undefined,
+              duration: cur.duration > 40 ? cur.duration : undefined,
+              releaseYear: cur.releaseYear,
+              isrc: cur.isrc,
+              language: cur.language,
+              videoId: cur.videoId,
+              preferredQuality: prefs.audioQuality,
+              sourceOrder: prefs.audioSourceOrder,
+              disabledSources: prefs.disabledAudioSources,
+              excludeSourceIds: Array.from(failedSet),
+              customAddons: prefs.customAudioAddons || [],
+              webdavSources: prefs.webdavSources || [],
+              sourceConfigs: prefs.sourceConfigs || {},
+            }),
+          });
+          if (attemptId !== playbackAttemptRef.current) return;
+          if (res.ok) {
+            const payload = (await res.json()) as ResolvedPlaybackPayload;
+            if (Array.isArray(payload.attempts)) {
+              setSourceResolutionAttempts(payload.attempts);
+            }
+            if (Array.isArray(payload.candidates)) {
+              resolvedCandidatesRef.current = payload.candidates;
+              setAvailableStreamCandidates(payload.candidates);
+              nextCandidates = payload.candidates.filter(
+                (c) =>
+                  !failedSet.has(c.sourceId) &&
+                  !failedSet.has(c.track.provider) &&
+                  c.track.playbackRef !== cur.playbackRef &&
+                  c.track.capabilities?.audioOnly !== false &&
+                  c.track.provider !== 'youtube'
+              );
+            }
+          }
+        }
+
+        for (const cand of nextCandidates) {
+          if (attemptId !== playbackAttemptRef.current) return;
+          try {
+            if (cand.track.provider === 'spotify' && cand.track.playbackRef.startsWith('spotify:track:')) {
+              audioEngine.stop();
+              await spotifyPlayer.playUri(cand.track.playbackRef, resumePos);
+            } else {
+              spotifyPlayer.pause().catch(() => {});
+              await audioEngine.loadAndPlay(cand.track.playbackRef, {
+                isBlob: false,
+                startTime: resumePos,
+                crossfadeSeconds: 0,
+                autoplay: true,
+              });
+            }
+
+            // Strictly preserve selected song title, artist, album, and artwork
+            const mergedTrack: Track = {
+              ...cur,
+              provider: cand.track.provider,
+              playbackRef: cand.track.playbackRef,
+              downloadUrl: cand.track.downloadUrl,
+              sourceId: cand.sourceId,
+              sourceName: cand.sourceName,
+              audioInfo: cand.audioInfo,
+              playbackStatus: 'full-audio',
+              capabilities: {
+                ...cur.capabilities,
+                ...cand.track.capabilities,
+                isPreviewOnly: false,
+                requiresVisibleVideo: false,
+              },
+            };
+            sessionTrackRef.current = mergedTrack;
+            setActiveAudioInfo(cand.audioInfo);
+            setPlayerError(null);
+            setQueue((prev) => prev.map((qItem, idx) => (idx === curIdx ? mergedTrack : qItem)));
+            pushToast(`Switched to ${cand.sourceName} seamlessly.`, 'info');
+            return;
+          } catch {
+            failedSourceIdsRef.current.add(cand.sourceId);
+          }
+        }
+
+        setPlayerError(reasonMsg || 'Audio stream unavailable across enabled sources.');
+        setIsPlaying(false);
+      } catch {
+        setPlayerError(reasonMsg || 'Audio stream unavailable across enabled sources.');
+        setIsPlaying(false);
+      } finally {
+        isFailingOverRef.current = false;
+      }
+    },
+    [pushToast]
+  );
+
+  // Wire audio engine & official Spotify SDK callbacks once
   useEffect(() => {
     audioEngine.setCallbacks({
       onTimeUpdate: (cur, dur) => {
@@ -1284,11 +1599,26 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsBuffering(buffering);
       },
       onError: (msg) => {
-        setPlayerError(msg);
-        setIsPlaying(false);
+        triggerRuntimeFallback(msg);
       },
     });
-  }, [nextTrack]);
+
+    spotifyPlayer.setCallbacks({
+      onTimeUpdate: (cur, dur) => {
+        setCurrentTime(cur);
+        if (dur > 0) setDuration(dur);
+      },
+      onPlayStateChange: (playing) => {
+        setIsPlaying(playing);
+      },
+      onEnded: () => {
+        nextTrack();
+      },
+      onError: (msg) => {
+        triggerRuntimeFallback(msg);
+      },
+    });
+  }, [nextTrack, triggerRuntimeFallback]);
 
   // Media Session API (lock-screen & OS hardware controls)
   useEffect(() => {
@@ -1588,6 +1918,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const clearQueue = useCallback(() => {
     audioEngine.stop();
+    spotifyPlayer.pause().catch(() => {});
     ytControllerRef.current?.pause();
     setQueue([]);
     setCurrentIndex(-1);
@@ -2033,14 +2364,91 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [pushToast]
   );
 
+  // Optional Official Spotify OAuth Management
+  const refreshSpotifyStatus = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      if (spotifySessionTokenRef.current) {
+        headers['x-spotify-session'] = spotifySessionTokenRef.current;
+      }
+      const res = await fetch('/api/spotify/status', { headers, credentials: 'include' });
+      if (!res.ok) return;
+      const status = (await res.json()) as SpotifyConnectionStatus;
+      setSpotifyStatus(status);
+      spotifyStatusRef.current = status;
+
+      if (status.connected) {
+        const plRes = await fetch('/api/spotify/playlists', { headers, credentials: 'include' });
+        if (plRes.ok) {
+          const plJson = (await plRes.json()) as { playlists?: Playlist[] };
+          if (Array.isArray(plJson.playlists)) {
+            setSpotifyPlaylists(plJson.playlists);
+          }
+        }
+      } else {
+        setSpotifyPlaylists([]);
+      }
+    } catch {
+      // Ignore transient status check errors
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSpotifyStatus();
+  }, [refreshSpotifyStatus]);
+
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      const origin = event.origin || '';
+      if (
+        origin !== window.location.origin &&
+        !origin.endsWith('.run.app') &&
+        !origin.includes('localhost')
+      ) {
+        return;
+      }
+      if (event.data?.type === 'SPOTIFY_AUTH_SUCCESS') {
+        const token = typeof event.data.sessionToken === 'string' ? event.data.sessionToken : null;
+        if (token) {
+          spotifySessionTokenRef.current = token;
+          setSpotifySessionToken(token);
+          spotifyPlayer.setSessionToken(token);
+          try {
+            window.sessionStorage.setItem('wc_spotify_session', token);
+          } catch {
+            // Ignore storage restriction
+          }
+        }
+        setSpotifyConnecting(false);
+        refreshSpotifyStatus();
+        pushToast(
+          event.data.profile?.isPremium
+            ? `Connected to Spotify Premium as ${event.data.profile.displayName}.`
+            : `Connected to Spotify (${event.data.profile?.displayName || 'Free'}). Playlists and track ID active.`,
+          'success'
+        );
+      } else if (event.data?.type === 'SPOTIFY_AUTH_ERROR') {
+        setSpotifyConnecting(false);
+        pushToast(event.data.error || 'Could not connect to Spotify.', 'error');
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [refreshSpotifyStatus, pushToast]);
+
   // Audio Source Registry & Management Actions
   const refreshAudioSources = useCallback(async (forceRefresh = false) => {
     setAudioSourcesLoading(true);
     try {
       const p = prefsRef.current;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (spotifySessionTokenRef.current) {
+        headers['x-spotify-session'] = spotifySessionTokenRef.current;
+      }
       const res = await fetch('/api/sources/registry', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
+        credentials: 'include',
         body: JSON.stringify({
           sourceOrder: p.audioSourceOrder,
           disabledSources: p.disabledAudioSources,
@@ -2063,6 +2471,73 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, []);
 
+  const connectSpotify = useCallback(async () => {
+    setSpotifyConnecting(true);
+    try {
+      const res = await fetch('/api/spotify/auth/url');
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null;
+      if (!res.ok || !data?.ok || !data.url) {
+        setSpotifyConnecting(false);
+        pushToast(
+          data?.error || 'Spotify OAuth is not configured on this server (SPOTIFY_CLIENT_ID missing).',
+          'info'
+        );
+        return;
+      }
+      const popup = window.open(data.url, 'wavechord_spotify_oauth', 'width=520,height=720');
+      if (!popup) {
+        setSpotifyConnecting(false);
+        pushToast('Please allow popups for this site to connect your Spotify account.', 'error');
+      }
+    } catch {
+      setSpotifyConnecting(false);
+      pushToast('Unable to initiate Spotify login right now.', 'error');
+    }
+  }, [pushToast]);
+
+  const disconnectSpotify = useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      if (spotifySessionTokenRef.current) {
+        headers['x-spotify-session'] = spotifySessionTokenRef.current;
+      }
+      await fetch('/api/spotify/disconnect', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+      });
+    } catch {
+      // Ignore network issue on disconnect
+    }
+    spotifyPlayer.disconnect();
+    spotifySessionTokenRef.current = null;
+    setSpotifySessionToken(null);
+    spotifyStatusRef.current = null;
+    try {
+      window.sessionStorage.removeItem('wc_spotify_session');
+    } catch {
+      // Ignore
+    }
+    setSpotifyPlaylists([]);
+    await refreshSpotifyStatus();
+    await refreshAudioSources(true);
+    pushToast('Disconnected Spotify account.', 'info');
+  }, [refreshSpotifyStatus, refreshAudioSources, pushToast]);
+
+  const loadSpotifyPlaylistTracks = useCallback(async (playlistId: string): Promise<Track[]> => {
+    const headers: Record<string, string> = {};
+    if (spotifySessionTokenRef.current) {
+      headers['x-spotify-session'] = spotifySessionTokenRef.current;
+    }
+    const res = await fetch(`/api/spotify/playlists/${encodeURIComponent(playlistId)}`, {
+      headers,
+      credentials: 'include',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { tracks?: Track[] };
+    return Array.isArray(data.tracks) ? data.tracks : [];
+  }, []);
+
   useEffect(() => {
     refreshAudioSources(false);
   }, [
@@ -2071,6 +2546,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     preferences.customAudioAddons,
     preferences.webdavSources,
     localFiles.length,
+    spotifyStatus?.connected,
+    spotifyStatus?.isPremium,
     refreshAudioSources,
   ]);
 
@@ -2146,38 +2623,62 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const restoreDefaultAudioSourceOrder = useCallback(async () => {
     const customIds = (prefsRef.current.customAudioAddons || []).map((a) => a.id);
     const webdavIds = (prefsRef.current.webdavSources || []).map((w) => w.id);
-    const nextOrder = ['local', ...customIds, ...webdavIds, 'saavn', 'audius', 'jamendo', 'smb'];
+    const nextOrder = [
+      'local',
+      ...customIds,
+      ...webdavIds,
+      'spotify',
+      'audius',
+      'jamendo',
+      'saavn',
+      'youtube_music',
+    ];
     await updatePreferences({
       audioSourceOrder: nextOrder,
-      disabledAudioSources: ['smb'],
+      disabledAudioSources: [],
     });
     pushToast('Restored default audio source priority.', 'success');
   }, [updatePreferences, pushToast]);
 
-  // Seamless quality / source switch while preserving exact playback position
+  // Seamless quality / source switch while preserving exact playback position & track artwork
   const switchActiveStreamSource = useCallback(
     async (candidate: ResolvedStreamCandidate) => {
       const curIdx = indexRef.current;
       const cur = currentTrackRef.current;
       if (!cur || curIdx < 0) return;
 
-      const resumePosition = audioEngine.getAccurateCurrentTime();
+      const resumePosition = Math.max(
+        audioEngine.getAccurateCurrentTime(),
+        spotifyPlayer.getAccurateCurrentTime(),
+        currentTimeRef.current || 0
+      );
       const wasPlaying = isPlaying;
 
       try {
-        await audioEngine.loadAndPlay(candidate.track.playbackRef, {
-          isBlob: false,
-          startTime: resumePosition,
-          crossfadeSeconds: 0,
-          autoplay: wasPlaying,
-        });
+        if (candidate.track.provider === 'spotify' && candidate.track.playbackRef.startsWith('spotify:track:')) {
+          audioEngine.stop();
+          await spotifyPlayer.playUri(candidate.track.playbackRef, resumePosition);
+        } else {
+          spotifyPlayer.pause().catch(() => {});
+          await audioEngine.loadAndPlay(candidate.track.playbackRef, {
+            isBlob: false,
+            startTime: resumePosition,
+            crossfadeSeconds: 0,
+            autoplay: wasPlaying,
+          });
+        }
         const merged: Track = {
-          ...candidate.track,
-          artwork: candidate.track.artwork || cur.artwork,
+          ...cur,
+          provider: candidate.track.provider,
+          playbackRef: candidate.track.playbackRef,
+          downloadUrl: candidate.track.downloadUrl,
+          sourceId: candidate.sourceId,
+          sourceName: candidate.sourceName,
           videoId: cur.videoId || candidate.track.videoId,
           isrc: cur.isrc || candidate.track.isrc,
           audioInfo: candidate.audioInfo,
         };
+        sessionTrackRef.current = merged;
         setActiveAudioInfo(candidate.audioInfo);
         setPlayerError(null);
         setQueue((prev) => prev.map((item, idx) => (idx === curIdx ? merged : item)));
@@ -2200,6 +2701,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       audioEngine.pause();
+      spotifyPlayer.pause().catch(() => {});
       setIsPlaying(false);
       setOfficialVideoModal({
         videoId: vid.videoId,
@@ -2252,12 +2754,21 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       selectedArtist,
       setSelectedArtist,
       navigateToArtist,
+      selectedCategory,
+      navigateToCategory,
+      navigateBackFromCategory,
+      exploreScrollTopRef,
+      exploreCategories,
+      exploreCategoriesLoading,
+      refreshExploreCategories,
       nowPlayingOpen,
       setNowPlayingOpen,
       nowPlayingTab,
       setNowPlayingTab,
       authModalOpen,
       setAuthModalOpen,
+      accountMenuOpen,
+      setAccountMenuOpen,
       playlistModalTrack,
       setPlaylistModalTrack,
       quickSearchQuery,
@@ -2296,6 +2807,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       settingsSubView,
       setSettingsSubView,
       openAudioSourcesSettings,
+      spotifyStatus,
+      spotifyConnecting,
+      spotifyPlaylists,
+      connectSpotify,
+      disconnectSpotify,
+      refreshSpotifyStatus,
+      loadSpotifyPlaylistTracks,
       queue,
       currentIndex,
       currentTrack,
@@ -2385,6 +2903,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       nowPlayingOpen,
       nowPlayingTab,
       authModalOpen,
+      accountMenuOpen,
       playlistModalTrack,
       quickSearchQuery,
       triggerQuickSearch,
@@ -2419,6 +2938,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       retryCurrentTrack,
       settingsSubView,
       openAudioSourcesSettings,
+      spotifyStatus,
+      spotifyConnecting,
+      spotifyPlaylists,
+      connectSpotify,
+      disconnectSpotify,
+      refreshSpotifyStatus,
+      loadSpotifyPlaylistTracks,
       queue,
       currentIndex,
       currentTrack,
@@ -2502,6 +3028,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       selectedArtist,
       navigateToAlbum,
       navigateToArtist,
+      selectedCategory,
+      navigateToCategory,
+      navigateBackFromCategory,
+      exploreCategories,
+      exploreCategoriesLoading,
+      refreshExploreCategories,
       toasts,
       pushToast,
     ]

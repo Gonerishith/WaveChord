@@ -169,7 +169,12 @@ export const NowPlayingOverlay: React.FC = () => {
   }, [lyrics, currentTime]);
 
   const atmosphere = useMemo(
-    () => computeAtmosphericPalette(dynamicPalette.rgb, dynamicPalette.secondaryRgb),
+    () =>
+      computeAtmosphericPalette(
+        dynamicPalette.rgb,
+        dynamicPalette.secondaryRgb,
+        dynamicPalette.bottomRgb
+      ),
     [dynamicPalette]
   );
 
@@ -470,29 +475,27 @@ export const NowPlayingOverlay: React.FC = () => {
               {/* MOBILE PORTRAIT NOW PLAYING (matches Screenshots 1 & 2 faithfully)         */}
               {/* ========================================================================== */}
               <div className="lg:hidden relative flex-1 min-h-0 flex flex-col">
-                {/* Seamless Dissolving Full-Bleed Artwork Backdrop */}
+                {/* Seamless Dissolving Full-Bleed Artwork Backdrop (0% horizontal edge) */}
                 {!isSplitLyricsActive && (
-                  <div className="absolute inset-x-0 top-0 h-[62%] pointer-events-none overflow-hidden">
-                    <div className="w-full h-full wc-artwork-mask-bottom">
-                      <img
-                        src={currentTrack.artwork || '/pwa-512x512.png'}
-                        alt={currentTrack.title}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                  <>
+                    <div className="absolute inset-x-0 top-0 h-[66%] pointer-events-none overflow-hidden">
+                      <div className="w-full h-full wc-hero-dissolve">
+                        <img
+                          src={currentTrack.artwork || '/pwa-512x512.png'}
+                          alt={currentTrack.title}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
                     </div>
                     <div
                       aria-hidden="true"
-                      className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-black/28 to-transparent"
-                    />
-                    <div
-                      aria-hidden="true"
-                      className="absolute inset-0"
+                      className="pointer-events-none absolute inset-0"
                       style={{
-                        backgroundImage: `linear-gradient(180deg, transparent 0%, transparent 46%, ${atmosphere.deepRgba(0.55)} 78%, ${atmosphere.deep} 100%)`,
+                        backgroundImage: atmosphere.nowPlayingScrimGradient,
                       }}
                     />
-                  </div>
+                  </>
                 )}
 
                 {/* Top Drag Pill */}
@@ -547,6 +550,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             type="button"
                             onClick={() => toggleLikeTrack(currentTrack)}
                             aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
+                            style={atmosphere.glassControlStyle}
                             className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
                           >
                             <Star className={`w-4 h-4 ${liked ? 'fill-white text-white' : ''}`} />
@@ -555,6 +559,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             type="button"
                             onClick={() => setMobileSheet('more')}
                             aria-label="More track options"
+                            style={atmosphere.glassControlStyle}
                             className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
                           >
                             <MoreHorizontal className="w-4 h-4" />

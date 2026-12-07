@@ -1,0 +1,514 @@
+import React, { useEffect, useState } from 'react';
+import {
+  ChevronLeft,
+  Disc3,
+  ListMusic,
+  Loader2,
+  Play,
+  Shuffle,
+  User as UserIcon,
+  X,
+} from 'lucide-react';
+import { useWaveChord } from '../context/WaveChordContext';
+import { Artwork } from '../components/Artwork';
+import { TrackRow } from '../components/TrackRow';
+import {
+  loadCachedCategoryDetail,
+  loadCachedPlaylistTracks,
+  saveCachedCategoryDetail,
+  saveCachedPlaylistTracks,
+} from '../lib/exploreCache';
+import type {
+  ExploreCategoryDetailPayload,
+  ExploreCategoryPlaylist,
+  Track,
+} from '../types/music';
+
+const categoryDetailClientCache = new Map<string, ExploreCategoryDetailPayload>();
+const playlistTracksClientCache = new Map<string, { title: string; artwork: string; tracks: Track[] }>();
+
+export const CategoryDetailView: React.FC = () => {
+  const {
+    selectedCategory,
+    navigateBackFromCategory,
+    navigateToAlbum,
+    playTrack,
+    pushToast,
+    user,
+    setActiveSection,
+    setAuthModalOpen,
+    preferences,
+  } = useWaveChord();
+
+  const [detail, setDetail] = useState<ExploreCategoryDetailPayload | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [isScrolled, setIsScrolled] = useState(false);
+
+  // Active expanded playlist state
+  const [activePlaylist, setActivePlaylist] = useState<ExploreCategoryPlaylist | null>(null);
+  const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
+  const [playlistLoading, setPlaylistLoading] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setIsScrolled((window.scrollY || window.pageYOffset || 0) > 10);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    if (!selectedCategory) {
+      navigateBackFromCategory();
+      return;
+    }
+
+    let cancelled = false;
+    setActivePlaylist(null);
+    setPlaylistTracks([]);
+
+    const cacheKey = `${selectedCategory.id}::${preferences.explicitFilter ? '1' : '0'}`;
+    const memCached = categoryDetailClientCache.get(cacheKey);
+    if (memCached) {
+      setDetail(memCached);
+      setLoading(false);
+      return;
+    }
+
+    const diskCached = loadCachedCategoryDetail(cacheKey);
+    if (diskCached) {
+      categoryDetailClientCache.set(cacheKey, diskCached.payload);
+      setDetail(diskCached.payload);
+      setLoading(false);
+      if (diskCached.isFresh) {
+        return;
+      }
+    } else {
+      setLoading(true);
+    }
+
+    const params = new URLSearchParams({
+      id: selectedCategory.id,
+      title: selectedCategory.title,
+      query: selectedCategory.query,
+      color: selectedCategory.color,
+    });
+    if (selectedCategory.artwork) params.set('artwork', selectedCategory.artwork);
+    if (selectedCategory.innertubeBrowseId) params.set('browseId', selectedCategory.innertubeBrowseId);
+    if (selectedCategory.innertubeParams) params.set('params', selectedCategory.innertubeParams);
+    if (selectedCategory.languageHint) params.set('language', selectedCategory.languageHint);
+    if (preferences.explicitFilter) params.set('explicitFilter', 'true');
+
+    fetch(`/api/explore/category?${params.toString()}`)
+      .then((res) => {
+        if (!res.ok) throw new Error('Unable to load category');
+        return res.json() as Promise<ExploreCategoryDetailPayload>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        categoryDetailClientCache.set(cacheKey, data);
+        saveCachedCategoryDetail(cacheKey, data);
+        setDetail(data);
+      })
+      .catch(() => {
+        if (!cancelled && !diskCached) {
+          pushToast('Could not refresh category catalog right now.', 'error');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCategory, preferences.explicitFilter, navigateBackFromCategory, pushToast]);
+
+  const openPlaylist = async (pl: ExploreCategoryPlaylist, autoPlayFirst = false) => {
+    setActivePlaylist(pl);
+    const key = `${pl.provider}:${pl.playlistId}`;
+    const memCached = playlistTracksClientCache.get(key);
+    if (memCached) {
+      setPlaylistTracks(memCached.tracks);
+      if (autoPlayFirst && memCached.tracks[0]) {
+        void playTrack(memCached.tracks[0], memCached.tracks);
+      }
+      return;
+    }
+
+    const diskCached = loadCachedPlaylistTracks(key);
+    if (diskCached && diskCached.isFresh) {
+      playlistTracksClientCache.set(key, diskCached.data);
+      setPlaylistTracks(diskCached.data.tracks);
+      if (autoPlayFirst && diskCached.data.tracks[0]) {
+        void playTrack(diskCached.data.tracks[0], diskCached.data.tracks);
+      }
+      return;
+    }
+
+    if (diskCached) {
+      setPlaylistTracks(diskCached.data.tracks);
+    } else {
+      setPlaylistLoading(true);
+    }
+    try {
+      const res = await fetch(
+        `/api/explore/playlist?provider=${encodeURIComponent(pl.provider)}&playlistId=${encodeURIComponent(pl.playlistId)}`
+      );
+      if (!res.ok) throw new Error('Playlist unavailable');
+      const data = (await res.json()) as { title: string; artwork: string; tracks: Track[] };
+      playlistTracksClientCache.set(key, data);
+      saveCachedPlaylistTracks(key, data);
+      setPlaylistTracks(data.tracks || []);
+      if (autoPlayFirst && data.tracks?.[0]) {
+        void playTrack(data.tracks[0], data.tracks);
+      }
+    } catch {
+      if (!diskCached) {
+        pushToast('Unable to load tracks for this playlist right now.', 'error');
+        setPlaylistTracks([]);
+      }
+    } finally {
+      setPlaylistLoading(false);
+    }
+  };
+
+  if (!selectedCategory) return null;
+
+  const accentColor = detail?.category?.color || selectedCategory.color || '#C60D15';
+  const heroArt = detail?.category?.artwork || selectedCategory.artwork || '';
+  const tracks = detail?.tracks || [];
+  const albums = detail?.albums || [];
+  const sections = detail?.sections || [];
+
+  const handlePlayAll = () => {
+    if (tracks.length > 0) {
+      void playTrack(tracks[0], tracks);
+    } else if (detail?.playlists?.[0]) {
+      void openPlaylist(detail.playlists[0], true);
+    }
+  };
+
+  const handleShufflePlay = () => {
+    if (tracks.length === 0) {
+      handlePlayAll();
+      return;
+    }
+    const shuffled = [...tracks].sort(() => Math.random() - 0.5);
+    void playTrack(shuffled[0], shuffled);
+  };
+
+  return (
+    <div className="dark relative bg-black text-white min-h-screen overflow-x-hidden">
+      {/* Subtle category-tinted hero backdrop dissolving smoothly into pure #000000 */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0 inset-x-0 h-[340px] overflow-hidden"
+      >
+        {heroArt && (
+          <img
+            src={heroArt}
+            alt=""
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover scale-125 blur-[58px] opacity-40 saturate-150 wc-backdrop-feather-bottom"
+          />
+        )}
+        <div
+          className="absolute inset-0 wc-backdrop-feather-bottom"
+          style={{
+            background: `radial-gradient(110% 90% at 22% 10%, ${accentColor}88 0%, ${accentColor}30 48%, transparent 100%)`,
+          }}
+        />
+        <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-black/45 to-black" />
+      </div>
+
+      {/* Progressive transparent top blur surface when scrolling */}
+      <div
+        aria-hidden="true"
+        className={`fixed top-0 inset-x-0 md:left-64 z-30 pointer-events-none wc-explore-top-blur transition-opacity duration-200 ${
+          isScrolled ? 'opacity-100' : 'opacity-0'
+        }`}
+        style={{ height: 'calc(env(safe-area-inset-top, 0px) + 72px)' }}
+      />
+
+      {/* Floating Circular Back Button (top-left) */}
+      <button
+        type="button"
+        onClick={navigateBackFromCategory}
+        aria-label="Back to Explore"
+        className="fixed z-40 left-4 md:left-[calc(16rem+1.75rem)] w-10 h-10 rounded-full bg-zinc-900/65 backdrop-blur-xl border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center text-white transition-transform hover:scale-105 active:scale-95"
+        style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+      >
+        <ChevronLeft className="w-5 h-5 -translate-x-[1px]" />
+      </button>
+
+      {/* Floating Circular User Profile Button (top-right) */}
+      <button
+        type="button"
+        onClick={() => (user ? setActiveSection('settings') : setAuthModalOpen(true))}
+        aria-label={user ? 'Account settings' : 'Sign in'}
+        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-10 h-10 rounded-full bg-zinc-900/65 backdrop-blur-xl border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center text-white overflow-hidden transition-transform hover:scale-105 active:scale-95"
+        style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+      >
+        {user?.photoURL ? (
+          <img
+            src={user.photoURL}
+            alt={user.displayName || 'Profile'}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <UserIcon className="w-4 h-4 text-white/90" />
+        )}
+      </button>
+
+      <div className="relative z-10 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-8 pb-8">
+        {/* Category Header */}
+        <header
+          className="space-y-4"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 68px)' }}
+        >
+          <div className="flex items-end justify-between gap-4">
+            <div className="space-y-1.5 min-w-0">
+              <span
+                className="inline-block w-8 h-1 rounded-full"
+                style={{ backgroundColor: accentColor }}
+              />
+              <h1 className="font-display text-[34px] sm:text-[42px] font-extrabold tracking-[-0.025em] leading-[1.06] text-white">
+                {selectedCategory.title}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={handlePlayAll}
+              disabled={loading && tracks.length === 0}
+              className="inline-flex items-center gap-2 rounded-full bg-white text-black px-5 py-2.5 text-sm font-bold shadow-lg hover:bg-zinc-200 active:scale-95 transition-all disabled:opacity-50"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              Play
+            </button>
+            <button
+              type="button"
+              onClick={handleShufflePlay}
+              disabled={loading && tracks.length === 0}
+              className="inline-flex items-center gap-2 rounded-full bg-white/12 border border-white/14 backdrop-blur-md text-white px-5 py-2.5 text-sm font-semibold hover:bg-white/20 active:scale-95 transition-all disabled:opacity-50"
+            >
+              <Shuffle className="w-4 h-4" />
+              Shuffle
+            </button>
+          </div>
+        </header>
+
+        {/* Inline Expanded Playlist Tracklist when a playlist card is selected */}
+        {activePlaylist && (
+          <section className="rounded-2xl bg-zinc-950/90 border border-white/12 p-4 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Artwork
+                  src={activePlaylist.artwork}
+                  alt={activePlaylist.title}
+                  className="w-14 h-14 shrink-0"
+                  rounded="rounded-xl"
+                />
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                    Playlist
+                  </p>
+                  <h2 className="font-display text-base sm:text-lg font-bold text-white truncate">
+                    {activePlaylist.title}
+                  </h2>
+                  {activePlaylist.subtitle && (
+                    <p className="text-xs text-zinc-400 truncate">{activePlaylist.subtitle}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {playlistTracks[0] && (
+                  <button
+                    type="button"
+                    onClick={() => void playTrack(playlistTracks[0], playlistTracks)}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-white text-black px-3.5 py-2 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Play All
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActivePlaylist(null)}
+                  aria-label="Close playlist"
+                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white/80 hover:bg-white/20 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {playlistLoading ? (
+              <div className="py-10 flex items-center justify-center gap-2 text-sm text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Loading playlist tracks...
+              </div>
+            ) : playlistTracks.length > 0 ? (
+              <div className="divide-y divide-white/[0.06]">
+                {playlistTracks.slice(0, 25).map((t, idx) => (
+                  <TrackRow
+                    key={`${t.id}_${idx}`}
+                    track={t}
+                    index={idx}
+                    contextQueue={playlistTracks}
+                    compact
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="py-6 text-center text-xs text-zinc-400">
+                No playable tracks found in this playlist.
+              </p>
+            )}
+          </section>
+        )}
+
+        {loading && !detail ? (
+          <div className="space-y-6">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div key={i} className="space-y-2">
+                  <div className="aspect-square rounded-2xl bg-zinc-900/80 animate-pulse" />
+                  <div className="h-3.5 w-3/4 rounded bg-zinc-900/80 animate-pulse" />
+                </div>
+              ))}
+            </div>
+            <div className="space-y-2">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="h-14 rounded-xl bg-zinc-900/70 animate-pulse" />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            {/* Curated Category Playlists & Shelves */}
+            {sections.map((section) => (
+              <section key={section.title} className="space-y-3.5">
+                <div className="flex items-center gap-2">
+                  <ListMusic className="w-4 h-4 text-zinc-400" />
+                  <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+                    {section.title}
+                  </h2>
+                </div>
+                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+                  {section.playlists.map((pl) => (
+                    <div
+                      key={pl.id}
+                      className="w-[156px] sm:w-[176px] shrink-0 group cursor-pointer"
+                    >
+                      <div className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-900">
+                        <button
+                          type="button"
+                          onClick={() => void openPlaylist(pl, false)}
+                          className="w-full h-full block text-left"
+                        >
+                          <Artwork
+                            src={pl.artwork}
+                            alt={pl.title}
+                            className="w-full h-full group-hover:scale-105 transition-transform duration-300"
+                            rounded="rounded-2xl"
+                          />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void openPlaylist(pl, true);
+                          }}
+                          aria-label={`Play ${pl.title}`}
+                          className="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-black/70 backdrop-blur-md border border-white/20 flex items-center justify-center text-white opacity-95 hover:scale-105 active:scale-95 transition-transform"
+                        >
+                          <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void openPlaylist(pl, false)}
+                        className="mt-2 text-left w-full"
+                      >
+                        <p className="text-[13.5px] font-semibold text-white truncate">
+                          {pl.title}
+                        </p>
+                        {pl.subtitle && (
+                          <p className="text-xs text-zinc-400 truncate mt-0.5">{pl.subtitle}</p>
+                        )}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+
+            {/* Top Songs in Category */}
+            {tracks.length > 0 && (
+              <section className="space-y-3">
+                <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+                  Songs
+                </h2>
+                <div className="rounded-2xl bg-zinc-950/90 border border-white/[0.08] p-2 divide-y divide-white/[0.06]">
+                  {tracks.slice(0, 24).map((track, idx) => (
+                    <TrackRow
+                      key={`${track.id}_${idx}`}
+                      track={track}
+                      index={idx}
+                      contextQueue={tracks}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Albums in Category */}
+            {albums.length > 0 && (
+              <section className="space-y-3.5">
+                <div className="flex items-center gap-2">
+                  <Disc3 className="w-4 h-4 text-zinc-400" />
+                  <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+                    Albums
+                  </h2>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3.5">
+                  {albums.map((alb) => (
+                    <button
+                      key={alb.id}
+                      type="button"
+                      onClick={() =>
+                        navigateToAlbum({
+                          title: alb.title,
+                          artist: alb.artist,
+                          artwork: alb.artwork,
+                        })
+                      }
+                      className="text-left group"
+                    >
+                      <Artwork
+                        src={alb.artwork}
+                        alt={alb.title}
+                        className="w-full aspect-square group-hover:scale-[1.03] transition-transform duration-300"
+                        rounded="rounded-2xl"
+                      />
+                      <p className="mt-2 text-[13px] font-semibold text-white truncate">
+                        {alb.title}
+                      </p>
+                      <p className="text-xs text-zinc-400 truncate mt-0.5">{alb.artist}</p>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -82,7 +82,32 @@ const HEALTH_META: Record<
   },
 };
 
-function renderSourceIcon(iconKey: string, sourceId?: string) {
+function renderSourceIcon(
+  iconKey: string,
+  sourceId?: string,
+  iconUrl?: string,
+  iconFailed?: boolean,
+  onIconError?: () => void
+) {
+  if (iconUrl && !iconFailed) {
+    return (
+      <img
+        src={iconUrl}
+        alt=""
+        aria-hidden="true"
+        referrerPolicy="no-referrer"
+        onError={onIconError}
+        className="w-7 h-7 rounded-lg object-cover"
+      />
+    );
+  }
+  if (sourceId === 'spotify' || iconKey === 'spotify') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-5 h-5 text-[#1DB954]" fill="currentColor" aria-hidden="true">
+        <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12S6.2 22.5 12 22.5 22.5 17.8 22.5 12 17.8 1.5 12 1.5zm4.82 15.16a.75.75 0 0 1-1.03.25c-2.82-1.72-6.37-2.11-10.55-1.15a.75.75 0 1 1-.33-1.46c4.57-1.04 8.5-.6 11.66 1.33.36.22.47.69.25 1.03zm1.47-3.27a.94.94 0 0 1-1.29.31c-3.23-1.99-8.15-2.56-11.97-1.4a.94.94 0 1 1-.55-1.8c4.36-1.32 9.79-.68 13.5 1.6.44.27.58.85.31 1.29zm.13-3.41c-3.87-2.3-10.26-2.51-13.96-1.39a1.12 1.12 0 1 1-.65-2.15c4.24-1.29 11.29-1.04 15.75 1.61a1.12 1.12 0 0 1-1.14 1.93z" />
+      </svg>
+    );
+  }
   if (sourceId === 'youtube_music' || iconKey === 'play-circle') {
     return <PlayCircle className="w-5 h-5 text-red-500" />;
   }
@@ -119,11 +144,16 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
     addWebDavSource,
     removeWebDavSource,
     restoreDefaultAudioSourceOrder,
+    spotifyStatus,
+    spotifyConnecting,
+    connectSpotify,
+    disconnectSpotify,
     pushToast,
   } = useWaveChord();
 
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const [failedIcons, setFailedIcons] = useState<Record<string, boolean>>({});
 
   // Addon Modal state
   const [addonModalOpen, setAddonModalOpen] = useState(false);
@@ -156,6 +186,10 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
   const toggleSourceEnabled = async (source: AudioSourceDescriptor) => {
     if (source.id === 'youtube_music') {
       pushToast('YouTube Music serves as the global catalog baseline and stays enabled.', 'info');
+      return;
+    }
+    if (source.id === 'spotify' && !spotifyStatus?.connected) {
+      await connectSpotify();
       return;
     }
     const nextDisabled = disabledSet.has(source.id)
@@ -426,13 +460,19 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
 
                   {/* Provider Icon */}
                   <div
-                    className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border transition-colors ${
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border transition-colors overflow-hidden ${
                       source.enabled
                         ? 'bg-zinc-800/90 border-white/12 shadow-sm'
                         : 'bg-zinc-900/40 border-white/5 opacity-50'
                     }`}
                   >
-                    {renderSourceIcon(source.iconKey, source.id)}
+                    {renderSourceIcon(
+                      source.iconKey,
+                      source.id,
+                      source.iconUrl,
+                      Boolean(failedIcons[source.id]),
+                      () => setFailedIcons((prev) => ({ ...prev, [source.id]: true }))
+                    )}
                   </div>
 
                   {/* Title, Description & Status Badges */}
@@ -445,6 +485,17 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
                       >
                         {source.name}
                       </p>
+                      {source.id === 'spotify' && spotifyStatus?.connected && (
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                            spotifyStatus.isPremium
+                              ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25'
+                              : 'bg-amber-500/15 text-amber-300 border-amber-500/25'
+                          }`}
+                        >
+                          {spotifyStatus.isPremium ? 'Premium' : 'Free · Catalog Only'}
+                        </span>
+                      )}
                       {source.version && (
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/10 text-zinc-300">
                           v{source.version}
@@ -492,8 +543,29 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
                   </div>
                 </div>
 
-                {/* Right Controls: Configure, Remove, Premium Green Switch */}
+                {/* Right Controls: Spotify OAuth, Configure, Remove, Premium Green Switch */}
                 <div className="flex items-center justify-end gap-2.5 shrink-0 pl-11 sm:pl-0">
+                  {source.id === 'spotify' && (
+                    spotifyStatus?.connected ? (
+                      <button
+                        type="button"
+                        onClick={disconnectSpotify}
+                        className="rounded-xl border border-white/15 bg-zinc-800/80 hover:bg-zinc-700/80 px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors"
+                      >
+                        Disconnect
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={connectSpotify}
+                        disabled={spotifyConnecting}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1DB954] hover:bg-[#1ed760] text-zinc-950 font-semibold px-3 py-1.5 text-xs transition-colors disabled:opacity-50"
+                      >
+                        {spotifyConnecting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Connect Spotify
+                      </button>
+                    )
+                  )}
                   {source.configurable && (
                     <button
                       type="button"

@@ -24,6 +24,23 @@ import {
   validateAddonManifest,
 } from './server/audioSources.ts';
 import { resolveStreamTicket, safeFetch } from './server/netSecurity.ts';
+import { getInnertubeUpNextTracks } from './server/innertube.ts';
+import {
+  getExploreCategories,
+  getExploreCategoryDetail,
+  getExplorePlaylistDetail,
+} from './server/explore.ts';
+import {
+  createSpotifyAuthUrl,
+  disconnectSpotifySession,
+  getSpotifyConnectionStatus,
+  getSpotifyPlaylistTracks,
+  getSpotifyPlaylists,
+  getSpotifySessionFromRequest,
+  handleSpotifyCallback,
+  renderSpotifyCallbackHtml,
+  searchSpotifyTracks,
+} from './server/spotify.ts';
 import type { AudioQualityPreference, CustomAddonConfig, WebDavSourceConfig } from './src/types/music.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -96,10 +113,258 @@ async function startServer() {
         language,
         explicitFilter,
       });
+
+      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
+      if (spotifySession && (filter === 'all' || filter === 'songs')) {
+        const spTracks = await searchSpotifyTracks(
+          q,
+          spotifySession.accessToken,
+          spotifySession.profile.isPremium,
+          6
+        ).catch(() => []);
+        if (spTracks.length > 0) {
+          const existingKeys = new Set(
+            results.tracks.map((t) => `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`)
+          );
+          const uniqueSp = spTracks.filter(
+            (t) => !existingKeys.has(`${t.title.toLowerCase()}::${t.artist.toLowerCase()}`)
+          );
+          results.tracks = [...results.tracks, ...uniqueSp];
+        }
+      }
+
       res.json(results);
     } catch (err) {
       console.error('[GET /api/search] Error:', err);
       res.status(502).json({ error: 'Search providers failed to respond. Please try again.' });
+    }
+  });
+
+  // YouTube Music Innertube Up Next Radio Endpoint
+  app.get('/api/radio/upnext', async (req, res) => {
+    try {
+      const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim().slice(0, 32) : '';
+      if (!videoId || !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
+        res.status(400).json({ error: 'Valid seed videoId is required for Up Next radio.' });
+        return;
+      }
+      const tracks = await getInnertubeUpNextTracks(videoId);
+      res.json({ tracks });
+    } catch (err) {
+      console.error('[GET /api/radio/upnext] Error:', err);
+      res.status(502).json({ error: 'Unable to load YouTube Music radio queue right now.' });
+    }
+  });
+
+  // BitChord-inspired Explore Categories & Category Detail Endpoints
+  app.get('/api/explore/categories', async (_req, res) => {
+    try {
+      const categories = await getExploreCategories();
+      res.json({ categories });
+    } catch (err) {
+      console.error('[GET /api/explore/categories] Error:', err);
+      res.status(502).json({ error: 'Unable to load Explore categories right now.' });
+    }
+  });
+
+  app.get('/api/explore/category', async (req, res) => {
+    try {
+      const id = typeof req.query.id === 'string' ? req.query.id.trim().slice(0, 80) : undefined;
+      const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 80) : undefined;
+      const query = typeof req.query.query === 'string' ? req.query.query.trim().slice(0, 120) : undefined;
+      const color = typeof req.query.color === 'string' ? req.query.color.trim().slice(0, 20) : undefined;
+      const artwork = typeof req.query.artwork === 'string' ? req.query.artwork.trim().slice(0, 500) : undefined;
+      const browseId = typeof req.query.browseId === 'string' ? req.query.browseId.trim().slice(0, 80) : undefined;
+      const params = typeof req.query.params === 'string' ? req.query.params.trim().slice(0, 120) : undefined;
+      const languageHint = typeof req.query.language === 'string' ? req.query.language.trim().slice(0, 40) : undefined;
+      const explicitFilter = req.query.explicitFilter === 'true';
+
+      if (!id && !title && !query) {
+        res.status(400).json({ error: 'Category id, title, or query is required.' });
+        return;
+      }
+
+      const detail = await getExploreCategoryDetail({
+        id,
+        title,
+        query,
+        color,
+        artwork,
+        browseId,
+        params,
+        languageHint,
+        explicitFilter,
+      });
+      res.json(detail);
+    } catch (err) {
+      console.error('[GET /api/explore/category] Error:', err);
+      res.status(502).json({ error: 'Unable to load category playlists and songs right now.' });
+    }
+  });
+
+  app.get('/api/explore/playlist', async (req, res) => {
+    try {
+      const provider = req.query.provider === 'saavn' ? 'saavn' : 'youtube';
+      const playlistId = typeof req.query.playlistId === 'string' ? req.query.playlistId.trim().slice(0, 120) : '';
+      if (!playlistId) {
+        res.status(400).json({ error: 'Playlist ID is required.' });
+        return;
+      }
+      const data = await getExplorePlaylistDetail({ provider, playlistId });
+      if (!data) {
+        res.status(404).json({ error: 'Playlist tracks unavailable.' });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      console.error('[GET /api/explore/playlist] Error:', err);
+      res.status(502).json({ error: 'Unable to load playlist tracks right now.' });
+    }
+  });
+
+  // Optional Official Spotify OAuth & API Endpoints
+  app.get('/api/spotify/status', async (req, res) => {
+    try {
+      const status = await getSpotifyConnectionStatus(req);
+      res.json(status);
+    } catch (err) {
+      console.error('[GET /api/spotify/status] Error:', err);
+      res.status(502).json({
+        configured: false,
+        connected: false,
+        profile: null,
+        isPremium: false,
+        requiresPremiumForPlayback: true,
+        reason: 'Unable to check Spotify status.',
+      });
+    }
+  });
+
+  app.get('/api/spotify/auth/url', (req, res) => {
+    const authData = createSpotifyAuthUrl(req);
+    if (!authData.ok) {
+      res.status(400).json(authData);
+      return;
+    }
+    res.json(authData);
+  });
+
+  const spotifyCallbackHandler = async (req: express.Request, res: express.Response) => {
+    try {
+      const result = await handleSpotifyCallback({
+        code: typeof req.query.code === 'string' ? req.query.code : undefined,
+        state: typeof req.query.state === 'string' ? req.query.state : undefined,
+        error: typeof req.query.error === 'string' ? req.query.error : undefined,
+      });
+
+      if (result.ok && result.sessionId) {
+        const isHttps =
+          req.secure || req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https';
+        const cookieParts = [
+          `wc_spotify_session=${encodeURIComponent(result.sessionId)}`,
+          'Path=/',
+          'HttpOnly',
+          'Max-Age=2592000',
+        ];
+        if (isHttps) {
+          cookieParts.push('SameSite=None', 'Secure', 'Partitioned');
+        } else {
+          cookieParts.push('SameSite=Lax');
+        }
+        res.setHeader('Set-Cookie', cookieParts.join('; '));
+      }
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(result.ok ? 200 : 400).send(renderSpotifyCallbackHtml(result));
+    } catch (err) {
+      console.error('[GET /auth/spotify/callback] Error:', err);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(500).send(
+        renderSpotifyCallbackHtml({
+          ok: false,
+          error: 'Spotify login failed due to an unexpected server error.',
+        })
+      );
+    }
+  };
+
+  app.get('/auth/spotify/callback', spotifyCallbackHandler);
+  app.get('/auth/spotify/callback/', spotifyCallbackHandler);
+
+  app.post('/api/spotify/disconnect', (req, res) => {
+    disconnectSpotifySession(req);
+    const isHttps =
+      req.secure || req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https';
+    const cookieParts = ['wc_spotify_session=', 'Path=/', 'HttpOnly', 'Max-Age=0'];
+    if (isHttps) cookieParts.push('SameSite=None', 'Secure', 'Partitioned');
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+    res.json({ ok: true });
+  });
+
+  app.get('/api/spotify/token', async (req, res) => {
+    const session = await getSpotifySessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: 'Spotify account is not connected.' });
+      return;
+    }
+    if (!session.profile.isPremium) {
+      res.status(403).json({
+        error: 'Spotify Premium is required for official Web Playback SDK audio playback.',
+        code: 'SPOTIFY_PREMIUM_REQUIRED',
+      });
+      return;
+    }
+    res.json({
+      accessToken: session.accessToken,
+      expiresAt: session.expiresAt,
+      isPremium: session.profile.isPremium,
+    });
+  });
+
+  app.get('/api/spotify/search', async (req, res) => {
+    const session = await getSpotifySessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: 'Spotify account is not connected.' });
+      return;
+    }
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+    if (!q) {
+      res.status(400).json({ error: 'Search query is required.' });
+      return;
+    }
+    const tracks = await searchSpotifyTracks(q, session.accessToken, session.profile.isPremium, 12);
+    res.json({ tracks });
+  });
+
+  app.get('/api/spotify/playlists', async (req, res) => {
+    const session = await getSpotifySessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: 'Spotify account is not connected.' });
+      return;
+    }
+    try {
+      const playlists = await getSpotifyPlaylists(session.accessToken, session.profile.isPremium);
+      res.json({ playlists });
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch Spotify playlists right now.' });
+    }
+  });
+
+  app.get('/api/spotify/playlists/:id', async (req, res) => {
+    const session = await getSpotifySessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: 'Spotify account is not connected.' });
+      return;
+    }
+    try {
+      const tracks = await getSpotifyPlaylistTracks(
+        req.params.id,
+        session.accessToken,
+        session.profile.isPremium
+      );
+      res.json({ tracks });
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch Spotify playlist tracks right now.' });
     }
   });
 
@@ -121,6 +386,7 @@ async function startServer() {
         : [];
       const refresh = Boolean(body.refresh);
       const localTrackCount = typeof body.localTrackCount === 'number' ? Math.max(0, Math.floor(body.localTrackCount)) : 0;
+      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
 
       const sources = await getSourceRegistryDescriptors({
         sourceOrder,
@@ -129,6 +395,7 @@ async function startServer() {
         webdavSources,
         refresh,
         localTrackCount,
+        spotifySession,
       });
       res.json({ sources, timestamp: Date.now() });
     } catch (err) {
@@ -215,6 +482,8 @@ async function startServer() {
         ? body.preferredQuality
         : 'high';
 
+      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
+
       const payload = await resolvePlaybackAcrossSources({
         title,
         artist,
@@ -242,6 +511,7 @@ async function startServer() {
           : [],
         sourceConfigs:
           body.sourceConfigs && typeof body.sourceConfigs === 'object' ? body.sourceConfigs : undefined,
+        spotifySession,
       });
 
       res.json(payload);
@@ -273,6 +543,7 @@ async function startServer() {
         return;
       }
 
+      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
       const payload = await resolvePlaybackAcrossSources({
         title,
         artist,
@@ -281,6 +552,7 @@ async function startServer() {
         language,
         isrc,
         videoId,
+        spotifySession,
       });
       res.json(payload);
     } catch (err) {
@@ -576,6 +848,8 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WaveChord server running on http://0.0.0.0:${PORT}`);
+    // Pre-warm Explore categories catalog in background so Explore opens instantaneously
+    void getExploreCategories().catch(() => {});
   });
 }
 

@@ -9,6 +9,15 @@ import type {
   Track,
 } from '../src/types/music.ts';
 import { apiCache } from './cache.ts';
+import {
+  getInnertubeAlbumDetails,
+  getInnertubeArtistCatalog,
+  searchInnertubeAlbums,
+  searchInnertubeArtists,
+  searchInnertubeSongs,
+  searchInnertubeSoundtrackTracks,
+  searchInnertubeVideos,
+} from './innertube.ts';
 import { evaluateTrackMatch, extractRecordingVersions } from './trackMatcher.ts';
 
 const AUDIUS_APP_NAME = 'WaveChord';
@@ -386,6 +395,7 @@ async function fetchAudius(path: string): Promise<{ data?: any[] } | null> {
 
 function mapAudiusTrack(item: any): Track | null {
   if (!item?.id || !item?.title) return null;
+  if (item.is_streamable === false || item.access?.stream === false) return null;
   const artworkObj = item.artwork || {};
   const artwork =
     artworkObj['480x480'] ||
@@ -475,8 +485,8 @@ function parseClockDuration(raw: string): number {
 }
 
 /**
- * Queries YouTube Music Innertube (WEB_REMIX) strictly for explicit Music Video mode.
- * Never used as an automatic fallback during standard audio playback.
+ * Queries YouTube Music Innertube via YouTube.js (with raw WEB_REMIX fallback)
+ * for worldwide song & official music video catalog discovery.
  */
 export async function searchYouTubeMusic(
   query: string,
@@ -485,9 +495,22 @@ export async function searchYouTubeMusic(
 ): Promise<Track[]> {
   const mode = options?.mode || 'videos';
   const gl = options?.gl || 'US';
-  const cacheKey = `ytm:${mode}:${gl}:${query.toLowerCase()}:${limit}`;
+  const cacheKey = `ytm:v2:${mode}:${gl}:${query.toLowerCase()}:${limit}`;
   const cached = apiCache.get<Track[]>(cacheKey);
   if (cached) return cached;
+
+  try {
+    const ytjsTracks =
+      mode === 'songs'
+        ? await searchInnertubeSongs(query, limit, { languageHint: options?.languageHint })
+        : await searchInnertubeVideos(query, limit, { languageHint: options?.languageHint });
+    if (ytjsTracks.length > 0) {
+      apiCache.set(cacheKey, ytjsTracks, 10 * 60 * 1000);
+      return ytjsTracks;
+    }
+  } catch {
+    // Fallback to direct WEB_REMIX below
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
@@ -1322,29 +1345,47 @@ function deduplicateAudioTracks(tracks: Track[], allowRemixVideos = false): Trac
       continue;
     }
 
-    // Do not let a spam multi-artist re-upload with mismatched duration overwrite an official studio recording
-    const existingArtistCount = existing.artist.split(/[,&]/).length;
-    const nextArtistCount = t.artist.split(/[,&]/).length;
+    const existingArtistCount = existing.artist.split(/[,&]/).filter((s) => s.trim().length > 0).length;
+    const nextArtistCount = t.artist.split(/[,&]/).filter((s) => s.trim().length > 0).length;
     const durDiff =
       existing.duration > 40 && t.duration > 40 ? Math.abs(existing.duration - t.duration) : 0;
-    const nextLooksLikeSpamCollab =
-      nextArtistCount >= existingArtistCount + 2 && durDiff > 15;
-    if (nextLooksLikeSpamCollab) {
+
+    // Never let an unverified extra-collaborator upload (e.g. "Artist, Random") overwrite a solo/canonical recording
+    if (nextArtistCount > existingArtistCount && durDiff > 15 && !t.isrc) {
       continue;
     }
+
+    // Conversely, if a canonical solo/ISRC catalog entry arrives later for an unverified multi-artist upload with wrong duration, prefer canonical metadata
+    const existingLooksLikeFakeCollab =
+      existingArtistCount > nextArtistCount &&
+      durDiff > 15 &&
+      !existing.isrc &&
+      (t.provider === 'deezer' || t.provider === 'itunes' || t.provider === 'youtube' || Boolean(t.isrc));
 
     const mergedMeta = {
       artwork: existing.artwork || t.artwork,
       isrc: existing.isrc || t.isrc,
       videoId: existing.videoId || t.videoId,
-      duration: existing.duration > 40 ? existing.duration : t.duration > 40 ? t.duration : existing.duration || t.duration,
+      duration: existingLooksLikeFakeCollab
+        ? t.duration
+        : existing.duration > 40
+        ? existing.duration
+        : t.duration > 40
+        ? t.duration
+        : existing.duration || t.duration,
       releaseYear: existing.releaseYear || t.releaseYear,
     };
 
     const existingFull = !existing.capabilities.isPreviewOnly && existing.playbackStatus === 'full-audio';
     const nextFull = !t.capabilities.isPreviewOnly && t.playbackStatus === 'full-audio';
 
-    if (!existingFull && nextFull && durDiff <= 15) {
+    if (existingLooksLikeFakeCollab) {
+      map.set(key, {
+        ...t,
+        ...mergedMeta,
+        artwork: t.artwork || existing.artwork,
+      });
+    } else if (!existingFull && nextFull && durDiff <= 15 && nextArtistCount <= existingArtistCount) {
       map.set(key, { ...t, ...mergedMeta, artwork: t.artwork || existing.artwork });
     } else if (existingFull && nextFull && isCompilationAlbum(existing.album) && !isCompilationAlbum(t.album)) {
       map.set(key, { ...t, ...mergedMeta });
@@ -1398,6 +1439,20 @@ export function getProviderStatuses(): ProviderStatus[] {
       configured: Boolean(process.env.JAMENDO_CLIENT_ID?.trim()),
       mode: process.env.JAMENDO_CLIENT_ID?.trim() ? 'active' : 'optional-unconfigured',
       description: 'Creative Commons full-length tracks & downloads. Optional server config (JAMENDO_CLIENT_ID).',
+    },
+    {
+      id: 'youtube_music',
+      name: 'YouTube Music Catalog (Innertube)',
+      configured: true,
+      mode: 'active',
+      description: 'Worldwide catalog discovery, albums, artists, soundtracks, music videos, and Up Next radio via YouTube.js.',
+    },
+    {
+      id: 'spotify',
+      name: 'Spotify Connect & Catalog',
+      configured: Boolean(process.env.SPOTIFY_CLIENT_ID?.trim()),
+      mode: process.env.SPOTIFY_CLIENT_ID?.trim() ? 'active' : 'optional-unconfigured',
+      description: 'Optional official Spotify OAuth for playlists, track ID, and Premium Web Playback SDK.',
     },
     {
       id: 'gemini',
@@ -1682,20 +1737,28 @@ function scoreCandidateForSearch(
     }
   }
 
-  // 11. Penalize unrequested multi-artist spam uploads (e.g., "Artist, Random1, Random2" when searching "Title — Artist")
+  // 11. Penalize unrequested multi-artist uploads vs exact solo artist match
+  // e.g. "The Weeknd, Magik Luuk" or "Arctic Monkeys, Lexz" when user searched "The Weeknd" / "Arctic Monkeys"
   const artistListCount = track.artist.split(/[,&]/).filter((s) => s.trim().length > 0).length;
-  if (artistListCount >= 3 && !userWantsRemix && !qNorm.includes(aNorm) && queryMatchesArtist) {
-    score -= 36;
+  const queryRequestsCollab = /[,&]|\b(feat|ft|featuring|with|x)\b/i.test(cleanQuery);
+  if (!queryRequestsCollab && !userWantsRemix && queryMatchesArtist) {
+    if (artistListCount === 1 && !qNorm.includes(',')) {
+      score += 18;
+    } else if (artistListCount === 2 && !qNorm.includes(aNorm)) {
+      score -= 18;
+    } else if (artistListCount >= 3 && !qNorm.includes(aNorm)) {
+      score -= 48;
+    }
   }
 
   // 12. Full-audio stream bonus (mild tie-breaker so regional providers don't override exact global matches)
   if (!track.capabilities.isPreviewOnly && track.playbackStatus === 'full-audio') {
-    score += 10;
+    score += 6;
   }
 
   // 13. Real duration & ISRC quality bonus
   if (track.duration > 60) score += 6;
-  if (track.isrc) score += 5;
+  if (track.isrc) score += 8;
 
   return score;
 }
@@ -1728,6 +1791,9 @@ export async function searchAllProviders(options: {
     ytmSongsRes,
     saavnRes,
     soundtrackTracks,
+    ytmOstRes,
+    ytmAlbumsRes,
+    ytmArtistsRes,
     audiusRes,
     jamendoRes,
     ytmVideosRes,
@@ -1750,6 +1816,15 @@ export async function searchAllProviders(options: {
     soundtrackIntent.isSoundtrack
       ? searchSaavnSoundtrack(soundtrackIntent.movieTitle, options.explicitFilter)
       : Promise.resolve([]),
+    soundtrackIntent.isSoundtrack
+      ? searchInnertubeSoundtrackTracks(soundtrackIntent.movieTitle, 14)
+      : Promise.resolve({ tracks: [], albums: [] }),
+    filter === 'videos'
+      ? Promise.resolve([])
+      : searchInnertubeAlbums(searchTerm, 6),
+    filter === 'videos'
+      ? Promise.resolve([])
+      : searchInnertubeArtists(searchTerm, 6),
     filter === 'videos' ? Promise.resolve([]) : searchAudius(normalizedQuery, 10),
     filter === 'videos' ? Promise.resolve([]) : searchJamendo(normalizedQuery, 8),
     filter === 'videos'
@@ -1762,12 +1837,14 @@ export async function searchAllProviders(options: {
   const ytmRawSongs = ytmSongsRes.status === 'fulfilled' ? ytmSongsRes.value : [];
   const saavnData = saavnRes.status === 'fulfilled' ? saavnRes.value : { tracks: [], albums: [], artists: [] };
   const ostTracks = soundtrackTracks.status === 'fulfilled' ? soundtrackTracks.value : [];
+  const ytmOstData = ytmOstRes.status === 'fulfilled' ? ytmOstRes.value : { tracks: [], albums: [] };
+  const ytmAlbums = ytmAlbumsRes.status === 'fulfilled' ? ytmAlbumsRes.value : [];
+  const ytmArtists = ytmArtistsRes.status === 'fulfilled' ? ytmArtistsRes.value : [];
   const audiusTracks = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
   const jamendoTracks = jamendoRes.status === 'fulfilled' ? jamendoRes.value : [];
   const ytmVideos = ytmVideosRes.status === 'fulfilled' ? ytmVideosRes.value : [];
 
-  // Convert YouTube Music song search entries into global catalog tracks (audio-first resolution, optional videoId kept)
-  const ytmCatalogTracks: Track[] = ytmRawSongs.map((yt) => ({
+  const toGlobalCatalogTrack = (yt: Track): Track => ({
     ...yt,
     videoId: yt.playbackRef,
     playbackStatus: 'preview-only',
@@ -1778,12 +1855,19 @@ export async function searchAllProviders(options: {
       isPreviewOnly: true,
       qualityLabel: 'Global Catalog · Auto-Resolve Audio',
     },
-  }));
+  });
+
+  // Convert YouTube Music song search entries into global catalog tracks (audio-first resolution, optional videoId kept)
+  const ytmCatalogTracks: Track[] = ytmRawSongs.map(toGlobalCatalogTrack);
+  const ytmOstTracks: Track[] = ytmOstData.tracks.map(toGlobalCatalogTrack);
 
   // Global Music Catalog candidate pool (discovery remains strictly decoupled from playback resolution)
   const candidatePool: { track: Track; isSoundtrack: boolean }[] = [];
 
   for (const t of ostTracks) {
+    candidatePool.push({ track: t, isSoundtrack: true });
+  }
+  for (const t of ytmOstTracks) {
     candidatePool.push({ track: t, isSoundtrack: true });
   }
   for (const t of deezerData.tracks) {
@@ -1819,13 +1903,19 @@ export async function searchAllProviders(options: {
   const audioTracks = deduplicateAudioTracks(scored, isRemixOrMashup);
 
   const albumMap = new Map<string, AlbumSummary>();
-  for (const a of [...deezerData.albums, ...saavnData.albums, ...itunesData.albums]) {
+  for (const a of [
+    ...ytmOstData.albums,
+    ...deezerData.albums,
+    ...saavnData.albums,
+    ...itunesData.albums,
+    ...ytmAlbums,
+  ]) {
     const key = normalizeText(`${a.title}_${a.artist}`);
     if (key && !albumMap.has(key)) albumMap.set(key, a);
   }
 
   const artistMap = new Map<string, ArtistSummary>();
-  for (const ar of [...deezerData.artists, ...saavnData.artists, ...itunesData.artists]) {
+  for (const ar of [...deezerData.artists, ...saavnData.artists, ...itunesData.artists, ...ytmArtists]) {
     const key = normalizeText(ar.name);
     if (key && !artistMap.has(key)) artistMap.set(key, ar);
   }
@@ -1916,8 +2006,34 @@ export async function getAlbumDetails(albumTitle: string, artistName?: string): 
     // Ignore
   }
 
-  const tracks = saavnAlbumTracks.length > 0 ? saavnAlbumTracks : itunesAlbumTracks;
-  const albumMeta = saavnAlbumSummary || itunesAlbumSummary || {
+  let ytmAlbumTracks: Track[] = [];
+  let ytmAlbumSummary: AlbumSummary | null = null;
+  if (saavnAlbumTracks.length === 0 && itunesAlbumTracks.length === 0) {
+    const ytmAlb = await getInnertubeAlbumDetails(albumTitle, artistName).catch(() => null);
+    if (ytmAlb && ytmAlb.tracks.length > 0) {
+      ytmAlbumSummary = ytmAlb.album;
+      ytmAlbumTracks = ytmAlb.tracks.map((yt) => ({
+        ...yt,
+        videoId: yt.playbackRef,
+        playbackStatus: 'preview-only' as const,
+        capabilities: {
+          ...yt.capabilities,
+          audioOnly: true,
+          requiresVisibleVideo: false,
+          isPreviewOnly: true,
+          qualityLabel: 'Global Catalog · Auto-Resolve Audio',
+        },
+      }));
+    }
+  }
+
+  const tracks =
+    saavnAlbumTracks.length > 0
+      ? saavnAlbumTracks
+      : itunesAlbumTracks.length > 0
+      ? itunesAlbumTracks
+      : ytmAlbumTracks;
+  const albumMeta = saavnAlbumSummary || itunesAlbumSummary || ytmAlbumSummary || {
     id: sanitizeId(`alb_${albumTitle}`),
     provider: (saavnAlbumTracks.length > 0 ? 'saavn' : 'itunes') as any,
     title: albumTitle,
@@ -1984,14 +2100,28 @@ export async function getArtistDetails(artistName: string): Promise<{
     }
   })();
 
-  const [saavnRes, itunesRes, ytVideos, deezerBundle] = await Promise.all([
+  const [saavnRes, itunesRes, ytVideos, deezerBundle, ytmArtistCatalog] = await Promise.all([
     searchSaavn(primaryName, 24).catch(() => ({ tracks: [], albums: [], artists: [] })),
     searchItunes(primaryName, 24).catch(() => ({ tracks: [], albums: [], artists: [] })),
     searchYouTube(`${primaryName} official music video`, 6).catch(() => []),
     deezerBundlePromise,
+    getInnertubeArtistCatalog(primaryName).catch(() => null),
   ]);
 
-  const rawTracks = deduplicateAudioTracks([...saavnRes.tracks, ...itunesRes.tracks]);
+  const ytmArtistTracks = (ytmArtistCatalog?.tracks || []).map((yt) => ({
+    ...yt,
+    videoId: yt.playbackRef,
+    playbackStatus: 'preview-only' as const,
+    capabilities: {
+      ...yt.capabilities,
+      audioOnly: true,
+      requiresVisibleVideo: false,
+      isPreviewOnly: true,
+      qualityLabel: 'Global Catalog · Auto-Resolve Audio',
+    },
+  }));
+
+  const rawTracks = deduplicateAudioTracks([...saavnRes.tracks, ...itunesRes.tracks, ...ytmArtistTracks]);
   // Prioritize tracks whose artist field actually includes the queried artist
   const lowerPrimary = primaryName.toLowerCase();
   const tracks = [...rawTracks].sort((a, b) => {
@@ -2024,7 +2154,7 @@ export async function getArtistDetails(artistName: string): Promise<{
     });
   }
 
-  for (const alb of [...saavnRes.albums, ...itunesRes.albums]) {
+  for (const alb of [...saavnRes.albums, ...itunesRes.albums, ...(ytmArtistCatalog?.albums || [])]) {
     const key = alb.title.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!key || albumMap.has(key)) continue;
     const lowerTitle = alb.title.toLowerCase();
@@ -2051,10 +2181,11 @@ export async function getArtistDetails(artistName: string): Promise<{
   const latestRelease = allReleases[0] || null;
 
   // Build high-res ArtistSummary (prefer Deezer 1000x1000 portrait when matched)
-  const fallbackArtist = [...saavnRes.artists, ...itunesRes.artists][0];
+  const fallbackArtist = [...saavnRes.artists, ...itunesRes.artists, ...(ytmArtistCatalog?.artist ? [ytmArtistCatalog.artist] : [])][0];
   const heroArt =
     deezerBundle.artist?.picture_xl ||
     deezerBundle.artist?.picture_big ||
+    ytmArtistCatalog?.artist?.artwork ||
     fallbackArtist?.artwork ||
     tracks[0]?.artwork ||
     '';
@@ -2062,7 +2193,7 @@ export async function getArtistDetails(artistName: string): Promise<{
   const matchedArtist: ArtistSummary = {
     id: fallbackArtist?.id || sanitizeId(`art_${primaryName}`),
     provider: fallbackArtist?.provider || 'saavn',
-    name: String(deezerBundle.artist?.name || fallbackArtist?.name || primaryName),
+    name: String(deezerBundle.artist?.name || ytmArtistCatalog?.artist?.name || fallbackArtist?.name || primaryName),
     artwork: heroArt,
     genre: fallbackArtist?.genre || tracks.find((t) => t.genre)?.genre || tracks.find((t) => t.language)?.language,
     followerCount:
@@ -2086,7 +2217,7 @@ export async function getArtistDetails(artistName: string): Promise<{
       followerCount: typeof rel?.nb_fan === 'number' ? rel.nb_fan : undefined,
     });
   }
-  for (const a of [...saavnRes.artists, ...itunesRes.artists]) {
+  for (const a of [...saavnRes.artists, ...itunesRes.artists, ...(ytmArtistCatalog?.relatedArtists || [])]) {
     if (!a.name || a.name.toLowerCase() === matchedArtist.name.toLowerCase()) continue;
     const key = a.name.toLowerCase();
     if (relatedMap.has(key)) continue;
@@ -2094,13 +2225,15 @@ export async function getArtistDetails(artistName: string): Promise<{
   }
   const relatedArtists = Array.from(relatedMap.values()).slice(0, 10);
 
+  const mergedVideos = ytVideos.length > 0 ? ytVideos : ytmArtistCatalog?.videos || [];
+
   const payload = {
     artist: matchedArtist,
     tracks: tracks.slice(0, 20),
     latestRelease,
     albums,
     singles,
-    videos: ytVideos.slice(0, 6),
+    videos: mergedVideos.slice(0, 6),
     relatedArtists,
   };
 

@@ -3,15 +3,52 @@ export interface DynamicPalette {
   secondary: string;
   rgb: [number, number, number];
   secondaryRgb?: [number, number, number];
+  bottomRgb?: [number, number, number];
 }
 
 const FALLBACK_PALETTES: DynamicPalette[] = [
-  { primary: '#d97706', secondary: '#78350f', rgb: [217, 119, 6], secondaryRgb: [146, 64, 14] },
-  { primary: '#be123c', secondary: '#4c0519', rgb: [190, 18, 60], secondaryRgb: [136, 19, 55] },
-  { primary: '#1d4ed8', secondary: '#172554', rgb: [29, 78, 216], secondaryRgb: [56, 189, 248] },
-  { primary: '#047857', secondary: '#064e3b', rgb: [4, 120, 87], secondaryRgb: [20, 184, 166] },
-  { primary: '#6d28d9', secondary: '#2e1065', rgb: [109, 40, 217], secondaryRgb: [168, 85, 247] },
-  { primary: '#0f766e', secondary: '#134e4a', rgb: [15, 118, 110], secondaryRgb: [59, 130, 246] },
+  {
+    primary: '#d97706',
+    secondary: '#78350f',
+    rgb: [217, 119, 6],
+    secondaryRgb: [168, 92, 18],
+    bottomRgb: [148, 86, 18],
+  },
+  {
+    primary: '#be123c',
+    secondary: '#4c0519',
+    rgb: [190, 18, 60],
+    secondaryRgb: [148, 28, 66],
+    bottomRgb: [118, 18, 44],
+  },
+  {
+    primary: '#1d4ed8',
+    secondary: '#172554',
+    rgb: [36, 86, 204],
+    secondaryRgb: [64, 152, 232],
+    bottomRgb: [32, 52, 118],
+  },
+  {
+    primary: '#047857',
+    secondary: '#064e3b',
+    rgb: [14, 128, 92],
+    secondaryRgb: [28, 172, 154],
+    bottomRgb: [12, 84, 62],
+  },
+  {
+    primary: '#6d28d9',
+    secondary: '#2e1065',
+    rgb: [114, 52, 212],
+    secondaryRgb: [166, 86, 240],
+    bottomRgb: [64, 32, 124],
+  },
+  {
+    primary: '#0f766e',
+    secondary: '#134e4a',
+    rgb: [18, 122, 114],
+    secondaryRgb: [58, 132, 224],
+    bottomRgb: [18, 76, 82],
+  },
 ];
 
 const paletteCache = new Map<string, DynamicPalette>();
@@ -24,7 +61,7 @@ function hashFallback(seed: string): DynamicPalette {
   return FALLBACK_PALETTES[Math.abs(hash) % FALLBACK_PALETTES.length];
 }
 
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
+export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   const rn = r / 255;
   const gn = g / 255;
   const bn = b / 255;
@@ -51,8 +88,8 @@ function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   return [h * 60, s, l];
 }
 
-function hslToRgb(h: number, s: number, l: number): [number, number, number] {
-  const hn = ((h % 360) + 360) % 360 / 360;
+export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
+  const hn = (((h % 360) + 360) % 360) / 360;
   if (s <= 0) {
     const v = Math.round(l * 255);
     return [v, v, v];
@@ -92,16 +129,20 @@ interface ColorBucket {
   lumSum: number;
 }
 
-function refineDominantRgb(r: number, g: number, b: number): [number, number, number] {
+function refineDominantRgb(r: number, g: number, b: number, preserveDepth = false): [number, number, number] {
   const [h, s, l] = rgbToHsl(r, g, b);
   // Keep monochromatic covers sleek & neutral rather than tinting artificially
-  if (s < 0.1) {
-    const clampedL = Math.min(0.68, Math.max(0.28, l));
-    return hslToRgb(h, s, clampedL);
+  if (s < 0.09) {
+    const clampedL = Math.min(0.56, Math.max(0.24, l));
+    return hslToRgb(h, s * 0.8, clampedL);
   }
-  // Gently lift muted mid-tones slightly so warm/skin-tone imagery reads luminous rather than muddy brown
-  const targetS = Math.min(0.84, Math.max(s * 1.12, s > 0.18 ? 0.34 : s));
-  const targetL = Math.min(0.62, Math.max(0.32, l));
+  // Protect warm golden/amber hues from turning into olive/brown mud when darkened
+  const isWarmAmber = h >= 22 && h <= 64;
+  const minSat = isWarmAmber ? 0.44 : 0.32;
+  const targetS = Math.min(0.88, Math.max(s * (isWarmAmber ? 1.18 : 1.12), s > 0.14 ? minSat : s));
+  const targetL = preserveDepth
+    ? Math.min(0.54, Math.max(0.22, l))
+    : Math.min(0.58, Math.max(0.3, l));
   return hslToRgb(h, targetS, targetL);
 }
 
@@ -128,7 +169,7 @@ export async function extractArtworkPalette(
     img.onload = () => {
       clearTimeout(timer);
       try {
-        const size = 32;
+        const size = 36;
         const canvas = document.createElement('canvas');
         canvas.width = size;
         canvas.height = size;
@@ -141,75 +182,87 @@ export async function extractArtworkPalette(
         const data = ctx.getImageData(0, 0, size, size).data;
 
         const buckets = new Map<number, ColorBucket>();
-        let neutralRSum = 0;
-        let neutralGSum = 0;
-        let neutralBSum = 0;
-        let neutralCount = 0;
+        let validPixelCount = 0;
 
-        for (let i = 0; i < data.length; i += 4) {
-          const a = data[i + 3];
-          if (a < 120) continue;
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const [h, s, l] = rgbToHsl(r, g, b);
+        // Track lower-half chromatic tone so the artwork's bottom edge melts seamlessly
+        let bottomRSum = 0;
+        let bottomGSum = 0;
+        let bottomBSum = 0;
+        let bottomWeightSum = 0;
 
-          if (l < 0.07 || l > 0.94) continue;
+        for (let y = 0; y < size; y++) {
+          const isLowerBand = y >= Math.floor(size * 0.56);
+          for (let x = 0; x < size; x++) {
+            const idx = (y * size + x) * 4;
+            const a = data[idx + 3];
+            if (a < 120) continue;
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            const [h, s, l] = rgbToHsl(r, g, b);
 
-          neutralRSum += r;
-          neutralGSum += g;
-          neutralBSum += b;
-          neutralCount += 1;
+            if (l < 0.05 || l > 0.95) continue;
+            validPixelCount += 1;
 
-          // Quantize into 18 hue bins (20 deg each) + neutral bin (-1)
-          const hueBin = s < 0.14 ? -1 : Math.floor(h / 20) % 18;
-          const lumBand = l < 0.45 ? 0 : 1;
-          const key = hueBin === -1 ? -1 : hueBin * 2 + lumBand;
+            if (isLowerBand && l >= 0.08 && l <= 0.85) {
+              const bw = 0.65 + s * 1.45;
+              bottomRSum += r * bw;
+              bottomGSum += g * bw;
+              bottomBSum += b * bw;
+              bottomWeightSum += bw;
+            }
 
-          const midtoneScore = 1 - Math.abs(l - 0.48) * 1.15;
-          const weight = Math.max(0.15, (0.25 + s * 2.4) * Math.max(0.35, midtoneScore));
+            // Quantize into 18 hue bins (20 deg each) + neutral bin (-1)
+            const hueBin = s < 0.13 ? -1 : Math.floor(h / 20) % 18;
+            const lumBand = l < 0.44 ? 0 : 1;
+            const key = hueBin === -1 ? -1 : hueBin * 2 + lumBand;
 
-          let bucket = buckets.get(key);
-          if (!bucket) {
-            bucket = {
-              rSum: 0,
-              gSum: 0,
-              bSum: 0,
-              weightSum: 0,
-              count: 0,
-              hueSumX: 0,
-              hueSumY: 0,
-              satSum: 0,
-              lumSum: 0,
-            };
-            buckets.set(key, bucket);
+            const midtoneScore = 1 - Math.abs(l - 0.46) * 1.1;
+            const lowerRegionBoost = isLowerBand ? 1.28 : 1.0;
+            const weight =
+              Math.max(0.15, (0.28 + s * 2.35) * Math.max(0.35, midtoneScore)) * lowerRegionBoost;
+
+            let bucket = buckets.get(key);
+            if (!bucket) {
+              bucket = {
+                rSum: 0,
+                gSum: 0,
+                bSum: 0,
+                weightSum: 0,
+                count: 0,
+                hueSumX: 0,
+                hueSumY: 0,
+                satSum: 0,
+                lumSum: 0,
+              };
+              buckets.set(key, bucket);
+            }
+
+            const rad = (h * Math.PI) / 180;
+            bucket.rSum += r * weight;
+            bucket.gSum += g * weight;
+            bucket.bSum += b * weight;
+            bucket.weightSum += weight;
+            bucket.count += 1;
+            bucket.hueSumX += Math.cos(rad) * weight;
+            bucket.hueSumY += Math.sin(rad) * weight;
+            bucket.satSum += s * weight;
+            bucket.lumSum += l * weight;
           }
-
-          const rad = (h * Math.PI) / 180;
-          bucket.rSum += r * weight;
-          bucket.gSum += g * weight;
-          bucket.bSum += b * weight;
-          bucket.weightSum += weight;
-          bucket.count += 1;
-          bucket.hueSumX += Math.cos(rad) * weight;
-          bucket.hueSumY += Math.sin(rad) * weight;
-          bucket.satSum += s * weight;
-          bucket.lumSum += l * weight;
         }
 
-        if (buckets.size === 0 || neutralCount < 4) {
+        if (buckets.size === 0 || validPixelCount < 4) {
           finish(hashFallback(seed));
           return;
         }
 
-        // Score buckets so vivid prominent clusters win over tiny specks or dull backgrounds
         const scored = Array.from(buckets.entries())
           .map(([key, bkt]) => {
             const avgS = bkt.satSum / bkt.weightSum;
             const avgL = bkt.lumSum / bkt.weightSum;
             const hueAngle = (Math.atan2(bkt.hueSumY, bkt.hueSumX) * 180) / Math.PI;
-            const chromaBoost = key === -1 ? 0.32 : 0.65 + avgS * 2.1;
-            const lumBalance = 1 - Math.abs(avgL - 0.46) * 0.9;
+            const chromaBoost = key === -1 ? 0.34 : 0.68 + avgS * 2.15;
+            const lumBalance = 1 - Math.abs(avgL - 0.45) * 0.85;
             const score = Math.pow(bkt.count, 0.72) * chromaBoost * Math.max(0.35, lumBalance);
             return {
               key,
@@ -227,9 +280,8 @@ export async function extractArtworkPalette(
         const top = scored[0];
         const primaryRgb = refineDominantRgb(top.rgb[0], top.rgb[1], top.rgb[2]);
 
-        // Select a harmonious supporting hue distinct from primary when present
         const secondaryCandidate = scored.find(
-          (item) => item.key !== top.key && item.key !== -1 && hueDistance(item.hue, top.hue) >= 26
+          (item) => item.key !== top.key && item.key !== -1 && hueDistance(item.hue, top.hue) >= 24
         );
 
         let secondaryRgb: [number, number, number];
@@ -240,28 +292,37 @@ export async function extractArtworkPalette(
             secondaryCandidate.rgb[2]
           );
         } else {
-          // Synthesize an analogous shifted supporting tone so dual-tone atmospheric meshes always breathe
           const [ph, ps, pl] = rgbToHsl(primaryRgb[0], primaryRgb[1], primaryRgb[2]);
           secondaryRgb = hslToRgb(
-            (ph + 26) % 360,
-            Math.max(0.18, ps * 0.85),
-            Math.max(0.22, pl * 0.78)
+            (ph + 24) % 360,
+            Math.max(0.18, ps * 0.88),
+            Math.max(0.22, pl * 0.82)
+          );
+        }
+
+        let bottomRgb: [number, number, number] = primaryRgb;
+        if (bottomWeightSum > 0) {
+          bottomRgb = refineDominantRgb(
+            Math.round(bottomRSum / bottomWeightSum),
+            Math.round(bottomGSum / bottomWeightSum),
+            Math.round(bottomBSum / bottomWeightSum),
+            true
           );
         }
 
         const primary = `rgb(${primaryRgb[0]}, ${primaryRgb[1]}, ${primaryRgb[2]})`;
-        const secondary = `rgb(${Math.round(primaryRgb[0] * 0.4)}, ${Math.round(
-          primaryRgb[1] * 0.4
-        )}, ${Math.round(primaryRgb[2] * 0.42)})`;
+        const secondary = `rgb(${Math.round(bottomRgb[0] * 0.45)}, ${Math.round(
+          bottomRgb[1] * 0.45
+        )}, ${Math.round(bottomRgb[2] * 0.48)})`;
 
         finish({
           primary,
           secondary,
           rgb: primaryRgb,
           secondaryRgb,
+          bottomRgb,
         });
       } catch {
-        // Cross-origin tainted canvas — fall back deterministically
         finish(hashFallback(seed));
       }
     };

@@ -29,6 +29,7 @@ const PROVIDER_LABELS: Record<Track['provider'], string> = {
   deezer: 'Global Catalog',
   jamendo: 'Jamendo · Full',
   youtube: 'Catalog / Video',
+  spotify: 'Spotify',
   local: 'Local File',
   addon: 'Custom Addon',
   webdav: 'WebDAV Library',

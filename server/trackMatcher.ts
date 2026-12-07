@@ -63,7 +63,7 @@ export function extractRecordingVersions(text: string): Set<RecordingVersionTag>
   const tags = new Set<RecordingVersionTag>();
   const lower = String(text || '').toLowerCase();
 
-  if (/\b(remix|rmx|rework|bootleg|flip|vip\s+mix|club\s+mix|dj\s+mix|techno|hardstyle|phonk|house\s+(?:mix|version)|chill\s+house|ambient\s+version|hypertechno|amapiano|electronic\s+mix|edm\s+version)\b/.test(lower)) {
+  if (/\b(remix|rmx|rework|refix|bootleg|flip|dubplate|vip\s+(?:mix|edit)|club\s+(?:mix|edit)|dj\s+(?:mix|edit)|extended\s+mix|dub\s+mix|dancehall\s+(?:refix|mix)|afro\s*(?:refix|mix)|techno|hardstyle|phonk|house\s+(?:mix|version)|chill\s+house|ambient\s+version|hypertechno|amapiano|electronic\s+mix|edm\s+version)\b/.test(lower)) {
     tags.add('remix');
   }
   if (/\b(mashup|mash\s*up|megamix)\b/.test(lower) || /\s+x\s+/.test(lower)) {
@@ -368,7 +368,17 @@ export function evaluateTrackMatch(
     score += 32;
     matchedBy.push('soundtrack_album_artist');
   } else if (hasUnrequestedExtraArtists) {
-    score -= 30;
+    if (artistOverlap === 0 && !hasIsrcMatch) {
+      return {
+        score: -65,
+        confidence: 0,
+        accepted: false,
+        isExactVersionMatch,
+        matchedBy,
+        rejectedReason: 'Artist does not match target recording',
+      };
+    }
+    score -= 35;
   } else if (artistOverlap > 0) {
     score += Math.round(14 * artistOverlap);
   } else if (!hasIsrcMatch) {

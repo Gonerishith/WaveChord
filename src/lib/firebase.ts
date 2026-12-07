@@ -131,6 +131,12 @@ function sanitizeFirestoreId(raw: string): string {
   return cleaned || `id_${Date.now()}`;
 }
 
+const FIRESTORE_ALLOWED_PROVIDERS = new Set(['audius', 'itunes', 'jamendo', 'youtube', 'saavn', 'local']);
+
+function isFirestoreCompatibleProvider(provider: string | undefined): boolean {
+  return Boolean(provider && FIRESTORE_ALLOWED_PROVIDERS.has(provider));
+}
+
 export async function signInWithGooglePopup(): Promise<User> {
   if (!auth) throw new Error('Firebase Auth is not configured.');
   const provider = new GoogleAuthProvider();
@@ -222,13 +228,13 @@ export async function syncPlaylistToCloud(user: User, playlist: Playlist, prefs:
     await ensureUserProfileDoc(user, prefs);
     const boundedTracks = playlist.tracks.slice(0, 100).map((t) => ({
       id: sanitizeFirestoreId(t.id),
-      provider: t.provider,
+      provider: isFirestoreCompatibleProvider(t.provider) ? t.provider : 'itunes',
       title: t.title.slice(0, 240),
       artist: t.artist.slice(0, 200),
       album: (t.album || '').slice(0, 200),
       artwork: (t.artwork || '').slice(0, 1000),
       duration: Math.max(0, Math.min(86400, Number(t.duration) || 0)),
-      playbackRef: t.playbackRef.slice(0, 1200),
+      playbackRef: (t.playbackRef || t.id || 'catalog').slice(0, 1200),
       language: (t.language || '').slice(0, 60),
       isExplicit: Boolean(t.isExplicit),
       isDownloadable: Boolean(t.isDownloadable),
@@ -280,7 +286,15 @@ export async function syncLikedTrackToCloud(
   liked: boolean,
   prefs: UserPreferences
 ): Promise<void> {
-  if (!db || !user.emailVerified || track.provider === 'local') return;
+  if (
+    !db ||
+    !user.emailVerified ||
+    track.provider === 'local' ||
+    !isFirestoreCompatibleProvider(track.provider) ||
+    !track.playbackRef
+  ) {
+    return;
+  }
   const uid = sanitizeFirestoreId(user.uid);
   const tid = sanitizeFirestoreId(track.id);
   const path = `users/${uid}/likedTracks/${tid}`;
@@ -312,7 +326,15 @@ export async function syncLikedTrackToCloud(
 }
 
 export async function syncHistoryToCloud(user: User, track: Track, prefs: UserPreferences): Promise<void> {
-  if (!db || !user.emailVerified || track.provider === 'local') return;
+  if (
+    !db ||
+    !user.emailVerified ||
+    track.provider === 'local' ||
+    !isFirestoreCompatibleProvider(track.provider) ||
+    !track.playbackRef
+  ) {
+    return;
+  }
   const uid = sanitizeFirestoreId(user.uid);
   const hid = sanitizeFirestoreId(`h_${track.id}`);
   const path = `users/${uid}/history/${hid}`;
@@ -347,7 +369,7 @@ export async function syncSavedAlbumToCloud(
   saved: boolean,
   prefs: UserPreferences
 ): Promise<void> {
-  if (!db || !user.emailVerified) return;
+  if (!db || !user.emailVerified || !isFirestoreCompatibleProvider(album.provider)) return;
   const uid = sanitizeFirestoreId(user.uid);
   const aid = sanitizeFirestoreId(album.id);
   const path = `users/${uid}/savedAlbums/${aid}`;
@@ -379,7 +401,7 @@ export async function syncFavoriteArtistToCloud(
   saved: boolean,
   prefs: UserPreferences
 ): Promise<void> {
-  if (!db || !user.emailVerified) return;
+  if (!db || !user.emailVerified || !isFirestoreCompatibleProvider(artist.provider)) return;
   const uid = sanitizeFirestoreId(user.uid);
   const aid = sanitizeFirestoreId(artist.id);
   const path = `users/${uid}/favoriteArtists/${aid}`;

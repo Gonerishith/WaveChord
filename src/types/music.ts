@@ -5,6 +5,7 @@ export type MusicProviderId =
   | 'jamendo'
   | 'youtube'
   | 'deezer'
+  | 'spotify'
   | 'local'
   | 'addon'
   | 'webdav';
@@ -34,6 +35,8 @@ export interface AudioStreamInfo {
   matchConfidence?: number; // 0 - 1
   matchReason?: string;
   verifiedByHeader?: boolean;
+  manifestType?: 'none' | 'hls' | 'dash';
+  audioMode?: 'stereo' | 'atmos';
 }
 
 export type SourceHealthState =
@@ -78,6 +81,8 @@ export interface AddonManifest {
   quality?: string;
   allowDownloads?: boolean;
   requiresAuth?: boolean;
+  bitchordAuth?: boolean;
+  checkValidLossless?: boolean;
   authHeaderName?: string;
   searchPath?: string;
   streamPathTemplate?: string;
@@ -98,6 +103,8 @@ export interface CustomAddonConfig {
   supportedFormats: AudioCodec[];
   maxQualityLabel: string;
   requiresAuth: boolean;
+  bitchordAuth?: boolean;
+  checkValidLossless?: boolean;
   searchPath: string;
   streamPathTemplate?: string;
   settingsSchema?: AddonSettingSchema[];
@@ -115,12 +122,32 @@ export interface WebDavSourceConfig {
   addedAt: number;
 }
 
+export interface SpotifyAccountProfile {
+  id: string;
+  displayName: string;
+  email?: string;
+  product: string; // 'premium' | 'free' | 'open'
+  isPremium: boolean;
+  country?: string;
+  avatarUrl?: string;
+}
+
+export interface SpotifyConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  profile: SpotifyAccountProfile | null;
+  isPremium: boolean;
+  requiresPremiumForPlayback: boolean;
+  reason?: string;
+}
+
 export interface AudioSourceDescriptor {
   id: string;
   name: string;
   type: AudioSourceType;
   description: string;
   iconKey: string;
+  iconUrl?: string;
   enabled: boolean;
   priority: number;
   health: SourceHealthState;
@@ -395,3 +422,39 @@ export interface UserPreferences {
   webdavSources?: WebDavSourceConfig[];
   sourceConfigs?: Record<string, Record<string, string | boolean>>;
 }
+
+export interface ExploreCategory {
+  id: string;
+  title: string;
+  color: string;
+  artwork: string;
+  query: string;
+  kind: 'mood' | 'genre' | 'regional' | 'language';
+  innertubeParams?: string;
+  innertubeBrowseId?: string;
+  languageHint?: string;
+}
+
+export interface ExploreCategoryPlaylist {
+  id: string;
+  title: string;
+  subtitle?: string;
+  artwork: string;
+  provider: 'youtube' | 'saavn';
+  playlistId: string;
+  trackCount?: number;
+}
+
+export interface ExploreCategorySection {
+  title: string;
+  playlists: ExploreCategoryPlaylist[];
+}
+
+export interface ExploreCategoryDetailPayload {
+  category: ExploreCategory;
+  tracks: Track[];
+  albums: AlbumSummary[];
+  playlists: ExploreCategoryPlaylist[];
+  sections: ExploreCategorySection[];
+}
+

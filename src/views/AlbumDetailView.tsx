@@ -87,6 +87,7 @@ export const AlbumDetailView: React.FC = () => {
   const [bgPalette, setBgPalette] = useState<{
     rgb: [number, number, number];
     secondaryRgb: [number, number, number];
+    bottomRgb?: [number, number, number];
   }>({ rgb: [72, 74, 82], secondaryRgb: [52, 56, 66] });
   const [sortMode, setSortMode] = useState<SortMode>('default');
   const [useFallbackArt, setUseFallbackArt] = useState(false);
@@ -167,7 +168,13 @@ export const AlbumDetailView: React.FC = () => {
         const art = resolvedAlbum.artwork || selectedAlbum.artwork || resolvedTracks[0]?.artwork;
         if (art) {
           const pal = await extractArtworkPalette(art, resolvedAlbum.id || 'album');
-          if (active) setBgPalette({ rgb: pal.rgb, secondaryRgb: pal.secondaryRgb || pal.rgb });
+          if (active) {
+            setBgPalette({
+              rgb: pal.rgb,
+              secondaryRgb: pal.secondaryRgb || pal.rgb,
+              bottomRgb: pal.bottomRgb,
+            });
+          }
         }
       } catch (err) {
         if (active) setError(err instanceof Error ? err.message : 'Failed to load album.');
@@ -208,7 +215,12 @@ export const AlbumDetailView: React.FC = () => {
     : upgradeArtworkResolution(rawArtwork) || rawArtwork;
 
   const atmosphere = useMemo(
-    () => computeAtmosphericPalette(bgPalette.rgb, bgPalette.secondaryRgb),
+    () =>
+      computeAtmosphericPalette(
+        bgPalette.rgb,
+        bgPalette.secondaryRgb,
+        bgPalette.bottomRgb
+      ),
     [bgPalette]
   );
 
@@ -341,19 +353,21 @@ export const AlbumDetailView: React.FC = () => {
           <div className="w-24 h-11 rounded-full bg-white/10 animate-pulse" />
         </div>
 
-        <div className="relative h-[430px] sm:h-[470px] w-full overflow-hidden bg-white/[0.06]">
+        <div className="relative h-[430px] sm:h-[470px] w-full overflow-hidden">
           {selectedAlbum?.artwork && (
-            <img
-              src={upgradeArtworkResolution(selectedAlbum.artwork)}
-              alt={selectedAlbum.title}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-center opacity-65 blur-[2px] scale-105"
-            />
+            <div className="w-full h-full wc-hero-dissolve">
+              <img
+                src={upgradeArtworkResolution(selectedAlbum.artwork)}
+                alt={selectedAlbum.title}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover object-center opacity-68 blur-[2px] scale-105"
+              />
+            </div>
           )}
           <div
-            className="absolute inset-0"
+            className="pointer-events-none absolute inset-0"
             style={{
-              background: `linear-gradient(180deg, rgba(0,0,0,0.22) 0%, transparent 40%, ${atmosphere.midRgba(0.86)} 82%, ${atmosphere.mid} 100%)`,
+              backgroundImage: `radial-gradient(ellipse 95% 65% at 50% 92%, ${atmosphere.midRgba(0.44)} 0%, transparent 72%)`,
             }}
           />
           <div className="absolute inset-x-0 bottom-4 flex flex-col items-center px-6 text-center">
@@ -448,6 +462,7 @@ export const AlbumDetailView: React.FC = () => {
           type="button"
           onClick={() => setActiveSection('home')}
           aria-label="Back"
+          style={atmosphere.glassControlStyle}
           className="w-11 h-11 rounded-full wc-glass-control flex items-center justify-center text-white active:scale-95 transition-all shrink-0"
         >
           <ChevronLeft className="w-6 h-6 -ml-0.5" />
@@ -467,7 +482,10 @@ export const AlbumDetailView: React.FC = () => {
         </div>
 
         {/* Compact Frosted Glass Right Action Capsule (Share + More) */}
-        <div className="inline-flex items-center rounded-full wc-glass-control p-0.5 shrink-0">
+        <div
+          style={atmosphere.glassControlStyle}
+          className="inline-flex items-center rounded-full wc-glass-control p-0.5 shrink-0"
+        >
           <button
             type="button"
             onClick={handleShareAlbum}
@@ -488,9 +506,9 @@ export const AlbumDetailView: React.FC = () => {
       </header>
 
       {/* Full-Bleed Edge-to-Edge Immersive Album Artwork Hero */}
-      <section className="relative w-full h-[440px] sm:h-[500px] lg:h-[550px] overflow-hidden">
+      <section className="relative w-full h-[440px] sm:h-[500px] lg:h-[550px]">
         {heroArtwork && !heroImgFailed ? (
-          <div className="relative w-full h-full wc-artwork-mask-bottom">
+          <div className="relative w-full h-full overflow-hidden wc-hero-dissolve">
             {/* Ambient full-width blurred artwork extension so wide screens preserve square proportions without hard edges */}
             <img
               src={heroArtwork}
@@ -522,7 +540,7 @@ export const AlbumDetailView: React.FC = () => {
           </div>
         ) : (
           <div
-            className="w-full h-full flex items-center justify-center"
+            className="w-full h-full flex items-center justify-center wc-hero-dissolve"
             style={{
               background: `radial-gradient(circle at 50% 30%, ${atmosphere.mid} 0%, ${atmosphere.deep} 100%)`,
             }}
@@ -533,28 +551,18 @@ export const AlbumDetailView: React.FC = () => {
           </div>
         )}
 
-        {/* Top subtle protection scrim for floating navigation controls */}
+        {/* Subtle top protection scrim for floating navigation controls */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/34 via-black/10 to-transparent"
+          className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/24 via-black/8 to-transparent"
         />
 
-        {/* Lower Blurred Artwork Extension & Seamless Atmospheric Dissolve */}
+        {/* Soft localized radial contrast halo behind album title & artist (fades cleanly to transparent) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-60"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-64"
           style={{
-            backdropFilter: 'blur(20px)',
-            WebkitBackdropFilter: 'blur(20px)',
-            maskImage: 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.68) 52%, black 100%)',
-            WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.68) 52%, black 100%)',
-          }}
-        />
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-72"
-          style={{
-            background: `linear-gradient(180deg, transparent 0%, ${atmosphere.midRgba(0.24)} 30%, ${atmosphere.midRgba(0.72)} 68%, ${atmosphere.midRgba(0.96)} 92%, ${atmosphere.mid} 100%)`,
+            backgroundImage: `radial-gradient(ellipse 96% 72% at 50% 88%, ${atmosphere.deepRgba(0.5)} 0%, ${atmosphere.midRgba(0.24)} 48%, transparent 76%)`,
           }}
         />
 
@@ -590,6 +598,7 @@ export const AlbumDetailView: React.FC = () => {
             type="button"
             onClick={() => setInfoSheetOpen(true)}
             aria-label="Album info"
+            style={atmosphere.glassControlStyle}
             className="w-12 h-12 rounded-full wc-glass-control flex items-center justify-center text-white active:scale-95 transition-all"
           >
             <Info className="w-[21px] h-[21px]" />
@@ -612,6 +621,7 @@ export const AlbumDetailView: React.FC = () => {
             type="button"
             onClick={() => toggleSaveAlbum(albumData)}
             aria-label={isSaved ? `Remove ${albumData.title} from library` : `Save ${albumData.title} to library`}
+            style={isSaved ? undefined : atmosphere.glassControlStyle}
             className={`w-12 h-12 rounded-full flex items-center justify-center active:scale-95 transition-all ${
               isSaved
                 ? 'bg-white text-zinc-950 border border-white shadow-[0_10px_24px_rgba(0,0,0,0.24)]'

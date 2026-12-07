@@ -1,113 +1,201 @@
+import type React from 'react';
+import { hslToRgb, rgbToHsl } from './colorExtract';
+
 export type RgbTuple = [number, number, number];
 
 export interface AtmosphericPalette {
   rgb: RgbTuple;
   secondaryRgb: RgbTuple;
+  bottomRgb: RgbTuple;
   mid: string;
   midRgba: (alpha: number) => string;
   deep: string;
   deepRgba: (alpha: number) => string;
+  abyss: string;
+  abyssRgba: (alpha: number) => string;
   headerRgba: (alpha: number) => string;
   secondaryGlowRgba: (alpha: number) => string;
   accentTint: string;
   pageGradient: string;
+  nowPlayingScrimGradient: string;
+  heroReadabilityScrimGradient: string;
   sheetGradient: string;
   sheetBgColor: string;
   highlightColor: string;
   signatureColor: string;
   signatureShadow: string;
   signatureDropShadow: string;
+  glassControlStyle: React.CSSProperties;
+  glassSurfaceStyle: React.CSSProperties;
 }
 
 function clampChannel(value: number, min = 0, max = 255): number {
   return Math.round(Math.min(max, Math.max(min, value)));
 }
 
-function boostChromaBalance(rgb: RgbTuple): RgbTuple {
-  const [r, g, b] = rgb;
-  const avg = (r + g + b) / 3;
-  const factor = 1.12;
+function mixRgb(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
+  const k = Math.max(0, Math.min(1, t));
   return [
-    clampChannel(avg + (r - avg) * factor, 15, 242),
-    clampChannel(avg + (g - avg) * factor, 15, 242),
-    clampChannel(avg + (b - avg) * factor, 18, 245),
+    clampChannel(a[0] + (b[0] - a[0]) * k),
+    clampChannel(a[1] + (b[1] - a[1]) * k),
+    clampChannel(a[2] + (b[2] - a[2]) * k),
   ];
 }
 
+function toRgba(rgb: RgbTuple, alpha: number): string {
+  return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${Number(alpha.toFixed(3))})`;
+}
+
 /**
- * Unified atmospheric palette curve shared by Artist Profile, Album Details,
- * Now Playing, Synced Lyrics, and ambient backdrops with zero hard boundaries.
+ * Calibrate a color into a rich, luminous dark atmospheric tone without
+ * collapsing golden/warm hues into olive-brown mud or cool tones into dead grey.
+ */
+function calibrateAtmosphericTone(
+  rawRgb: RgbTuple,
+  targetLightness: number,
+  chromaMultiplier: number
+): RgbTuple {
+  const [h, s, l] = rgbToHsl(rawRgb[0], rawRgb[1], rawRgb[2]);
+  if (s < 0.08) {
+    // Sleek neutral charcoal-slate
+    const neutralL = Math.max(0.06, Math.min(0.32, targetLightness * 0.92));
+    return hslToRgb(h, s * 0.7, neutralL);
+  }
+
+  // Gently preserve warm amber/orange/red richness at lower lightness so it looks burnished, not muddy
+  const isWarmGold = h >= 20 && h <= 62;
+  const shiftedHue = isWarmGold && targetLightness < 0.28 ? Math.max(18, h - 5) : h;
+  const nextS = Math.min(0.86, Math.max(isWarmGold ? 0.42 : 0.24, s * chromaMultiplier));
+  const blendedL = l * 0.16 + targetLightness * 0.84;
+  const nextL = Math.max(0.065, Math.min(0.42, blendedL));
+  return hslToRgb(shiftedHue, nextS, nextL);
+}
+
+/**
+ * Shared reusable glassmorphic inline style tokens tinted subtly by the active artwork.
+ */
+export function buildGlassControlStyle(rgb: RgbTuple): React.CSSProperties {
+  return {
+    backgroundImage: `linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.14) 52%, rgba(255, 255, 255, 0.08) 100%)`,
+    borderColor: 'rgba(255, 255, 255, 0.2)',
+    boxShadow:
+      '0 10px 26px -8px rgba(0, 0, 0, 0.36), inset 0 1px 0 0 rgba(255, 255, 255, 0.28)',
+  };
+}
+
+export function buildGlassSurfaceStyle(rgb: RgbTuple, secondaryRgb: RgbTuple): React.CSSProperties {
+  return {
+    backgroundImage: [
+      `radial-gradient(135% 120% at 10% 0%, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.18) 0%, transparent 62%)`,
+      `radial-gradient(120% 110% at 92% 100%, rgba(${secondaryRgb[0]}, ${secondaryRgb[1]}, ${secondaryRgb[2]}, 0.14) 0%, transparent 60%)`,
+      'linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.065) 100%)',
+    ].join(', '),
+    borderColor: 'rgba(255, 255, 255, 0.15)',
+    boxShadow:
+      '0 18px 42px -14px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.2)',
+  };
+}
+
+/**
+ * Unified atmospheric palette curve shared by Now Playing, Album Details,
+ * Artist Profile, Synced Lyrics, and ambient backdrops with zero hard boundaries.
  */
 export function computeAtmosphericPalette(
   rawRgb: RgbTuple,
-  rawSecondaryRgb?: RgbTuple
+  rawSecondaryRgb?: RgbTuple,
+  rawBottomRgb?: RgbTuple
 ): AtmosphericPalette {
-  const [r, g, b] = boostChromaBalance(rawRgb);
-  const [srRaw, sgRaw, sbRaw] = rawSecondaryRgb
-    ? boostChromaBalance(rawSecondaryRgb)
-    : [
-        clampChannel(r * 0.88 + 12),
-        clampChannel(g * 0.9 + 12),
-        clampChannel(b * 1.04 + 16),
-      ];
+  const [r, g, b] = rawRgb;
+  const secondaryInput: RgbTuple = rawSecondaryRgb || [
+    clampChannel(r * 0.88 + 12),
+    clampChannel(g * 0.9 + 12),
+    clampChannel(b * 1.05 + 16),
+  ];
+  const bottomInput: RgbTuple = rawBottomRgb ? mixRgb(rawRgb, rawBottomRgb, 0.62) : rawRgb;
 
-  const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+  // Calibrated multi-depth atmospheric stops (prevents grey dead bands & muddy yellow-brown)
+  const midTuple = calibrateAtmosphericTone(bottomInput, 0.26, 1.06);
+  const deepTuple = calibrateAtmosphericTone(mixRgb(bottomInput, rawRgb, 0.45), 0.145, 0.96);
+  const abyssTuple = calibrateAtmosphericTone(rawRgb, 0.085, 0.88);
+  const headerTuple = calibrateAtmosphericTone(bottomInput, 0.17, 0.95);
+  const glowTuple = calibrateAtmosphericTone(secondaryInput, 0.33, 1.15);
 
-  // Rich atmospheric mid-surface that anchors seamlessly without harsh blue/brown cutoffs
-  const midTarget = 68;
-  const midScale = lum > 10 ? Math.min(1.24, Math.max(0.32, midTarget / lum)) : 0.58;
-  const mr = clampChannel(r * midScale * 0.82 + 10, 24, 128);
-  const mg = clampChannel(g * midScale * 0.82 + 10, 24, 128);
-  const mb = clampChannel(b * midScale * 0.85 + 14, 28, 138);
+  const [mr, mg, mb] = midTuple;
+  const [dr, dg, db] = deepTuple;
+  const [abr, abg, abb] = abyssTuple;
+  const [hr, hg, hb] = headerTuple;
+  const [gr, gg, gb] = glowTuple;
 
-  // Velvety deep base for bottom continuity
-  const dr = clampChannel(mr * 0.38 + 3, 10, 52);
-  const dg = clampChannel(mg * 0.38 + 3, 10, 52);
-  const db = clampChannel(mb * 0.42 + 6, 12, 60);
-
-  // Sticky header tone
-  const hr = clampChannel(mr * 0.42 + 5, 12, 58);
-  const hg = clampChannel(mg * 0.42 + 5, 12, 58);
-  const hb = clampChannel(mb * 0.46 + 8, 15, 66);
-
-  // Supporting ambient glow tone
-  const gr = clampChannel(srRaw * midScale * 0.9 + 12, 32, 148);
-  const gg = clampChannel(sgRaw * midScale * 0.9 + 12, 32, 148);
-  const gb = clampChannel(sbRaw * midScale * 0.94 + 16, 36, 158);
+  // Multi-stop smooth transitions eliminating gradient banding
+  const stop1 = mixRgb(midTuple, deepTuple, 0.22);
+  const stop2 = mixRgb(midTuple, deepTuple, 0.56);
+  const stop3 = mixRgb(deepTuple, abyssTuple, 0.42);
 
   // Accent highlight
-  const ar = clampChannel(r * 0.42 + 182, 165, 255);
-  const ag = clampChannel(g * 0.4 + 162, 155, 255);
-  const ab = clampChannel(b * 0.4 + 155, 150, 255);
+  const ar = clampChannel(r * 0.44 + 178, 165, 255);
+  const ag = clampChannel(g * 0.42 + 160, 155, 255);
+  const ab = clampChannel(b * 0.42 + 155, 150, 255);
 
   // Artist signature tint
-  const sigR = clampChannel(255 * 0.84 + Math.min(255, Math.max(96, r)) * 0.16);
-  const sigG = clampChannel(255 * 0.84 + Math.min(255, Math.max(96, g)) * 0.16);
-  const sigB = clampChannel(255 * 0.84 + Math.min(255, Math.max(96, b)) * 0.16);
+  const sigR = clampChannel(255 * 0.86 + Math.min(255, Math.max(96, r)) * 0.14);
+  const sigG = clampChannel(255 * 0.86 + Math.min(255, Math.max(96, g)) * 0.14);
+  const sigB = clampChannel(255 * 0.86 + Math.min(255, Math.max(96, b)) * 0.14);
 
   const mid = `rgb(${mr}, ${mg}, ${mb})`;
-  const midRgba = (alpha: number) => `rgba(${mr}, ${mg}, ${mb}, ${alpha})`;
+  const midRgba = (alpha: number) => toRgba(midTuple, alpha);
   const deep = `rgb(${dr}, ${dg}, ${db})`;
-  const deepRgba = (alpha: number) => `rgba(${dr}, ${dg}, ${db}, ${alpha})`;
-  const headerRgba = (alpha: number) => `rgba(${hr}, ${hg}, ${hb}, ${alpha})`;
-  const secondaryGlowRgba = (alpha: number) => `rgba(${gr}, ${gg}, ${gb}, ${alpha})`;
+  const deepRgba = (alpha: number) => toRgba(deepTuple, alpha);
+  const abyss = `rgb(${abr}, ${abg}, ${abb})`;
+  const abyssRgba = (alpha: number) => toRgba(abyssTuple, alpha);
+  const headerRgba = (alpha: number) => toRgba(headerTuple, alpha);
+  const secondaryGlowRgba = (alpha: number) => toRgba(glowTuple, alpha);
+
+  // Seamless full-page multi-stop gradient (Artist Profile & Album Details)
+  const pageGradient = [
+    `linear-gradient(180deg`,
+    `${mid} 0%`,
+    `${toRgba(stop1, 0.96)} 260px`,
+    `${toRgba(stop2, 0.96)} 520px`,
+    `${deep} 820px`,
+    `${toRgba(stop3, 0.98)} 1180px`,
+    `${abyss} 100%)`,
+  ].join(', ');
+
+  // Continuous full-height scrim for Now Playing (0% -> 100% with zero horizontal seams)
+  const nowPlayingScrimGradient = [
+    `radial-gradient(120% 56% at 50% 62%, ${toRgba(midTuple, 0.24)} 0%, transparent 72%)`,
+    `linear-gradient(180deg, rgba(0, 0, 0, 0.22) 0%, rgba(0, 0, 0, 0) 14%, rgba(0, 0, 0, 0) 34%, ${toRgba(midTuple, 0.18)} 46%, ${toRgba(deepTuple, 0.56)} 60%, ${toRgba(deepTuple, 0.84)} 74%, ${toRgba(abyssTuple, 0.95)} 90%, ${abyss} 100%)`,
+  ].join(', ');
+
+  // Continuous full-page readability gradient over hero blur (zero hard cutoff at hero bottom)
+  const heroReadabilityScrimGradient = [
+    `radial-gradient(110% 420px at 50% 340px, ${toRgba(midTuple, 0.26)} 0%, transparent 72%)`,
+    `linear-gradient(180deg, rgba(0, 0, 0, 0.28) 0%, rgba(0, 0, 0, 0.04) 150px, transparent 250px, ${toRgba(midTuple, 0.24)} 360px, ${toRgba(midTuple, 0.54)} 450px, ${toRgba(deepTuple, 0.68)} 640px, ${toRgba(deepTuple, 0.86)} 940px, ${abyssRgba(0.96)} 1360px, ${abyss} 100%)`,
+  ].join(', ');
 
   return {
     rgb: [r, g, b],
-    secondaryRgb: [gr, gg, gb],
+    secondaryRgb: glowTuple,
+    bottomRgb: midTuple,
     mid,
     midRgba,
     deep,
     deepRgba,
+    abyss,
+    abyssRgba,
     headerRgba,
     secondaryGlowRgba,
     accentTint: `rgb(${ar}, ${ag}, ${ab})`,
-    pageGradient: `linear-gradient(180deg, ${mid} 0%, ${midRgba(0.88)} 520px, ${deepRgba(0.96)} 1040px, ${deep} 100%)`,
-    sheetGradient: `linear-gradient(180deg, rgba(${hr + 10}, ${hg + 10}, ${hb + 12}, 0.94) 0%, rgba(${dr}, ${dg}, ${db}, 0.98) 100%)`,
+    pageGradient,
+    nowPlayingScrimGradient,
+    heroReadabilityScrimGradient,
+    sheetGradient: `linear-gradient(180deg, rgba(${Math.min(255, hr + 12)}, ${Math.min(255, hg + 12)}, ${Math.min(255, hb + 14)}, 0.94) 0%, rgba(${abr}, ${abg}, ${abb}, 0.98) 100%)`,
     sheetBgColor: `rgba(${hr}, ${hg}, ${hb}, 0.94)`,
     highlightColor: `rgb(${ar}, ${ag}, ${ab})`,
-    signatureColor: `rgba(${sigR}, ${sigG}, ${sigB}, 0.9)`,
-    signatureShadow: `0 2px 18px rgba(${dr}, ${dg}, ${db}, 0.65), 0 1px 4px rgba(0, 0, 0, 0.32)`,
-    signatureDropShadow: `0 2px 16px rgba(${dr}, ${dg}, ${db}, 0.68)`,
+    signatureColor: `rgba(${sigR}, ${sigG}, ${sigB}, 0.92)`,
+    signatureShadow: `0 2px 20px rgba(${abr}, ${abg}, ${abb}, 0.72), 0 1px 6px rgba(0, 0, 0, 0.38)`,
+    signatureDropShadow: `0 2px 18px rgba(${abr}, ${abg}, ${abb}, 0.72)`,
+    glassControlStyle: buildGlassControlStyle(midTuple),
+    glassSurfaceStyle: buildGlassSurfaceStyle(midTuple, glowTuple),
   };
 }

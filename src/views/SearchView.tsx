@@ -13,6 +13,8 @@ import type { SearchPlaylistSummary, SearchResponsePayload, Track } from '../typ
 import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
+import { YouTubeVideoSearch } from '../components/YouTubeVideoSearch';
+import { youtubeVideoIdFromUrl } from '../lib/youtubeVideoLinks';
 
 type SearchScope = 'catalog' | 'library' | 'sources';
 
@@ -142,7 +144,7 @@ export const SearchView: React.FC = () => {
   useEffect(() => {
     if (scope !== 'catalog') return;
     const trimmed = query.trim();
-    if (!trimmed) {
+    if (!trimmed || youtubeVideoIdFromUrl(trimmed)) {
       setResults(null);
       setError(null);
       setLoading(false);
@@ -527,6 +529,14 @@ export const SearchView: React.FC = () => {
                     ))}
                   </div>
                 )}
+
+              {isSubmitted && ['all', 'songs', 'remixes', 'videos'].includes(filter) && (
+                <YouTubeVideoSearch
+                  key={JSON.stringify([query.trim(), Boolean(preferences.explicitFilter)])}
+                  query={query.trim()}
+                  explicitFilter={Boolean(preferences.explicitFilter)}
+                />
+              )}
 
               {/* Direct Music Results (All, Songs, Remixes, Videos) */}
               {(filter === 'all' ||

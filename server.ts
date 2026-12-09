@@ -71,6 +71,7 @@ import {
   submitLastFmScrobble,
   submitListenBrainzScrobble,
 } from './server/integrations.ts';
+import { searchYouTubeVideos, YouTubeSearchError } from './server/youtubeVideoSearch.ts';
 import type { AudioQualityPreference, CustomAddonConfig, WebDavSourceConfig } from './src/types/music.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -119,6 +120,28 @@ async function startServer() {
       res.status(502).json({
         error: 'Unable to fetch discovery feeds from music providers right now.',
       });
+    }
+  });
+
+  // Public YouTube uploads, intentionally kept out of the audio catalog and queue.
+  app.get('/api/search/youtube-videos', rateLimit({
+    windowMs: 60_000,
+    max: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'quota' },
+  }), async (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!query || query.length > 120) {
+      res.status(400).json({ error: 'invalid-query' });
+      return;
+    }
+    try {
+      const videos = await searchYouTubeVideos(query, req.query.explicitFilter === 'true');
+      res.json({ videos });
+    } catch (error) {
+      const code = error instanceof YouTubeSearchError ? error.code : 'unavailable';
+      res.status(code === 'quota' ? 429 : code === 'not-configured' ? 503 : 502).json({ error: code });
     }
   });
 

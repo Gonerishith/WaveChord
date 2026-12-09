@@ -29,6 +29,12 @@ npm run dev
 
 The Express + Vite server launches on `http://localhost:3000`.
 
+## Find a specific YouTube upload
+
+Submit a song and version (for example an artist name plus “Telugu dub”), then select **Find YouTube videos**. This searches public video uploads separately from the audio catalog; selecting an upload opens it on YouTube rather than adding it to the audio queue. You can also paste an exact YouTube watch or Shorts link into Search.
+
+In-app video results use the existing server-side `YOUTUBE_API_KEY` with YouTube Data API v3 enabled. No Google user sign-in is required. If there is no key or the service is unavailable, **Search on YouTube** and exact-link opening still work. Never put this key in a `VITE_` variable or commit it. Run the fallback tests with `node --test server/youtubeVideoSearch.test.ts` (Node 22.18+).
+
 ## Environment Configuration
 
 Basic guest-mode playback (Audius, iTunes Catalog, Local Audio Files, LRCLIB synced lyrics, and IndexedDB storage) requires **zero** API keys.

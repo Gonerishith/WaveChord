@@ -1,0 +1,7 @@
+{
+  "git": {
+    "deploymentEnabled": {
+      "wavechord-youtube-video-search": false
+    }
+  }
+}

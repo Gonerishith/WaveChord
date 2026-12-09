@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
-import { Lock, Mail, User as UserIcon, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Lock, Mail } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { prefersSystemReducedMotion } from '../lib/haptics';
+import { AppIcon } from './AppIcon';
 
 export const AuthModal: React.FC = () => {
-  const { authModalOpen, setAuthModalOpen, loginGoogle, loginEmail, registerEmail, firebaseAvailable } =
+  const { authModalOpen, setAuthModalOpen, loginGoogle, loginEmail, registerEmail, firebaseAvailable, preferences } =
     useWaveChord();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
@@ -11,8 +14,16 @@ export const AuthModal: React.FC = () => {
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
 
-  if (!authModalOpen) return null;
+  useEffect(() => {
+    if (!authModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAuthModalOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authModalOpen, setAuthModalOpen]);
 
   const handleGoogle = async () => {
     setBusy(true);
@@ -55,26 +66,51 @@ export const AuthModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-md p-4">
-      <div className="w-full max-w-md rounded-3xl border border-zinc-900/10 dark:border-white/12 bg-white/92 dark:bg-[#111116]/88 wc-glass-sheet p-6 space-y-5">
-        <div className="flex items-start justify-between gap-4">
-          <div>
-            <h2 className="font-display text-xl font-bold text-zinc-900 dark:text-zinc-100">
-              {mode === 'signin' ? 'Sign in to WaveChord' : 'Create your account'}
-            </h2>
-            <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Sync playlists, favorites, and listening history across devices. Guest Mode always remains available.
-            </p>
-          </div>
-          <button
-            type="button"
+    <AnimatePresence>
+      {authModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Sign in to WaveChord"
+        >
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0.08 : 0.18 }}
             onClick={() => setAuthModalOpen(false)}
-            aria-label="Close sign in dialog"
-            className="p-2 rounded-full bg-zinc-900/[0.05] dark:bg-white/[0.08] text-zinc-500 dark:text-zinc-300 hover:text-zinc-900 dark:hover:text-white hover:bg-zinc-900/10 dark:hover:bg-white/15 transition-colors"
+            className="fixed inset-0 bg-black/35 dark:bg-black/58 backdrop-blur-[6px]"
+          />
+          <motion.div
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.95, y: 10 }}
+            transition={
+              reduceMotion
+                ? { duration: 0.1 }
+                : { type: 'spring', stiffness: 420, damping: 32, mass: 0.78 }
+            }
+            className="relative z-10 w-full max-w-md rounded-[28px] wc-glass-dialog wc-liquid-rim p-6 space-y-5 text-zinc-950 dark:text-white"
           >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="font-display text-xl font-bold text-zinc-950 dark:text-white tracking-tight">
+                  {mode === 'signin' ? 'Sign in to WaveChord' : 'Create your account'}
+                </h2>
+                <p className="mt-1 text-[13px] text-zinc-600 dark:text-white/55">
+                  Sync playlists, favorites, and listening history across devices. Guest Mode always remains available.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAuthModalOpen(false)}
+                aria-label="Close sign in dialog"
+                className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-zinc-700 dark:text-white/75 hover:text-zinc-950 dark:hover:text-white hover:bg-black/[0.11] dark:hover:bg-white/[0.14] flex items-center justify-center transition-colors shrink-0"
+              >
+                <AppIcon name="close" className="w-4 h-4" />
+              </button>
+            </div>
 
         {!firebaseAvailable ? (
           <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-200">
@@ -106,7 +142,7 @@ export const AuthModal: React.FC = () => {
             <form onSubmit={handleEmailSubmit} className="space-y-3">
               {mode === 'signup' && (
                 <div className="relative">
-                  <UserIcon className="w-4 h-4 text-zinc-400 absolute left-3.5 top-3.5" />
+                  <AppIcon name="account" className="w-4 h-4 text-zinc-400 absolute left-3.5 top-3.5" />
                   <input
                     type="text"
                     required
@@ -181,7 +217,9 @@ export const AuthModal: React.FC = () => {
             </div>
           </>
         )}
-      </div>
-    </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
   );
 };

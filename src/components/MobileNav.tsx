@@ -1,32 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { LayoutGrid, Radio, Search } from 'lucide-react';
 import { useWaveChord, type NavSection } from '../context/WaveChordContext';
-
-const HomeGlyph: React.FC<{ className?: string; active?: boolean }> = ({ className, active }) => (
-  <svg
-    viewBox="0 0 24 24"
-    className={className}
-    fill={active ? 'currentColor' : 'none'}
-    stroke="currentColor"
-    strokeWidth={active ? 0 : 1.9}
-    aria-hidden="true"
-  >
-    <path
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      d="M3.5 10.6 12 3.5l8.5 7.1V19a1.8 1.8 0 0 1-1.8 1.8h-4.1v-5.2a1.2 1.2 0 0 0-1.2-1.2h-2.8a1.2 1.2 0 0 0-1.2 1.2v5.2H5.3A1.8 1.8 0 0 1 3.5 19v-8.4Z"
-    />
-  </svg>
-);
-
-const LibraryGlyph: React.FC<{ className?: string; active?: boolean }> = ({ className, active }) => (
-  <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
-    <rect x="7" y="3.2" width="10" height="1.8" rx="0.9" fill="currentColor" opacity={active ? 0.95 : 0.72} />
-    <rect x="5.2" y="6.3" width="13.6" height="1.9" rx="0.95" fill="currentColor" opacity={active ? 0.98 : 0.85} />
-    <rect x="3.5" y="9.6" width="17" height="11.4" rx="2.6" fill="currentColor" />
-  </svg>
-);
+import { AppIcon } from './AppIcon';
 
 const MOBILE_TABS: {
   id: NavSection;
@@ -36,29 +11,37 @@ const MOBILE_TABS: {
   {
     id: 'home',
     label: 'Home',
-    renderIcon: (active) => <HomeGlyph className="w-[21px] h-[21px]" active={active} />,
+    renderIcon: (active) => (
+      <AppIcon name="home" active={active} className="w-[21px] h-[21px]" />
+    ),
   },
   {
     id: 'discover',
     label: 'Explore',
     renderIcon: (active) => (
-      <LayoutGrid className={`w-[20px] h-[20px] ${active ? 'fill-current' : ''}`} />
+      <AppIcon name="explore" active={active} className="w-[20px] h-[20px]" />
     ),
   },
   {
     id: 'radio',
     label: 'Radio',
-    renderIcon: () => <Radio className="w-[20px] h-[20px]" />,
+    renderIcon: (active) => (
+      <AppIcon name="radio" active={active} className="w-[20px] h-[20px]" />
+    ),
   },
   {
     id: 'library',
     label: 'Library',
-    renderIcon: (active) => <LibraryGlyph className="w-[20px] h-[20px]" active={active} />,
+    renderIcon: (active) => (
+      <AppIcon name="library" active={active} className="w-[20px] h-[20px]" />
+    ),
   },
   {
     id: 'search',
     label: 'Search',
-    renderIcon: () => <Search className="w-[20px] h-[20px]" />,
+    renderIcon: (active) => (
+      <AppIcon name="search" active={active} className="w-[20px] h-[20px]" />
+    ),
   },
 ];
 

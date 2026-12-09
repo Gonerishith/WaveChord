@@ -1,9 +1,47 @@
 import { Innertube, Log } from 'youtubei.js';
-import type { AlbumSummary, ArtistSummary, Track } from '../src/types/music.ts';
+import type {
+  AlbumSummary,
+  ArtistSummary,
+  AudioCodec,
+  Track,
+  YouTubeMusicAccountStatus,
+  YouTubeMusicDeviceCode,
+  YouTubeMusicLibrarySync,
+  YouTubeMusicProfile,
+} from '../src/types/music.ts';
 import { apiCache } from './cache.ts';
+
+interface OAuth2Tokens {
+  access_token: string;
+  expiry_date: string;
+  expires_in?: number;
+  refresh_token: string;
+  scope?: string;
+  token_type?: string;
+}
+
+interface DeviceAndUserCode {
+  device_code: string;
+  expires_in: number;
+  interval: number;
+  user_code: string;
+  verification_url: string;
+  error_code?: string;
+}
 
 let logConfigured = false;
 let innertubePromise: Promise<Innertube> | null = null;
+let authenticatedInnertubePromise: Promise<Innertube> | null = null;
+
+// In-memory OAuth2 session state (never stores passwords or raw cookies)
+let oauthTokens: OAuth2Tokens | null = null;
+let authPendingFlag = false;
+let activeDeviceCode: YouTubeMusicDeviceCode | null = null;
+let authErrorMessage: string | undefined;
+let availableProfilesCache: YouTubeMusicProfile[] = [];
+let selectedPageId: string | undefined;
+let lastLibrarySyncAt: number | undefined;
+let listenersAttached = false;
 
 function ensureInnertubeLogConfigured(): void {
   if (!logConfigured) {
@@ -14,6 +52,9 @@ function ensureInnertubeLogConfigured(): void {
 
 export async function getInnertubeClient(): Promise<Innertube> {
   ensureInnertubeLogConfigured();
+  if (oauthTokens && authenticatedInnertubePromise) {
+    return authenticatedInnertubePromise;
+  }
   if (!innertubePromise) {
     innertubePromise = Innertube.create({
       retrieve_player: false,
@@ -25,6 +66,63 @@ export async function getInnertubeClient(): Promise<Innertube> {
   }
   return innertubePromise;
 }
+
+async function getOrCreateAuthInnertubeClient(): Promise<Innertube> {
+  ensureInnertubeLogConfigured();
+  if (!authenticatedInnertubePromise) {
+    authenticatedInnertubePromise = Innertube.create({
+      retrieve_player: true,
+      generate_session_locally: false,
+      on_behalf_of_user: selectedPageId,
+    }).catch((err) => {
+      authenticatedInnertubePromise = null;
+      throw err;
+    });
+  }
+  const yt = await authenticatedInnertubePromise;
+  attachOAuthSessionListeners(yt);
+  return yt;
+}
+
+function attachOAuthSessionListeners(yt: Innertube): void {
+  if (listenersAttached) return;
+  listenersAttached = true;
+
+  yt.session.on('auth-pending', (data: DeviceAndUserCode) => {
+    authPendingFlag = true;
+    authErrorMessage = undefined;
+    activeDeviceCode = {
+      userCode: String(data.user_code || '').trim(),
+      verificationUrl: String(data.verification_url || 'https://www.google.com/device').trim(),
+      expiresIn: Number(data.expires_in) || 1800,
+      interval: Number(data.interval) || 5,
+      issuedAt: Date.now(),
+    };
+  });
+
+  yt.session.on('auth', async ({ credentials }) => {
+    authPendingFlag = false;
+    activeDeviceCode = null;
+    authErrorMessage = undefined;
+    if (credentials) {
+      oauthTokens = credentials;
+      await refreshConnectedYouTubeProfiles(yt).catch(() => {});
+    }
+  });
+
+  yt.session.on('update-credentials', ({ credentials }) => {
+    if (credentials) {
+      oauthTokens = credentials;
+    }
+  });
+
+  yt.session.on('auth-error', (err: any) => {
+    authPendingFlag = false;
+    activeDeviceCode = null;
+    authErrorMessage = String(err?.message || 'YouTube Music authorization expired or was cancelled.');
+  });
+}
+
 
 function sanitizeId(raw: string): string {
   return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
@@ -194,6 +292,96 @@ export async function searchInnertubeVideos(
         isVideo: true,
       });
       if (mapped) tracks.push(mapped);
+      if (tracks.length >= limit) break;
+    }
+
+    apiCache.set(cacheKey, tracks, 10 * 60 * 1000);
+    return tracks;
+  } catch {
+    return [];
+  }
+}
+
+export async function searchInnertubeYouTubeCatalog(
+  query: string,
+  limit = 14,
+  options?: { languageHint?: string }
+): Promise<Track[]> {
+  const clean = query.trim();
+  if (!clean) return [];
+  const cacheKey = `ytjs:ytcat:v1:${clean.toLowerCase()}:${limit}`;
+  const cached = apiCache.get<Track[]>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const yt = await getInnertubeClient();
+    const res = await yt.search(clean, { type: 'video' });
+    const rawItems = Array.isArray((res as any)?.videos)
+      ? (res as any).videos
+      : Array.isArray((res as any)?.results)
+      ? (res as any).results
+      : [];
+
+    const allowLongDuration = /\b(extended|1\s*hour|loop|mix|jukebox|playlist|full\s+album)\b/i.test(clean);
+    const tracks: Track[] = [];
+    const seenIds = new Set<string>();
+
+    for (const item of rawItems) {
+      const videoId = String(item?.id || item?.video_id || '').trim();
+      const title = String(item?.title?.text || item?.title || '').trim();
+      if (!videoId || !title || seenIds.has(videoId)) continue;
+      if (item?.is_live || item?.is_upcoming) continue;
+
+      const duration = parseDurationSeconds(item?.duration);
+      if (duration > 0 && duration < 25) continue;
+      if (!allowLongDuration && duration > 1500) continue;
+
+      const rawAuthor = String(
+        item?.author?.name ||
+          item?.author?.text ||
+          item?.channel?.name ||
+          ''
+      )
+        .replace(/\s*-\s*Topic$/i, '')
+        .replace(/\s+Official$/i, '')
+        .trim();
+
+      const thumbs = Array.isArray(item?.thumbnails)
+        ? item.thumbnails
+        : item?.best_thumbnail
+        ? [item.best_thumbnail]
+        : [];
+      const artwork = upgradeGoogleThumb(thumbs) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+      seenIds.add(videoId);
+      tracks.push({
+        id: sanitizeId(`ytm_${videoId}`),
+        provider: 'youtube',
+        title,
+        artist: rawAuthor || 'YouTube Music',
+        album: 'YouTube Catalog',
+        artwork,
+        duration,
+        playbackRef: videoId,
+        videoId,
+        externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+        language: options?.languageHint,
+        isExplicit: false,
+        isDownloadable: false,
+        playbackStatus: 'official-video',
+        capabilities: {
+          audioOnly: false,
+          requiresVisibleVideo: true,
+          supportsEqualizer: false,
+          supportsVisualizer: false,
+          supportsCrossfade: false,
+          supportsPlaybackSpeed: true,
+          supportsOfflineDownload: false,
+          isPreviewOnly: false,
+          qualityLabel: 'YouTube Music Catalog',
+        },
+      });
+
       if (tracks.length >= limit) break;
     }
 
@@ -754,11 +942,11 @@ export async function getInnertubeCategoryShelves(
 
 export async function searchInnertubePlaylists(
   query: string,
-  limit = 8
+  limit = 10
 ): Promise<InnertubePlaylistSummary[]> {
   const clean = query.trim();
   if (!clean) return [];
-  const cacheKey = `ytjs:pl_search:v1:${clean.toLowerCase()}:${limit}`;
+  const cacheKey = `ytjs:pl_search:v2:${clean.toLowerCase()}:${limit}`;
   const cached = apiCache.get<InnertubePlaylistSummary[]>(cacheKey);
   if (cached) return cached;
 
@@ -767,20 +955,36 @@ export async function searchInnertubePlaylists(
     const res = await yt.music.search(clean, { type: 'playlist' });
     const items = Array.isArray((res as any)?.playlists?.contents)
       ? (res as any).playlists.contents
-      : [];
+      : Array.isArray((res as any)?.contents?.[0]?.contents)
+      ? (res as any).contents[0].contents
+      : (res as any)?.contents_memo?.get?.('MusicResponsiveListItem') || [];
+
     const out: InnertubePlaylistSummary[] = [];
+    const seenIds = new Set<string>();
     for (const item of items) {
-      const rawId = String(item?.id || '').trim();
+      const rawId = String(
+        item?.id ||
+          item?.endpoint?.payload?.browseId ||
+          item?.navigationEndpoint?.browseEndpoint?.browseId ||
+          ''
+      ).trim();
       const title = String(item?.title?.text || item?.title || '').trim();
       if (!rawId || !title) continue;
-      const artwork = upgradeGoogleThumb(item?.thumbnails || item?.thumbnail?.contents || []);
+      const artwork = upgradeGoogleThumb(item?.thumbnails || item?.thumbnail?.contents || item?.thumbnail || []);
       if (!artwork) continue;
       const playlistId = rawId.startsWith('VL') ? rawId.slice(2) : rawId;
+      if (seenIds.has(playlistId)) continue;
+      seenIds.add(playlistId);
+
+      const subtitle =
+        String(item?.author?.name || item?.subtitle?.text || '').trim() ||
+        (item?.item_count ? `${item.item_count} songs` : 'YouTube Music Playlist');
+
       out.push({
         id: sanitizeId(`ytm_pl_${playlistId}`),
         playlistId,
         title,
-        subtitle: String(item?.author?.name || 'YouTube Music').trim(),
+        subtitle,
         artwork,
       });
       if (out.length >= limit) break;
@@ -923,4 +1127,480 @@ export async function getInnertubePlaylistTracks(
     return null;
   }
 }
+
+// ============================================================================
+// BitChord-Inspired YouTube Music Account OAuth2 Device Flow & Library Sync
+// ============================================================================
+
+async function refreshConnectedYouTubeProfiles(yt: Innertube): Promise<YouTubeMusicProfile[]> {
+  if (!yt.session.logged_in) {
+    availableProfilesCache = [];
+    return [];
+  }
+
+  const profiles: YouTubeMusicProfile[] = [];
+  try {
+    const items = await yt.account.getInfo(true).catch(() => []);
+    const list = Array.isArray(items) ? items : [];
+    for (let i = 0; i < list.length; i++) {
+      const item: any = list[i];
+      const name = String(item?.account_name?.text || item?.account_name || '').trim();
+      if (!name) continue;
+      const handle = String(item?.channel_handle?.text || item?.channel_handle || '').trim() || undefined;
+      const byline = String(item?.account_byline?.text || item?.account_byline || '').trim() || undefined;
+      const avatarUrl = upgradeGoogleThumb(item?.account_photo || []);
+      const subId =
+        String(
+          item?.endpoint?.payload?.SubAccountId ||
+            item?.endpoint?.payload?.supportedTokens?.find?.((t: any) => t?.pageIdToken)?.pageIdToken?.pageId ||
+            ''
+        ).trim() || undefined;
+      const isBrandAccount = Boolean(
+        subId || (byline && /brand|channel|subscriber/i.test(byline) && i > 0)
+      );
+      const id = subId || handle || `ytm_prof_${i}`;
+      const isSelected = selectedPageId
+        ? subId === selectedPageId || id === selectedPageId
+        : Boolean(item?.is_selected) || i === 0;
+
+      profiles.push({
+        id,
+        pageId: subId,
+        name,
+        handle,
+        byline: byline || (isBrandAccount ? 'Brand account' : 'Personal account'),
+        avatarUrl,
+        isBrandAccount,
+        isSelected,
+      });
+    }
+  } catch {
+    // Fallback to single active account info if getInfo(true) is restricted
+  }
+
+  if (profiles.length === 0) {
+    try {
+      const info: any = await yt.account.getInfo(false);
+      const contents = info?.contents?.contents || [];
+      for (let i = 0; i < contents.length; i++) {
+        const item = contents[i];
+        const name = String(item?.account_name?.text || 'YouTube Music User').trim();
+        const handle = String(item?.channel_handle?.text || '').trim() || undefined;
+        const byline = String(item?.account_byline?.text || 'Personal account').trim();
+        const avatarUrl = upgradeGoogleThumb(item?.account_photo || []);
+        profiles.push({
+          id: handle || `ytm_prof_${i}`,
+          name,
+          handle,
+          byline,
+          avatarUrl,
+          isBrandAccount: false,
+          isSelected: i === 0,
+        });
+      }
+    } catch {
+      // Fallback profile representation when OAuth token is valid
+    }
+  }
+
+  if (profiles.length === 0 && yt.session.logged_in) {
+    profiles.push({
+      id: 'ytm_personal_default',
+      name: 'YouTube Music Account',
+      byline: 'Personal account · Connected via Google Device OAuth',
+      isBrandAccount: false,
+      isSelected: true,
+    });
+  }
+
+  // Ensure exactly one profile is marked selected
+  if (profiles.length > 0 && !profiles.some((p) => p.isSelected)) {
+    profiles[0].isSelected = true;
+  }
+
+  availableProfilesCache = profiles;
+  return profiles;
+}
+
+export async function getYouTubeMusicAuthStatus(): Promise<YouTubeMusicAccountStatus> {
+  try {
+    if (oauthTokens || authPendingFlag) {
+      const yt = await getOrCreateAuthInnertubeClient();
+      if (yt.session.logged_in && availableProfilesCache.length === 0) {
+        await refreshConnectedYouTubeProfiles(yt).catch(() => {});
+      }
+      const activeProfile =
+        availableProfilesCache.find((p) => p.isSelected) || availableProfilesCache[0] || null;
+      return {
+        connected: Boolean(yt.session.logged_in && oauthTokens),
+        authPending: authPendingFlag,
+        deviceCode: authPendingFlag ? activeDeviceCode : null,
+        activeProfile: yt.session.logged_in ? activeProfile : null,
+        availableProfiles: yt.session.logged_in ? availableProfilesCache : [],
+        lastSyncedAt: lastLibrarySyncAt,
+        supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
+        error: authErrorMessage,
+      };
+    }
+  } catch (err: any) {
+    return {
+      connected: false,
+      authPending: false,
+      deviceCode: null,
+      activeProfile: null,
+      availableProfiles: [],
+      supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
+      error: err?.message || 'Unable to check YouTube Music account status.',
+    };
+  }
+
+  return {
+    connected: false,
+    authPending: authPendingFlag,
+    deviceCode: authPendingFlag ? activeDeviceCode : null,
+    activeProfile: null,
+    availableProfiles: [],
+    lastSyncedAt: lastLibrarySyncAt,
+    supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
+    error: authErrorMessage,
+  };
+}
+
+export async function startYouTubeMusicSignIn(): Promise<YouTubeMusicAccountStatus> {
+  const yt = await getOrCreateAuthInnertubeClient();
+  if (yt.session.logged_in && oauthTokens) {
+    await refreshConnectedYouTubeProfiles(yt).catch(() => {});
+    return getYouTubeMusicAuthStatus();
+  }
+
+  authErrorMessage = undefined;
+
+  if (!authPendingFlag || !activeDeviceCode) {
+    // Wait briefly for the 'auth-pending' event to fire with the device & user code
+    await new Promise<void>((resolve) => {
+      const timeout = setTimeout(() => resolve(), 4500);
+      const onPending = () => {
+        clearTimeout(timeout);
+        resolve();
+      };
+      yt.session.once('auth-pending', onPending);
+      yt.session.signIn().catch((err: any) => {
+        authPendingFlag = false;
+        authErrorMessage = String(err?.message || 'Failed to initiate YouTube Music sign-in.');
+        clearTimeout(timeout);
+        resolve();
+      });
+    });
+  }
+
+  return getYouTubeMusicAuthStatus();
+}
+
+export async function switchYouTubeMusicProfile(
+  profileIdOrPageId?: string
+): Promise<YouTubeMusicAccountStatus> {
+  const yt = await getOrCreateAuthInnertubeClient();
+  if (!yt.session.logged_in) {
+    return getYouTubeMusicAuthStatus();
+  }
+
+  const target = availableProfilesCache.find(
+    (p) => p.id === profileIdOrPageId || p.pageId === profileIdOrPageId
+  );
+
+  selectedPageId = target?.pageId || undefined;
+  if (yt.session.context?.user) {
+    if (selectedPageId) {
+      yt.session.context.user.onBehalfOfUser = selectedPageId;
+    } else {
+      delete yt.session.context.user.onBehalfOfUser;
+    }
+  }
+
+  availableProfilesCache = availableProfilesCache.map((p) => ({
+    ...p,
+    isSelected: target ? p.id === target.id : !p.isBrandAccount,
+  }));
+
+  return getYouTubeMusicAuthStatus();
+}
+
+export async function disconnectYouTubeMusic(): Promise<YouTubeMusicAccountStatus> {
+  try {
+    if (authenticatedInnertubePromise) {
+      const yt = await authenticatedInnertubePromise;
+      if (yt.session.logged_in) {
+        await yt.session.signOut().catch(() => {});
+      }
+    }
+  } catch {
+    // Ignore sign-out errors
+  }
+
+  oauthTokens = null;
+  authPendingFlag = false;
+  activeDeviceCode = null;
+  authErrorMessage = undefined;
+  availableProfilesCache = [];
+  selectedPageId = undefined;
+  lastLibrarySyncAt = undefined;
+  listenersAttached = false;
+  authenticatedInnertubePromise = null;
+
+  return getYouTubeMusicAuthStatus();
+}
+
+export async function syncYouTubeMusicLibrary(): Promise<YouTubeMusicLibrarySync | null> {
+  if (!oauthTokens) return null;
+  const yt = await getOrCreateAuthInnertubeClient();
+  if (!yt.session.logged_in) return null;
+
+  if (availableProfilesCache.length === 0) {
+    await refreshConnectedYouTubeProfiles(yt).catch(() => {});
+  }
+  const activeProfile =
+    availableProfilesCache.find((p) => p.isSelected) || availableProfilesCache[0] || null;
+
+  const likedTracks: Track[] = [];
+  const playlists: YouTubeMusicLibrarySync['playlists'] = [];
+  const savedAlbums: AlbumSummary[] = [];
+  const followedArtists: ArtistSummary[] = [];
+  const historyTracks: Track[] = [];
+  const recommendations: Track[] = [];
+  const mixes: YouTubeMusicLibrarySync['mixes'] = [];
+
+  // 1. Liked Music playlist ('LM')
+  try {
+    const likedPl = await yt.music.getPlaylist('LM');
+    const items = Array.isArray((likedPl as any)?.items) ? (likedPl as any).items : [];
+    for (const item of items) {
+      const mapped = mapInnertubeMusicItem(item, { fallbackAlbum: 'Liked Music' });
+      if (mapped) likedTracks.push(mapped);
+      if (likedTracks.length >= 50) break;
+    }
+  } catch {
+    // Liked Music playlist may be empty or restricted
+  }
+
+  // 2. Saved Playlists ('FEmusic_liked_playlists')
+  try {
+    const plBrowse = await yt.actions.execute('/browse', {
+      browseId: 'FEmusic_liked_playlists',
+      client: 'YTMUSIC',
+      parse: true,
+    });
+    const gridItems =
+      (plBrowse as any)?.contents_memo?.get?.('MusicTwoRowItem') ||
+      (plBrowse as any)?.contents_memo?.get?.('MusicResponsiveListItem') ||
+      [];
+    for (const item of gridItems) {
+      const rawId = String(item?.id || '').trim();
+      const title = String(item?.title?.text || item?.title || '').trim();
+      if (!rawId || !title || rawId === 'VLSE') continue;
+      const playlistId = rawId.startsWith('VL') ? rawId.slice(2) : rawId;
+      const artwork = upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []);
+      playlists.push({
+        id: sanitizeId(`ytm_lib_pl_${playlistId}`),
+        playlistId,
+        title,
+        subtitle: String(item?.subtitle?.text || 'YouTube Music Library').trim(),
+        artwork,
+      });
+      if (playlists.length >= 24) break;
+    }
+  } catch {
+    // Ignore playlist browse errors
+  }
+
+  // 3. Saved Albums ('FEmusic_liked_albums')
+  try {
+    const albBrowse = await yt.actions.execute('/browse', {
+      browseId: 'FEmusic_liked_albums',
+      client: 'YTMUSIC',
+      parse: true,
+    });
+    const albItems = (albBrowse as any)?.contents_memo?.get?.('MusicTwoRowItem') || [];
+    for (const item of albItems) {
+      const rawId = String(item?.id || '').trim();
+      const title = String(item?.title?.text || item?.title || '').trim();
+      if (!rawId || !title) continue;
+      const subtitle = String(item?.subtitle?.text || '').trim();
+      const artist = subtitle.split('•').pop()?.trim() || 'YouTube Music';
+      savedAlbums.push({
+        id: sanitizeId(`ytm_alb_${rawId}`),
+        provider: 'youtube',
+        title,
+        artist,
+        artwork: upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []),
+      });
+      if (savedAlbums.length >= 24) break;
+    }
+  } catch {
+    // Ignore album browse errors
+  }
+
+  // 4. Followed / Subscribed Artists ('FEmusic_library_corpus_track_artists')
+  try {
+    const artBrowse = await yt.actions.execute('/browse', {
+      browseId: 'FEmusic_library_corpus_track_artists',
+      client: 'YTMUSIC',
+      parse: true,
+    });
+    const artItems =
+      (artBrowse as any)?.contents_memo?.get?.('MusicResponsiveListItem') ||
+      (artBrowse as any)?.contents_memo?.get?.('MusicTwoRowItem') ||
+      [];
+    for (const item of artItems) {
+      const rawId = String(item?.id || '').trim();
+      const name = String(item?.title?.text || item?.name || item?.title || '').trim();
+      if (!name) continue;
+      followedArtists.push({
+        id: sanitizeId(`ytm_art_${rawId || name}`),
+        provider: 'youtube',
+        name,
+        artwork: upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []),
+      });
+      if (followedArtists.length >= 24) break;
+    }
+  } catch {
+    // Ignore artist browse errors
+  }
+
+  // 5. Listening History ('FEmusic_history')
+  try {
+    const histBrowse = await yt.actions.execute('/browse', {
+      browseId: 'FEmusic_history',
+      client: 'YTMUSIC',
+      parse: true,
+    });
+    const histItems = (histBrowse as any)?.contents_memo?.get?.('MusicResponsiveListItem') || [];
+    for (const item of histItems) {
+      const mapped = mapInnertubeMusicItem(item, { fallbackAlbum: 'Recently Played' });
+      if (mapped) historyTracks.push(mapped);
+      if (historyTracks.length >= 30) break;
+    }
+  } catch {
+    // Ignore history browse errors
+  }
+
+  // 6. Personalized Home Feed Recommendations & Mixes
+  try {
+    const home = await yt.music.getHomeFeed();
+    const sections = Array.isArray((home as any)?.sections) ? (home as any).sections : [];
+    for (const sec of sections) {
+      const secTitle = String(sec?.header?.title?.text || '').trim();
+      const contents = Array.isArray(sec?.contents) ? sec.contents : [];
+      for (const item of contents) {
+        const mappedTrack = mapInnertubeMusicItem(item);
+        if (mappedTrack && recommendations.length < 24) {
+          recommendations.push(mappedTrack);
+          continue;
+        }
+        const rawId = String(item?.id || '').trim();
+        const itemTitle = String(item?.title?.text || item?.title || '').trim();
+        if (
+          rawId &&
+          itemTitle &&
+          (rawId.startsWith('VLRD') || rawId.startsWith('RD') || /mix/i.test(itemTitle) || /mix/i.test(secTitle)) &&
+          mixes.length < 8
+        ) {
+          const playlistId = rawId.startsWith('VL') ? rawId.slice(2) : rawId;
+          const artwork = upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []);
+          const plData = await getInnertubePlaylistTracks(playlistId, 16).catch(() => null);
+          if (plData && plData.tracks.length > 0) {
+            mixes.push({
+              id: sanitizeId(`ytm_mix_${playlistId}`),
+              title: itemTitle,
+              subtitle: String(item?.subtitle?.text || secTitle || 'YouTube Music Personalized Mix').trim(),
+              artwork: artwork || plData.artwork,
+              tracks: plData.tracks,
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore home feed errors
+  }
+
+  lastLibrarySyncAt = Date.now();
+  return {
+    syncedAt: lastLibrarySyncAt,
+    activeProfile,
+    likedTracks,
+    playlists,
+    savedAlbums,
+    followedArtists,
+    historyTracks,
+    recommendations,
+    mixes,
+  };
+}
+
+/**
+ * Extracts a direct adaptive audio stream URL from Innertube when authenticated
+ * via YouTube Music OAuth2 Device Flow (or when player formats are permitted).
+ */
+export async function resolveInnertubeAudioStream(videoId: string): Promise<{
+  url: string;
+  codec: AudioCodec;
+  container: string;
+  bitrateKbps: number;
+  sampleRateHz: number;
+  channels: number;
+  mimeType: string;
+} | null> {
+  const cleanId = videoId.trim();
+  if (!cleanId || !/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) return null;
+  if (!oauthTokens) return null;
+
+  try {
+    const yt = await getOrCreateAuthInnertubeClient();
+    if (!yt.session.logged_in) return null;
+
+    const info = await yt.getBasicInfo(cleanId, { client: 'YTMUSIC' });
+    const adaptive = Array.isArray(info?.streaming_data?.adaptive_formats)
+      ? info.streaming_data.adaptive_formats
+      : [];
+    const standard = Array.isArray(info?.streaming_data?.formats)
+      ? info.streaming_data.formats
+      : [];
+    const audioFormats = [...adaptive, ...standard]
+      .filter((f: any) => f?.has_audio && !f?.has_video)
+      .sort((a: any, b: any) => (Number(b?.bitrate || 0) - Number(a?.bitrate || 0)));
+
+    for (const fmt of audioFormats) {
+      let url = '';
+      try {
+        url =
+          typeof fmt.decipher === 'function'
+            ? String(await fmt.decipher(yt.session.player))
+            : String(fmt.url || '');
+      } catch {
+        url = String(fmt.url || '');
+      }
+      if (!url || !url.startsWith('https://')) continue;
+
+      const mime = String(fmt.mime_type || 'audio/mp4');
+      const isOpus = mime.toLowerCase().includes('opus') || mime.toLowerCase().includes('webm');
+      const bitrateKbps = Math.round((Number(fmt.bitrate) || (isOpus ? 160000 : 256000)) / 1000);
+      const sampleRateHz = Number(fmt.audio_sample_rate) || (isOpus ? 48000 : 44100);
+      const channels = Number(fmt.audio_channels) || 2;
+
+      return {
+        url,
+        codec: isOpus ? 'OPUS' : 'AAC',
+        container: isOpus ? 'WebM' : 'M4A/MP4',
+        bitrateKbps,
+        sampleRateHz,
+        channels,
+        mimeType: mime.split(';')[0] || 'audio/mp4',
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 

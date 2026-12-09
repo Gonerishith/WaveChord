@@ -76,10 +76,14 @@ function calibrateAtmosphericTone(
  */
 export function buildGlassControlStyle(rgb: RgbTuple): React.CSSProperties {
   return {
-    backgroundImage: `linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.14) 52%, rgba(255, 255, 255, 0.08) 100%)`,
-    borderColor: 'rgba(255, 255, 255, 0.2)',
+    backgroundImage: [
+      'radial-gradient(125% 100% at 18% 6%, rgba(255, 255, 255, 0.22) 0%, transparent 54%)',
+      `radial-gradient(130% 115% at 84% 94%, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.32) 0%, transparent 66%)`,
+      `linear-gradient(180deg, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0.22) 0%, rgba(12, 12, 16, 0.58) 54%, rgba(8, 8, 12, 0.68) 100%)`,
+    ].join(', '),
+    borderColor: 'rgba(255, 255, 255, 0.18)',
     boxShadow:
-      '0 10px 26px -8px rgba(0, 0, 0, 0.36), inset 0 1px 0 0 rgba(255, 255, 255, 0.28)',
+      '0 10px 28px -6px rgba(0, 0, 0, 0.46), inset 0 1px 0.5px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 1px 0 rgba(255, 255, 255, 0.08)',
   };
 }
 

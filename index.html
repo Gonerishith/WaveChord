@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -10,6 +10,26 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#000000" />
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('wc_theme');
+          var mode = (saved === 'light' || saved === 'dark' || saved === 'system' || saved === 'amoled') ? saved : 'dark';
+          var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = mode === 'system' ? (sysDark ? 'dark' : 'light') : mode;
+          var isDark = resolved === 'dark' || resolved === 'amoled';
+          var root = document.documentElement;
+          root.classList.toggle('dark', isDark);
+          root.classList.toggle('amoled', resolved === 'amoled');
+          root.setAttribute('data-theme', resolved);
+          root.style.colorScheme = isDark ? 'dark' : 'light';
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', isDark ? '#000000' : '#ffffff');
+          var accent = localStorage.getItem('wc_accent');
+          if (accent) root.setAttribute('data-accent', accent);
+        } catch (e) {}
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -20,7 +40,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Sacramento&display=swap" rel="stylesheet" />
   </head>
-  <body class="bg-black text-zinc-100 antialiased selection:bg-rose-500/30 selection:text-rose-100">
+  <body class="bg-[var(--wc-bg)] text-[var(--wc-text)] antialiased selection:bg-rose-500/30 selection:text-rose-900 dark:selection:text-rose-100">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

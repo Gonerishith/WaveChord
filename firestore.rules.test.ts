@@ -186,4 +186,37 @@ export const DIRTY_DOZEN_CASES: AdversarialCase[] = [
     path: '/users/alice/likedTracks',
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 13,
+    name: 'Listen Together Session Enumeration Scraping',
+    auth: { uid: 'bob', email_verified: true },
+    operation: 'list',
+    path: '/listenTogetherSessions',
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 14,
+    name: 'Guest Hijacking Host Playback Control',
+    auth: { uid: 'bob', email_verified: true },
+    operation: 'update',
+    path: '/listenTogetherSessions/WC-849201',
+    payload: {
+      status: 'ended',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 15,
+    name: 'Participant Spoofing isHost Privilege Escalation',
+    auth: { uid: 'bob', email_verified: true },
+    operation: 'create',
+    path: '/listenTogetherSessions/WC-849201/participants/bob',
+    payload: {
+      participantId: 'bob',
+      sessionCode: 'WC-849201',
+      displayName: 'Bob',
+      isHost: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];

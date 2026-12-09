@@ -9,7 +9,7 @@ interface ArtworkProps {
   rounded?: string;
 }
 
-export const Artwork: React.FC<ArtworkProps> = ({
+export const Artwork: React.FC<ArtworkProps> = React.memo(({
   src,
   alt,
   className = 'w-full h-full',
@@ -33,6 +33,7 @@ export const Artwork: React.FC<ArtworkProps> = ({
           src={src}
           alt={alt}
           loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
           className="w-full h-full object-cover transition-transform duration-500"
@@ -44,4 +45,6 @@ export const Artwork: React.FC<ArtworkProps> = ({
       )}
     </div>
   );
-};
+});
+
+Artwork.displayName = 'Artwork';

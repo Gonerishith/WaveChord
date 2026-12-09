@@ -1,23 +1,10 @@
 import React from 'react';
 import {
-  FastForward,
-  Heart,
-  ListMusic,
   Loader2,
   Maximize2,
-  Mic2,
-  Pause,
-  Play,
-  Plus,
-  Repeat,
-  Repeat1,
-  Shuffle,
-  SkipBack,
-  SkipForward,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { AppIcon } from './AppIcon';
 import { Artwork } from './Artwork';
 import { MarqueeTitle } from './MarqueeTitle';
 import { formatTime } from './TrackRow';
@@ -52,6 +39,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
     toggleLikeTrack,
     setPlaylistModalTrack,
     preferences,
+    activeAudioInfo,
   } = useWaveChord();
 
   if (!currentTrack) return null;
@@ -65,10 +53,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
     <>
       {/* Desktop Bottom Player */}
       <footer
-        className="hidden md:grid grid-cols-12 items-center gap-4 fixed bottom-0 left-0 right-0 z-40 h-20 px-5 border-t border-zinc-900/[0.07] dark:border-white/[0.08] bg-white/80 dark:bg-[#08080c]/82 backdrop-blur-2xl transition-colors"
+        className="hidden md:grid grid-cols-12 items-center gap-4 fixed bottom-0 left-0 right-0 z-40 h-20 px-5 border-t border-zinc-900/[0.08] dark:border-white/[0.14] bg-white/68 dark:bg-[#0c0e14]/48 backdrop-blur-2xl backdrop-saturate-[185%] shadow-[0_-8px_32px_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,0.28)] dark:shadow-[0_-12px_36px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.22)] transition-colors"
         style={{
           backgroundImage:
-            'radial-gradient(60% 180% at 12% 0%, rgba(var(--wc-dynamic-r), var(--wc-dynamic-g), var(--wc-dynamic-b), 0.11) 0%, transparent 65%)',
+            'radial-gradient(60% 180% at 12% 0%, rgba(var(--wc-dynamic-r), var(--wc-dynamic-g), var(--wc-dynamic-b), 0.14) 0%, transparent 65%), radial-gradient(50% 160% at 88% 100%, rgba(var(--wc-dynamic2-r), var(--wc-dynamic2-g), var(--wc-dynamic2-b), 0.1) 0%, transparent 65%)',
         }}
       >
         {/* Left: Track artwork & metadata */}
@@ -91,13 +79,21 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               setNowPlayingOpen(true);
             }}
           >
-            <MarqueeTitle
-              title={currentTrack.title}
-              trackKey={`bar_${currentTrack.id}`}
-              className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
-              gapPx={36}
-              reduceMotion={preferences.reduceMotion}
-            />
+            <div className="flex items-center gap-1.5 min-w-0">
+              <MarqueeTitle
+                title={currentTrack.title}
+                trackKey={`bar_${currentTrack.id}`}
+                className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+                gapPx={36}
+                reduceMotion={preferences.reduceMotion}
+              />
+              {currentTrack.isExplicit && (
+                <AppIcon name="explicit" className="w-3.5 h-3.5 text-zinc-400 shrink-0" title="Explicit" />
+              )}
+              {activeAudioInfo?.isLossless && (
+                <AppIcon name="lossless" className="w-4 h-3.5 text-zinc-400 shrink-0" title="Lossless" />
+              )}
+            </div>
             <p className="text-xs text-zinc-500 truncate mt-0.5">
               {isResolvingPlayback
                 ? 'Resolving full track...'
@@ -109,12 +105,12 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
           <button
             type="button"
             onClick={() => toggleLikeTrack(currentTrack)}
-            aria-label={liked ? 'Unlike track' : 'Like track'}
+            aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
             className={`p-2 rounded-lg transition-colors shrink-0 ${
-              liked ? 'text-rose-500' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+              liked ? 'text-zinc-950 dark:text-white' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
             }`}
           >
-            <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
+            <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -122,7 +118,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
             aria-label="Add to playlist"
             className="p-2 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 transition-colors shrink-0"
           >
-            <Plus className="w-4 h-4" />
+            <AppIcon name="add" className="w-4 h-4" />
           </button>
         </div>
 
@@ -134,10 +130,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               onClick={toggleShuffle}
               aria-label="Toggle shuffle"
               className={`p-1.5 rounded-lg transition-colors ${
-                shuffle ? 'text-amber-500' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                shuffle ? 'text-zinc-950 dark:text-white bg-black/10 dark:bg-white/10' : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
-              <Shuffle className="w-4 h-4" />
+              <AppIcon name="shuffle" className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -145,7 +141,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               aria-label="Previous track"
               className="p-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white transition-colors"
             >
-              <SkipBack className="w-4 h-4 fill-current" />
+              <AppIcon name="previous" className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -157,9 +153,9 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               {loadingState ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : isPlaying ? (
-                <Pause className="w-4 h-4 fill-current" />
+                <AppIcon name="pause" className="w-4 h-4" />
               ) : (
-                <Play className="w-4 h-4 fill-current translate-x-0.5" />
+                <AppIcon name="play" className="w-4 h-4 translate-x-0.5" />
               )}
             </button>
             <button
@@ -168,7 +164,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               aria-label="Next track"
               className="p-1.5 rounded-lg text-zinc-700 dark:text-zinc-200 hover:text-zinc-950 dark:hover:text-white transition-colors"
             >
-              <SkipForward className="w-4 h-4 fill-current" />
+              <AppIcon name="next" className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -176,11 +172,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               aria-label="Cycle repeat mode"
               className={`p-1.5 rounded-lg transition-colors ${
                 repeatMode !== 'off'
-                  ? 'text-amber-500'
-                  : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+                  ? 'text-zinc-950 dark:text-white bg-black/10 dark:bg-white/10'
+                  : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
               }`}
             >
-              {repeatMode === 'track' ? <Repeat1 className="w-4 h-4" /> : <Repeat className="w-4 h-4" />}
+              <AppIcon name={repeatMode === 'track' ? 'repeat-one' : 'repeat'} className="w-4 h-4" />
             </button>
           </div>
 
@@ -219,7 +215,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
             aria-label="Open synced lyrics"
             className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.08] transition-colors"
           >
-            <Mic2 className="w-4 h-4" />
+            <AppIcon name="lyrics" className="w-4 h-4" />
           </button>
           <button
             type="button"
@@ -231,7 +227,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
             aria-label="Open playback queue"
             className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.08] transition-colors"
           >
-            <ListMusic className="w-4 h-4" />
+            <AppIcon name="queue" className="w-4 h-4" />
           </button>
 
           <div className="flex items-center gap-2 w-28">
@@ -241,7 +237,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               aria-label={muted ? 'Unmute' : 'Mute'}
               className="p-1.5 text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100"
             >
-              {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              <AppIcon name={muted || volume === 0 ? 'mute' : 'volume'} className="w-4 h-4" />
             </button>
             <input
               type="range"

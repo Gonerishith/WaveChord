@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, User as UserIcon } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
+import { AppIcon } from '../components/AppIcon';
 import { useWaveChord } from '../context/WaveChordContext';
 import type { ExploreCategory } from '../types/music';
 
@@ -17,7 +18,7 @@ const CategoryCard: React.FC<CategoryCardProps> = ({ category, onSelect }) => {
       type="button"
       onClick={() => onSelect(category)}
       aria-label={category.title}
-      className="group relative w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] overflow-hidden text-left select-none transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+      className="group relative w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] overflow-hidden text-left select-none transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-white"
       style={{ backgroundColor: category.color }}
     >
       {/* Left ~28% strong category color panel */}
@@ -118,19 +119,28 @@ export const DiscoverView: React.FC = () => {
 
   // Progressive transparent top blur activation
   useEffect(() => {
-    const onScroll = () => {
-      const y = window.scrollY || window.pageYOffset || 0;
-      setIsScrolled(y > 4);
+    let rafId = 0;
+    const readScroll = () => {
+      rafId = 0;
+      const next = (window.scrollY || window.pageYOffset || 0) > 4;
+      setIsScrolled((prev) => (prev === next ? prev : next));
     };
-    onScroll();
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(readScroll);
+    };
+    readScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const showSkeleton = exploreCategories.length === 0 && exploreCategoriesLoading;
 
   return (
-    <div className="bg-black text-white min-h-screen">
+    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
       {/* Progressive transparent top blur surface (masked fade, zero hard border) */}
       <div
         aria-hidden="true"
@@ -145,7 +155,7 @@ export const DiscoverView: React.FC = () => {
         type="button"
         onClick={() => setAccountMenuOpen(true)}
         aria-label="Account menu"
-        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-10 h-10 rounded-full bg-zinc-900/65 backdrop-blur-xl border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center text-white overflow-hidden transition-transform hover:scale-105 active:scale-95"
+        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
         {user?.photoURL ? (
@@ -156,18 +166,18 @@ export const DiscoverView: React.FC = () => {
             className="w-full h-full object-cover"
           />
         ) : (
-          <UserIcon className="w-4 h-4 text-white/90" />
+          <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
         )}
       </button>
 
-      {/* Main Pure-Black Explore Container (16px mobile horizontal padding) */}
+      {/* Main Explore Container (16px mobile horizontal padding) */}
       <div className="w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10">
         {/* Scrollable Bold Explore Heading */}
         <header
           className="pb-4 pr-14"
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 18px)' }}
         >
-          <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-white">
+          <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-zinc-950 dark:text-white">
             Explore
           </h1>
         </header>
@@ -179,7 +189,7 @@ export const DiscoverView: React.FC = () => {
               {Array.from({ length: 16 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] bg-zinc-900/80 animate-pulse"
+                  className="w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] bg-zinc-200 dark:bg-zinc-900/80 animate-pulse"
                 />
               ))}
             </div>
@@ -195,13 +205,13 @@ export const DiscoverView: React.FC = () => {
             </div>
           ) : (
             <div className="py-16 flex flex-col items-center justify-center text-center gap-4">
-              <p className="text-sm text-zinc-400">
+              <p className="text-sm text-zinc-600 dark:text-zinc-400">
                 Could not load categories from music providers right now.
               </p>
               <button
                 type="button"
                 onClick={() => void refreshExploreCategories(true)}
-                className="inline-flex items-center gap-2 rounded-full bg-white text-black px-5 py-2.5 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                className="inline-flex items-center gap-2 rounded-full bg-zinc-900 text-white dark:bg-white dark:text-black px-5 py-2.5 text-xs font-bold hover:bg-zinc-800 dark:hover:bg-zinc-200 transition-colors"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 Retry

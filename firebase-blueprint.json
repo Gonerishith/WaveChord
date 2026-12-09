@@ -305,6 +305,87 @@
         }
       },
       "required": ["ownerId", "trackId", "provider", "title", "artist", "duration", "playbackRef", "playedAt"]
+    },
+    "ListenTogetherSession": {
+      "title": "ListenTogetherSession",
+      "description": "Real-time shared playback room hosted by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "sessionCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hostName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "ended"]
+        },
+        "playback": {
+          "type": ["object", "null"],
+          "description": "Synchronized active track and play/pause/position state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["sessionCode", "hostId", "hostName", "status", "playback", "createdAt", "updatedAt"]
+    },
+    "ListenTogetherParticipant": {
+      "title": "ListenTogetherParticipant",
+      "description": "Connected listener inside an active Listen Together session.",
+      "type": "object",
+      "properties": {
+        "participantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isHost": {
+          "type": "boolean"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["participantId", "sessionCode", "displayName", "isHost", "joinedAt", "lastActiveAt"]
     }
   },
   "firestore": {
@@ -331,6 +412,14 @@
     "/users/{userId}/history/{historyId}": {
       "schema": { "$ref": "#/entities/HistoryEntry" },
       "description": "Recently played listening history entries for userId."
+    },
+    "/listenTogetherSessions/{sessionCode}": {
+      "schema": { "$ref": "#/entities/ListenTogetherSession" },
+      "description": "Synchronized listening rooms accessed by invite sessionCode."
+    },
+    "/listenTogetherSessions/{sessionCode}/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/ListenTogetherParticipant" },
+      "description": "Active participants connected to a Listen Together room."
     }
   }
 }

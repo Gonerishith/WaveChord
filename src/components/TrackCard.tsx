@@ -1,15 +1,15 @@
 import React from 'react';
-import { Heart, Pause, Play } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import type { Track } from '../types/music';
 import { Artwork } from './Artwork';
+import { AppIcon } from './AppIcon';
 
 interface TrackCardProps {
   track: Track;
   contextQueue?: Track[];
 }
 
-export const TrackCard: React.FC<TrackCardProps> = ({ track, contextQueue }) => {
+export const TrackCard: React.FC<TrackCardProps> = React.memo(({ track, contextQueue }) => {
   const { currentTrack, isPlaying, playTrack, togglePlayPause, isTrackLiked, toggleLikeTrack } =
     useWaveChord();
   const isCurrent = currentTrack?.id === track.id;
@@ -50,9 +50,9 @@ export const TrackCard: React.FC<TrackCardProps> = ({ track, contextQueue }) => 
           }`}
         >
           {isCurrent && isPlaying ? (
-            <Pause className="w-4 h-4 fill-current" />
+            <AppIcon name="pause" className="w-4 h-4" />
           ) : (
-            <Play className="w-4 h-4 fill-current translate-x-0.5" />
+            <AppIcon name="play" className="w-4 h-4 translate-x-0.5" />
           )}
         </button>
       </div>
@@ -73,12 +73,14 @@ export const TrackCard: React.FC<TrackCardProps> = ({ track, contextQueue }) => 
           onClick={() => toggleLikeTrack(track)}
           aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
           className={`p-1.5 rounded-lg shrink-0 transition-colors ${
-            liked ? 'text-rose-500' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
+            liked ? 'text-zinc-950 dark:text-white' : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100'
           }`}
         >
-          <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
+          <AppIcon name="favorite" active={liked} className="w-4 h-4" />
         </button>
       </div>
     </div>
   );
-};
+});
+
+TrackCard.displayName = 'TrackCard';

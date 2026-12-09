@@ -145,6 +145,60 @@ export async function signInWithGooglePopup(): Promise<User> {
   return result.user;
 }
 
+let ytMusicSecondaryAuth: Auth | null = null;
+
+function getYouTubeMusicAuthInstance(): Auth | null {
+  if (ytMusicSecondaryAuth) return ytMusicSecondaryAuth;
+  try {
+    if (firebaseConfig?.apiKey && firebaseConfig?.projectId && firebaseConfig.projectId !== 'remixed-project-id') {
+      const secondaryApp = initializeApp(firebaseConfig, 'wavechord-ytmusic-oauth');
+      ytMusicSecondaryAuth = getAuth(secondaryApp);
+    }
+  } catch {
+    ytMusicSecondaryAuth = auth;
+  }
+  return ytMusicSecondaryAuth;
+}
+
+export async function signInYouTubeMusicWithGooglePopup(): Promise<{
+  accessToken: string;
+  displayName?: string;
+  email?: string;
+  photoURL?: string;
+}> {
+  const ytAuth = getYouTubeMusicAuthInstance();
+  if (!ytAuth) {
+    throw new Error('Google authorization is not configured in this build.');
+  }
+  const provider = new GoogleAuthProvider();
+  provider.addScope('https://www.googleapis.com/auth/youtube.readonly');
+  provider.setCustomParameters({
+    prompt: 'select_account consent',
+    include_granted_scopes: 'true',
+  });
+  const result = await signInWithPopup(ytAuth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const accessToken = credential?.accessToken;
+  if (!accessToken) {
+    throw new Error('Google did not grant an OAuth access token for YouTube.');
+  }
+  return {
+    accessToken,
+    displayName: result.user.displayName || undefined,
+    email: result.user.email || undefined,
+    photoURL: result.user.photoURL || undefined,
+  };
+}
+
+export async function signOutYouTubeMusicGoogle(): Promise<void> {
+  if (!ytMusicSecondaryAuth) return;
+  try {
+    await signOut(ytMusicSecondaryAuth);
+  } catch {
+    // Ignore secondary sign-out failures
+  }
+}
+
 export async function signInWithEmail(email: string, password: string): Promise<User> {
   if (!auth) throw new Error('Firebase Auth is not configured.');
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);

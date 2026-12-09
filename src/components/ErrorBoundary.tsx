@@ -26,15 +26,15 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#050507] text-zinc-100 p-6">
-          <div className="max-w-md w-full rounded-2xl border border-zinc-800 bg-zinc-950 p-6 space-y-4">
-            <div className="flex items-center gap-3 text-amber-500">
+        <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#050507] text-zinc-950 dark:text-zinc-100 p-6">
+          <div className="max-w-md w-full rounded-2xl border border-black/10 dark:border-zinc-800 bg-[#f4f4f7] dark:bg-zinc-950 p-6 space-y-4 shadow-sm">
+            <div className="flex items-center gap-3 text-amber-600 dark:text-amber-500">
               <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h2 className="font-display text-lg font-semibold text-zinc-100">
+              <h2 className="font-display text-lg font-semibold text-zinc-950 dark:text-zinc-100">
                 Playback interface interrupted
               </h2>
             </div>
-            <p className="text-sm text-zinc-400 leading-relaxed break-words">
+            <p className="text-sm text-zinc-600 dark:text-zinc-400 leading-relaxed break-words">
               {this.state.message}
             </p>
             <button

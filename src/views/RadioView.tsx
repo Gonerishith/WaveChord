@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Loader2, Play, User as UserIcon } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { AppIcon } from '../components/AppIcon';
 import { useWaveChord } from '../context/WaveChordContext';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
@@ -164,12 +165,22 @@ export const RadioView: React.FC = () => {
   const [isScrolled, setIsScrolled] = useState(false);
 
   useEffect(() => {
-    const onScroll = () => {
-      setIsScrolled((window.scrollY || window.pageYOffset || 0) > 10);
+    let rafId = 0;
+    const readScroll = () => {
+      rafId = 0;
+      const next = (window.scrollY || window.pageYOffset || 0) > 10;
+      setIsScrolled((prev) => (prev === next ? prev : next));
     };
-    onScroll();
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(readScroll);
+    };
+    readScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   // Combine user history + liked tracks + catalog trending for My Supermix
@@ -286,7 +297,7 @@ export const RadioView: React.FC = () => {
   }, [homeFeed, likedTracks]);
 
   return (
-    <div className="bg-black text-white min-h-screen">
+    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
       {/* Progressive transparent top blur surface (masked fade, zero hard border) */}
       <div
         aria-hidden="true"
@@ -301,7 +312,7 @@ export const RadioView: React.FC = () => {
         type="button"
         onClick={() => setAccountMenuOpen(true)}
         aria-label="Account menu"
-        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-10 h-10 rounded-full bg-zinc-900/65 backdrop-blur-xl border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center text-white overflow-hidden transition-transform hover:scale-105 active:scale-95"
+        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
         {user?.photoURL ? (
@@ -312,18 +323,18 @@ export const RadioView: React.FC = () => {
             className="w-full h-full object-cover"
           />
         ) : (
-          <UserIcon className="w-4 h-4 text-white/90" />
+          <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
         )}
       </button>
 
-      {/* Main Pure-Black Radio Container (16px mobile horizontal padding) */}
+      {/* Main Radio Container (16px mobile horizontal padding) */}
       <div className="w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-10 pb-16">
         {/* Scrollable Bold Radio Heading */}
         <header
           className="pr-14"
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 18px)' }}
         >
-          <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-white">
+          <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-zinc-950 dark:text-white">
             Radio
           </h1>
         </header>
@@ -333,7 +344,7 @@ export const RadioView: React.FC = () => {
           <button
             type="button"
             onClick={handlePlaySupermix}
-            className="group relative aspect-square rounded-[18px] sm:rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_10px_30px_rgba(0,0,0,0.6)] border border-white/14 overflow-hidden transition-transform active:scale-[0.98]"
+            className="group relative aspect-square rounded-[18px] sm:rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_10px_24px_rgba(0,0,0,0.18)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.6)] border border-black/[0.08] dark:border-white/14 overflow-hidden transition-transform active:scale-[0.98]"
             style={{
               backgroundImage: 'linear-gradient(155deg, #A8A8B3 0%, #6E6E78 50%, #454550 100%)',
             }}
@@ -348,7 +359,7 @@ export const RadioView: React.FC = () => {
           <button
             type="button"
             onClick={handlePlayLikedRadio}
-            className="group relative aspect-square rounded-[18px] sm:rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_10px_30px_rgba(0,0,0,0.6)] border border-white/14 overflow-hidden transition-transform active:scale-[0.98]"
+            className="group relative aspect-square rounded-[18px] sm:rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_10px_24px_rgba(0,0,0,0.18)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.6)] border border-black/[0.08] dark:border-white/14 overflow-hidden transition-transform active:scale-[0.98]"
             style={{
               backgroundImage: 'linear-gradient(155deg, #8A64E8 0%, #B85AD4 50%, #D44198 100%)',
             }}
@@ -364,7 +375,7 @@ export const RadioView: React.FC = () => {
         {/* 2. Your Mixes Carousel */}
         {yourMixes.length > 0 && (
           <section aria-label="Your Mixes carousel" className="space-y-3.5">
-            <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-white">
+            <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
               Your Mixes
             </h2>
             <div className="flex gap-4 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -381,7 +392,7 @@ export const RadioView: React.FC = () => {
                   }}
                   className="group w-[64vw] sm:w-[260px] shrink-0 snap-start text-left space-y-2.5"
                 >
-                  <div className="relative aspect-square w-full rounded-[18px] overflow-hidden bg-zinc-900 border border-white/10 shadow-lg">
+                  <div className="relative aspect-square w-full rounded-[18px] overflow-hidden bg-zinc-200 dark:bg-zinc-900 border border-black/[0.08] dark:border-white/10 shadow-md dark:shadow-lg">
                     {(() => {
                       const artList = Array.from(
                         new Set(
@@ -418,7 +429,7 @@ export const RadioView: React.FC = () => {
                     })()}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/20" />
                     <span className="absolute top-3 left-3 w-8 h-8 rounded-full wc-glass-control flex items-center justify-center text-white shadow-md">
-                      <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+                      <AppIcon name="play" className="w-4 h-4 translate-x-[1px]" />
                     </span>
 
                     {/* Editorial Mix Stamp */}
@@ -433,10 +444,10 @@ export const RadioView: React.FC = () => {
                   </div>
 
                   <div className="px-0.5 space-y-1">
-                    <p className="font-display text-sm font-bold text-white truncate">
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                       {mix.title}
                     </p>
-                    <p className="text-xs text-zinc-400 line-clamp-2 leading-relaxed">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 line-clamp-2 leading-relaxed">
                       {mix.subtitle}
                     </p>
                   </div>
@@ -450,7 +461,7 @@ export const RadioView: React.FC = () => {
         {MOOD_SECTIONS.map((section, secIdx) => {
           return (
             <section key={section.id} aria-label={`${section.title} radio`} className="space-y-3.5">
-              <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-white">
+              <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                 {section.title}
               </h2>
               <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -468,7 +479,7 @@ export const RadioView: React.FC = () => {
                       className="group w-[40vw] sm:w-[178px] shrink-0 snap-start text-left space-y-2"
                     >
                       <div
-                        className="relative aspect-square w-full rounded-[14px] overflow-hidden border border-white/10 shadow-md"
+                        className="relative aspect-square w-full rounded-[14px] overflow-hidden border border-black/[0.08] dark:border-white/10 shadow-sm dark:shadow-md"
                         style={{ background: section.fallbackGradient }}
                       >
                         {artwork && (
@@ -485,15 +496,15 @@ export const RadioView: React.FC = () => {
                           {isLoading ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <Play className="w-3.5 h-3.5 fill-current translate-x-[1px]" />
+                            <AppIcon name="play" className="w-3.5 h-3.5 translate-x-[1px]" />
                           )}
                         </span>
                       </div>
                       <div className="px-0.5 space-y-0.5">
-                        <p className="font-display text-[14px] font-bold text-white truncate">
+                        <p className="font-display text-[14px] font-bold text-zinc-950 dark:text-white truncate">
                           {mix.title}
                         </p>
-                        <p className="text-xs text-zinc-400 truncate leading-snug">
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate leading-snug">
                           {mix.subtitle}
                         </p>
                       </div>
@@ -508,10 +519,10 @@ export const RadioView: React.FC = () => {
         {/* Live Active Station Queue */}
         {stationTracks.length > 0 && activeStationTitle && (
           <section className="space-y-3 pt-4">
-            <h2 className="font-display text-lg font-bold text-white">
+            <h2 className="font-display text-lg font-bold text-zinc-950 dark:text-white">
               Up Next on {activeStationTitle}
             </h2>
-            <div className="rounded-2xl bg-zinc-950/90 border border-white/[0.08] p-2 divide-y divide-white/[0.06]">
+            <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-950/90 border border-black/[0.06] dark:border-white/[0.08] p-2 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
               {stationTracks.slice(0, 15).map((t, idx) => (
                 <TrackRow key={`${t.id}_${idx}`} track={t} index={idx} contextQueue={stationTracks} compact />
               ))}

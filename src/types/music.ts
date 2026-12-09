@@ -135,11 +135,113 @@ export interface SpotifyAccountProfile {
 export interface SpotifyConnectionStatus {
   configured: boolean;
   connected: boolean;
+  expired?: boolean;
   profile: SpotifyAccountProfile | null;
   isPremium: boolean;
   requiresPremiumForPlayback: boolean;
   reason?: string;
+  apiNotice?: string;
 }
+
+export interface SpotifyLibrarySync {
+  syncedAt: number;
+  profile: SpotifyAccountProfile | null;
+  savedTracks: Track[];
+  playlists: Playlist[];
+  savedAlbums: AlbumSummary[];
+  apiNotice?: string;
+}
+
+export interface YouTubeMusicProfile {
+  id: string;
+  pageId?: string; // SubAccountId / onBehalfOfUser for Brand accounts or Channel ID
+  name: string;
+  handle?: string;
+  byline?: string; // e.g. "Personal account" or "Brand account • 1.2K subscribers"
+  avatarUrl?: string;
+  isBrandAccount: boolean;
+  isSelected: boolean;
+}
+
+export interface YouTubeMusicDeviceCode {
+  userCode: string;
+  verificationUrl: string;
+  expiresIn: number;
+  interval: number;
+  issuedAt: number;
+}
+
+export interface YouTubeMusicAccountStatus {
+  connected: boolean;
+  expired?: boolean;
+  authMode?: 'google-oauth' | 'firebase-google' | 'innertube-device';
+  googleOAuthConfigured?: boolean;
+  authPending: boolean;
+  deviceCode: YouTubeMusicDeviceCode | null;
+  activeProfile: YouTubeMusicProfile | null;
+  availableProfiles: YouTubeMusicProfile[];
+  lastSyncedAt?: number;
+  supportedQualityLabel: string;
+  premiumVerified?: boolean;
+  premiumNotice?: string;
+  error?: string;
+  apiNotice?: string;
+}
+
+export interface DiscordAccountProfile {
+  id: string;
+  username: string;
+  globalName?: string;
+  avatarUrl?: string;
+}
+
+export interface DiscordConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  profile: DiscordAccountProfile | null;
+  rpcSupportedInBrowser: boolean;
+  rpcNotice?: string;
+  reason?: string;
+}
+
+export interface ListenBrainzConnectionStatus {
+  connected: boolean;
+  username?: string;
+}
+
+export interface LastFmConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  username?: string;
+  reason?: string;
+}
+
+export interface YouTubeMusicLibrarySync {
+  syncedAt: number;
+  activeProfile: YouTubeMusicProfile | null;
+  likedTracks: Track[];
+  playlists: {
+    id: string;
+    playlistId: string;
+    title: string;
+    subtitle: string;
+    artwork: string;
+    tracks?: Track[];
+  }[];
+  savedAlbums: AlbumSummary[];
+  followedArtists: ArtistSummary[];
+  historyTracks: Track[];
+  recommendations: Track[];
+  mixes: {
+    id: string;
+    title: string;
+    subtitle: string;
+    artwork: string;
+    tracks: Track[];
+  }[];
+  apiNotice?: string;
+}
+
 
 export interface AudioSourceDescriptor {
   id: string;
@@ -268,6 +370,8 @@ export interface Playlist {
   id: string;
   name: string;
   description: string;
+  ownerName?: string;
+  trackCount?: number;
   artwork?: string;
   tracks: Track[];
   createdAt: number;
@@ -360,14 +464,25 @@ export interface HomeFeedPayload {
   providerErrors?: { provider: string; message: string }[];
 }
 
+export interface SearchPlaylistSummary {
+  id: string;
+  playlistId: string;
+  title: string;
+  subtitle: string;
+  artwork: string;
+  provider?: MusicProviderId;
+}
+
 export interface SearchResponsePayload {
   query: string;
   filter: string;
   tracks: Track[];
   artists: ArtistSummary[];
   albums: AlbumSummary[];
+  playlists?: SearchPlaylistSummary[];
   videos: Track[];
   suggestions: string[];
+  hasMore?: boolean;
   providerErrors?: { provider: string; message: string }[];
 }
 
@@ -380,7 +495,7 @@ export interface AiDiscoveryResponse {
   providerNotes?: string[];
 }
 
-export type ThemeMode = 'dark' | 'light' | 'amoled';
+export type ThemeMode = 'light' | 'dark' | 'system' | 'amoled';
 export type AccentKey = 'amber' | 'crimson' | 'cobalt' | 'emerald' | 'violet';
 export type GlassIntensity = 'subtle' | 'balanced' | 'rich';
 export type RepeatMode = 'off' | 'queue' | 'track';
@@ -421,6 +536,29 @@ export interface UserPreferences {
   customAudioAddons?: CustomAddonConfig[];
   webdavSources?: WebDavSourceConfig[];
   sourceConfigs?: Record<string, Record<string, string | boolean>>;
+  ytMusicLibrarySyncEnabled?: boolean;
+  ytMusicSelectedPageId?: string;
+  listenBrainzEnabled?: boolean;
+  listenBrainzUsername?: string;
+  lastFmEnabled?: boolean;
+  lastFmUsername?: string;
+  discordRichPresenceEnabled?: boolean;
+  discordLeadWithSong?: boolean;
+  discordShowAudioQuality?: boolean;
+  discordCustomizeCard?: boolean;
+  discordCustomStatusText?: string;
+  discordCustomActivityPrefix?: string;
+  discordShowListenButton?: boolean;
+  discordShowVisitButton?: boolean;
+  discordNoticeDismissed?: boolean;
+  directSourceStream?: boolean;
+  wifiAudioQuality?: 'Lossless' | 'High' | 'Standard';
+  mobileAudioQuality?: 'Lossless' | 'High' | 'Standard';
+  dolbyAtmosEnabled?: boolean;
+  ytMusicPremiumAudio?: boolean;
+  activeAccountHandle?: string;
+  activeAccountName?: string;
+  autoplay?: boolean;
 }
 
 export interface ExploreCategory {
@@ -456,5 +594,60 @@ export interface ExploreCategoryDetailPayload {
   albums: AlbumSummary[];
   playlists: ExploreCategoryPlaylist[];
   sections: ExploreCategorySection[];
+}
+
+export type SettingsSubView =
+  | 'main'
+  | 'accountIntegrations'
+  | 'listenTogether'
+  | 'audioSources'
+  | 'audioQuality'
+  | 'wifiQuality'
+  | 'mobileQuality'
+  | 'downloads'
+  | 'playback'
+  | 'contentPreferences'
+  | 'appearance'
+  | 'performance'
+  | 'localMusic'
+  | 'storage'
+  | 'backupRestore'
+  | 'misc'
+  | 'language'
+  | 'wearOs';
+
+export interface ListenTogetherPlaybackState {
+  trackId: string;
+  provider: MusicProviderId | 'custom' | 'webdav';
+  title: string;
+  artist: string;
+  album?: string;
+  artwork?: string;
+  duration: number;
+  playbackRef: string;
+  videoId?: string;
+  isPlaying: boolean;
+  positionSeconds: number;
+  updatedAtMs: number;
+}
+
+export interface ListenTogetherSessionData {
+  sessionCode: string;
+  hostId: string;
+  hostName: string;
+  status: 'active' | 'ended';
+  playback: ListenTogetherPlaybackState | null;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export interface ListenTogetherParticipantData {
+  participantId: string;
+  sessionCode: string;
+  displayName: string;
+  photoURL?: string;
+  isHost: boolean;
+  joinedAtMs?: number;
+  lastActiveAtMs?: number;
 }
 

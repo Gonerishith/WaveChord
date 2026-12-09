@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSessionCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 16 && code.matches('^[A-Z0-9\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -37,6 +41,18 @@ service cloud.firestore {
 
     function parentUserExists(userId) {
       return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function sessionExists(sessionCode) {
+      return exists(/databases/$(database)/documents/listenTogetherSessions/$(sessionCode));
+    }
+
+    function sessionDoc(sessionCode) {
+      return get(/databases/$(database)/documents/listenTogetherSessions/$(sessionCode)).data;
+    }
+
+    function sessionIsActive(sessionCode) {
+      return sessionExists(sessionCode) && sessionDoc(sessionCode).status == 'active';
     }
 
     function isValidProvider(provider) {
@@ -184,6 +200,71 @@ service cloud.firestore {
         && data.playedAt is timestamp;
     }
 
+    function isValidSessionPlayback(playback) {
+      return playback == null || (
+        playback is map
+        && playback.keys().hasAll([
+          'trackId', 'provider', 'title', 'artist', 'duration',
+          'playbackRef', 'isPlaying', 'positionSeconds', 'updatedAtMs'
+        ])
+        && playback.keys().hasOnly([
+          'trackId', 'provider', 'title', 'artist', 'album', 'artwork',
+          'duration', 'playbackRef', 'videoId', 'isPlaying', 'positionSeconds', 'updatedAtMs'
+        ])
+        && playback.trackId is string && playback.trackId.size() >= 1 && playback.trackId.size() <= 160
+        && playback.provider is string && playback.provider in [
+          'audius', 'itunes', 'jamendo', 'youtube', 'saavn', 'spotify', 'local', 'webdav', 'custom'
+        ]
+        && playback.title is string && playback.title.size() >= 1 && playback.title.size() <= 240
+        && playback.artist is string && playback.artist.size() >= 1 && playback.artist.size() <= 200
+        && (!('album' in playback) || (playback.album is string && playback.album.size() <= 200))
+        && (!('artwork' in playback) || (playback.artwork is string && playback.artwork.size() <= 1000))
+        && (!('videoId' in playback) || (playback.videoId is string && playback.videoId.size() <= 64))
+        && playback.duration is number && playback.duration >= 0 && playback.duration <= 86400
+        && playback.playbackRef is string && playback.playbackRef.size() >= 1 && playback.playbackRef.size() <= 1200
+        && playback.isPlaying is bool
+        && playback.positionSeconds is number && playback.positionSeconds >= 0 && playback.positionSeconds <= 86400
+        && playback.updatedAtMs is number && playback.updatedAtMs > 0
+      );
+    }
+
+    function isValidListenTogetherSession(data, sessionCode) {
+      return data.keys().hasAll([
+          'sessionCode', 'hostId', 'hostName', 'status', 'playback', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sessionCode', 'hostId', 'hostName', 'status', 'playback', 'createdAt', 'updatedAt'
+        ])
+        && isValidSessionCode(data.sessionCode)
+        && data.sessionCode == sessionCode
+        && isValidId(data.hostId)
+        && data.hostId == request.auth.uid
+        && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 120
+        && data.status is string && data.status in ['active', 'ended']
+        && isValidSessionPlayback(data.playback)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidListenTogetherParticipant(data, sessionCode, participantId) {
+      return data.keys().hasAll([
+          'participantId', 'sessionCode', 'displayName', 'isHost', 'joinedAt', 'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'participantId', 'sessionCode', 'displayName', 'photoURL', 'isHost', 'joinedAt', 'lastActiveAt'
+        ])
+        && isValidId(data.participantId)
+        && data.participantId == request.auth.uid
+        && data.participantId == participantId
+        && isValidSessionCode(data.sessionCode)
+        && data.sessionCode == sessionCode
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
+        && data.isHost is bool
+        && data.joinedAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -298,6 +379,67 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['playedAt'])
           && parentUserExists(userId);
         allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(historyId) && parentUserExists(userId);
+      }
+    }
+
+    match /listenTogetherSessions/{sessionCode} {
+      allow get: if isSignedIn() && isValidSessionCode(sessionCode);
+      allow list: if false;
+      allow create: if isVerifiedUser()
+        && isValidSessionCode(sessionCode)
+        && isValidListenTogetherSession(incoming(), sessionCode)
+        && incoming().status == 'active'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidSessionCode(sessionCode)
+        && existing().hostId == request.auth.uid
+        && existing().status == 'active'
+        && incoming().hostId == existing().hostId
+        && incoming().sessionCode == existing().sessionCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isValidListenTogetherSession(incoming(), sessionCode)
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['playback', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser()
+        && isValidSessionCode(sessionCode)
+        && existing().hostId == request.auth.uid;
+
+      match /participants/{participantId} {
+        allow get: if isSignedIn()
+          && isValidSessionCode(sessionCode)
+          && isValidId(participantId)
+          && sessionExists(sessionCode);
+        allow list: if isSignedIn()
+          && isValidSessionCode(sessionCode)
+          && sessionExists(sessionCode)
+          && resource.data.sessionCode == sessionCode;
+        allow create: if isVerifiedOwner(participantId)
+          && isValidSessionCode(sessionCode)
+          && isValidId(participantId)
+          && isValidListenTogetherParticipant(incoming(), sessionCode, participantId)
+          && (incoming().isHost == false || sessionDoc(sessionCode).hostId == request.auth.uid)
+          && incoming().joinedAt == request.time
+          && incoming().lastActiveAt == request.time
+          && sessionIsActive(sessionCode);
+        allow update: if isVerifiedOwner(participantId)
+          && isValidSessionCode(sessionCode)
+          && isValidId(participantId)
+          && isValidListenTogetherParticipant(incoming(), sessionCode, participantId)
+          && incoming().participantId == existing().participantId
+          && incoming().sessionCode == existing().sessionCode
+          && incoming().isHost == existing().isHost
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().lastActiveAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'lastActiveAt'])
+          && sessionIsActive(sessionCode);
+        allow delete: if isVerifiedUser()
+          && isValidSessionCode(sessionCode)
+          && isValidId(participantId)
+          && (request.auth.uid == participantId || sessionDoc(sessionCode).hostId == request.auth.uid);
       }
     }
   }

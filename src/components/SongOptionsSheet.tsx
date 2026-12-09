@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Heart,
@@ -13,26 +13,19 @@ import {
   MessageSquare,
   Info,
   Activity,
-  Users,
   Moon,
-  Clock,
-  FileText,
   EyeOff,
   Eye,
   Languages,
   Sliders,
   Wand2,
-  ThumbsDown,
   Ban,
   UserX,
   Copy,
-  X,
-  Check,
-  ChevronRight,
-  ArrowLeft,
   Loader2,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { AppIcon } from './AppIcon';
 import { Artwork } from './Artwork';
 import { MarqueeTitle } from './MarqueeTitle';
 import { EQ_PRESETS } from '../lib/audioEngine';
@@ -44,6 +37,7 @@ import {
 } from '../lib/lyricsProviders';
 import type { LyricsProviderId } from '../types/music';
 import { computeAtmosphericPalette } from '../lib/blending';
+import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
 import { AtmosphericBackdrop } from './AtmosphericBackdrop';
 
 interface SongOptionsSheetProps {
@@ -81,7 +75,11 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
     setPlaybackSpeed,
     playbackSpeed,
     sleepTimerMinutes,
+    sleepTimerEndsAt,
+    sleepTimerEndOfTrack,
     setSleepTimer,
+    setSleepTimerEndOfTrack,
+    extendSleepTimer,
     lyrics,
     lyricsLoading,
     trackLyricsSource,
@@ -97,24 +95,93 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
     activeOfficialVideoCandidate,
     switchActiveStreamSource,
     openOfficialVideoScreen,
+    user,
+    setAuthModalOpen,
+    listenTogetherSession,
+    listenTogetherParticipants,
+    listenTogetherRole,
+    listenTogetherBusy,
+    listenTogetherError,
+    createListenTogetherRoom,
+    joinListenTogetherRoom,
+    leaveListenTogetherRoom,
+    endListenTogetherRoom,
+    downloadTrackForOffline,
+    downloadProgress,
+    offlineFiles,
   } = useWaveChord();
 
   const [subModal, setSubModal] = useState<SubModalType>('none');
-  const [downloading, setDownloading] = useState(false);
-  const [downloaded, setDownloaded] = useState(false);
-  const [roomCode, setRoomCode] = useState('');
-  const [inRoom, setInRoom] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [customSleepInput, setCustomSleepInput] = useState('');
+  const [sleepNowMs, setSleepNowMs] = useState<number>(() => Date.now());
+  const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
+
+  useEffect(() => {
+    if (!isOpen || !sleepTimerEndsAt) return;
+    setSleepNowMs(Date.now());
+    const id = window.setInterval(() => setSleepNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [isOpen, sleepTimerEndsAt]);
+
+  const sleepRemainingSec = sleepTimerEndsAt
+    ? Math.max(0, Math.ceil((sleepTimerEndsAt - sleepNowMs) / 1000))
+    : 0;
+
+  const formatCountdown = (totalSec: number): string => {
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    if (hrs > 0) {
+      return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    }
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const sleepStatusLabel = sleepTimerEndOfTrack
+    ? 'End of track'
+    : sleepTimerEndsAt && sleepRemainingSec > 0
+    ? formatCountdown(sleepRemainingSec)
+    : sleepTimerMinutes
+    ? `${sleepTimerMinutes}m`
+    : 'Off';
+
+  const isSleepTimerActive = Boolean(
+    sleepTimerEndOfTrack || (sleepTimerEndsAt && sleepRemainingSec > 0)
+  );
+
+  useEffect(() => {
+    if (!isOpen) {
+      const id = window.setTimeout(() => setSubModal('none'), 220);
+      return () => window.clearTimeout(id);
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (subModal !== 'none') setSubModal('none');
+        else onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose, subModal]);
 
   const atmosphere = useMemo(
     () => computeAtmosphericPalette(dynamicPalette.rgb, dynamicPalette.secondaryRgb),
     [dynamicPalette]
   );
 
-  if (!isOpen || !currentTrack) return null;
-
-  const liked = isTrackLiked(currentTrack.id);
+  const liked = currentTrack ? isTrackLiked(currentTrack.id) : false;
+  const isOfflineSaved = Boolean(
+    currentTrack &&
+      (currentTrack.provider === 'local' ||
+        currentTrack.isOfflineCached ||
+        offlineFiles.some((f) => f.id === currentTrack.id))
+  );
+  const dlPct = currentTrack ? downloadProgress[currentTrack.id] : undefined;
+  const downloading = typeof dlPct === 'number' && dlPct >= 0 && dlPct < 100;
 
   const handleShare = async () => {
+    if (!currentTrack) return;
     const shareText = `${currentTrack.title} — ${currentTrack.artist}${
       currentTrack.externalUrl ? ` (${currentTrack.externalUrl})` : ''
     }`;
@@ -135,6 +202,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
   };
 
   const handleCopyLog = () => {
+    if (!currentTrack) return;
     const attemptsSection =
       sourceResolutionAttempts.length > 0
         ? sourceResolutionAttempts
@@ -186,6 +254,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
   };
 
   const handleStartRadio = () => {
+    if (!currentTrack) return;
     const radioTracks = queue.slice(0, 15);
     if (radioTracks.length > 0) {
       pushToast(`Started instant radio for ${currentTrack.artist}`, 'success');
@@ -197,42 +266,53 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
 
   return (
     <AnimatePresence>
-      <motion.div
-        initial={{ opacity: 0, y: 35, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1 }}
-        exit={{ opacity: 0, y: 35, scale: 0.98 }}
-        transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
-        className="fixed inset-0 z-[80] flex flex-col overflow-hidden text-white"
-        style={{
-          backgroundColor: atmosphere.deep,
-        }}
-      >
-        {/* Unified Diffused Atmospheric Sheet Backdrop */}
-        <AtmosphericBackdrop
-          artwork={currentTrack.artwork || '/pwa-512x512.png'}
-          atmosphere={atmosphere}
-          variant="sheet"
-          reduceMotion={preferences.reduceMotion}
-        />
+      {isOpen && currentTrack && (
+        <motion.div
+          key="song-options-sheet"
+          initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 28, scale: 0.985 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 28, scale: 0.985 }}
+          transition={
+            reduceMotion
+              ? { duration: 0.1 }
+              : { type: 'spring', stiffness: 360, damping: 32, mass: 0.85 }
+          }
+          className="dark fixed inset-0 z-[80] flex flex-col overflow-hidden text-white"
+          style={{
+            backgroundColor: atmosphere.deep,
+          }}
+        >
+          {/* Unified Diffused Atmospheric Sheet Backdrop */}
+          <AtmosphericBackdrop
+            artwork={currentTrack.artwork || '/pwa-512x512.png'}
+            atmosphere={atmosphere}
+            variant="sheet"
+            reduceMotion={reduceMotion}
+          />
 
-        {/* Top Header Bar with Drag Handle & Frosted Glass Close */}
-        {subModal !== 'lyricsSource' && (
-          <div className="relative z-10 flex items-center justify-between px-6 pt-4 pb-3 shrink-0">
-            <div className="w-10" />
-            <div className="flex flex-col items-center">
-              <div className="w-10 h-1 rounded-full bg-white/55 mb-1.5" />
-              <span className="text-[11px] font-mono tracking-widest text-white/70 uppercase">Song Options</span>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close options"
-              className="w-10 h-10 rounded-full wc-glass-control flex items-center justify-center text-white transition-all hover:scale-105 active:scale-95"
+          {/* Top Header Bar with Drag Handle & Frosted Glass Close */}
+          {subModal !== 'lyricsSource' && (
+            <div
+              className="relative z-10 flex items-center justify-between px-6 pb-3 shrink-0"
+              style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 14px)' }}
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        )}
+              <div className="w-11" />
+              <div className="flex flex-col items-center">
+                <div className="w-10 h-1 rounded-full bg-white/45 mb-2" />
+                <span className="font-display text-[13px] font-semibold tracking-tight text-white/80">
+                  Song options
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close options"
+                className="w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-white"
+              >
+                <AppIcon name="close" className="w-[18px] h-[18px]" />
+              </button>
+            </div>
+          )}
 
         {/* Sub-modal Header / Back button if in submodal */}
         {subModal !== 'none' && subModal !== 'lyricsSource' && (
@@ -242,7 +322,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
               onClick={() => setSubModal('none')}
               className="inline-flex items-center gap-1.5 text-xs font-semibold text-white/80 hover:text-white"
             >
-              <ArrowLeft className="w-4 h-4" />
+              <AppIcon name="back" className="w-4 h-4" />
               Back to Options
             </button>
             <h3 className="text-sm font-bold text-white capitalize">
@@ -269,7 +349,10 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
         )}
 
         {/* Scrollable Full-Screen Content Surface */}
-        <div className="relative z-10 flex-1 min-h-0 overflow-y-auto px-6 pb-14 pt-2">
+        <div
+          className="relative z-10 flex-1 min-h-0 overflow-y-auto px-6 pt-2"
+          style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 52px)' }}
+        >
           <div className="max-w-xl mx-auto w-full">
             {subModal === 'none' ? (
               <>
@@ -316,26 +399,26 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                 <div className="grid grid-cols-4 gap-4 pb-6 mb-3 shrink-0 text-center">
                   <button
                     type="button"
-                    onClick={() => toggleLikeTrack(currentTrack)}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      toggleLikeTrack(currentTrack);
+                    }}
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
                   >
-                    <div className={`w-[56px] h-[56px] rounded-[18px] flex items-center justify-center transition-all ${liked ? 'text-rose-400 bg-rose-500/22 border border-rose-400/35 backdrop-blur-xl shadow-md' : 'wc-glass-control text-white'}`}>
-                      <Heart className={`w-6 h-6 ${liked ? 'fill-current' : ''}`} />
+                    <div className={`w-[56px] h-[56px] rounded-[18px] flex items-center justify-center transition-all ${liked ? 'text-white bg-white/22 border border-white/35 backdrop-blur-xl shadow-md' : 'wc-glass-control text-white'}`}>
+                      <AppIcon name="favorite" filled={liked} className="w-6 h-6" />
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">
-                      {liked ? 'Liked' : 'Like'}
+                      {liked ? 'Favorited' : 'Favorite'}
                     </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => {
-                      setDownloading(true);
-                      setTimeout(() => {
-                        setDownloading(false);
-                        setDownloaded(true);
-                        pushToast(`Downloaded "${currentTrack.title}" for offline playback.`, 'success');
-                      }, 1200);
+                      if (downloading || isOfflineSaved) return;
+                      triggerHaptic('selection');
+                      void downloadTrackForOffline(currentTrack);
                     }}
                     disabled={downloading}
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
@@ -343,14 +426,14 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
                       {downloading ? (
                         <Loader2 className="w-6 h-6 animate-spin" />
-                      ) : downloaded ? (
-                        <Check className="w-6 h-6 text-emerald-400" />
+                      ) : isOfflineSaved ? (
+                        <AppIcon name="downloaded" className="w-6 h-6 text-[#1ed760]" />
                       ) : (
-                        <Download className="w-6 h-6" />
+                        <AppIcon name="download" className="w-6 h-6" />
                       )}
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">
-                      {downloading ? 'Saving' : downloaded ? 'Saved' : 'Download'}
+                      {downloading ? `${Math.round(dlPct ?? 0)}%` : isOfflineSaved ? 'Downloaded' : 'Download'}
                     </span>
                   </button>
 
@@ -363,7 +446,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
                   >
                     <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
-                      <ListPlus className="w-6 h-6" />
+                      <AppIcon name="playlist" className="w-6 h-6" />
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">Playlist</span>
                   </button>
@@ -374,7 +457,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
                   >
                     <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
-                      <Share2 className="w-6 h-6" />
+                      <AppIcon name="share" className="w-6 h-6" />
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">Share</span>
                   </button>
@@ -391,7 +474,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <ListPlus className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="playlist" className="w-[22px] h-[22px] text-white/85" />
                       <span>Play next</span>
                     </div>
                   </button>
@@ -405,7 +488,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <ListMusic className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="queue" className="w-[22px] h-[22px] text-white/85" />
                       <span>Add to queue</span>
                     </div>
                   </button>
@@ -416,7 +499,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <Radio className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="radio" className="w-[22px] h-[22px] text-white/85" />
                       <span>Start radio</span>
                     </div>
                   </button>
@@ -432,7 +515,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <User className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="account" className="w-[22px] h-[22px] text-white/85" />
                       <span>View artist</span>
                     </div>
                   </button>
@@ -479,7 +562,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                       <MessageSquare className="w-[22px] h-[22px] text-white/85" />
                       <span>Comments</span>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-white/40" />
+                    <AppIcon name="forward" className="w-4 h-4 text-white/40" />
                   </button>
 
                   <button
@@ -491,7 +574,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                       <Info className="w-[22px] h-[22px] text-white/85" />
                       <span>Track details</span>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-white/40" />
+                    <AppIcon name="forward" className="w-4 h-4 text-white/40" />
                   </button>
 
                   <button
@@ -503,7 +586,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                       <Activity className="w-[22px] h-[22px] text-white/85" />
                       <span>Signal path</span>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-white/40" />
+                    <AppIcon name="forward" className="w-4 h-4 text-white/40" />
                   </button>
 
                   <button
@@ -512,10 +595,10 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <Users className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="collaborative-playlist" className="w-[22px] h-[22px] text-white/85" />
                       <span>Listen together</span>
                     </div>
-                    <ChevronRight className="w-4 h-4 text-white/40" />
+                    <AppIcon name="forward" className="w-4 h-4 text-white/40" />
                   </button>
 
                   <button
@@ -524,10 +607,23 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <Moon className="w-[22px] h-[22px] text-white/85" />
+                      <Moon
+                        className={`w-[22px] h-[22px] ${
+                          isSleepTimerActive ? 'text-amber-300' : 'text-white/85'
+                        }`}
+                      />
                       <span>Sleep timer</span>
                     </div>
-                    <span className="text-xs font-mono text-white/70">{sleepTimerMinutes ? `${sleepTimerMinutes}m` : 'Off'}</span>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-xs font-mono tabular-nums ${
+                          isSleepTimerActive ? 'text-amber-300 font-semibold' : 'text-white/70'
+                        }`}
+                      >
+                        {sleepStatusLabel}
+                      </span>
+                      <AppIcon name="forward" className="w-4 h-4 text-white/40" />
+                    </div>
                   </button>
 
                   <button
@@ -536,7 +632,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <Clock className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="history" className="w-[22px] h-[22px] text-white/85" />
                       <span>Lyrics offset</span>
                     </div>
                     <span className="text-xs font-mono text-white/70">{preferences.lyricsOffsetMs || 0}ms</span>
@@ -548,7 +644,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <FileText className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="lyrics" className="w-[22px] h-[22px] text-white/85" />
                       <span>Lyrics source</span>
                     </div>
                     <span className="text-xs font-mono text-white/70 truncate max-w-[160px]">
@@ -575,14 +671,29 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
 
                   <button
                     type="button"
-                    onClick={() => updatePreferences({ romanizedLyrics: !preferences.romanizedLyrics })}
+                    role="switch"
+                    aria-checked={preferences.romanizedLyrics}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      updatePreferences({ romanizedLyrics: !preferences.romanizedLyrics });
+                    }}
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
                       <Languages className="w-[22px] h-[22px] text-white/85" />
                       <span>Show romanized lyrics</span>
                     </div>
-                    <span className={`w-3 h-3 rounded-full ${preferences.romanizedLyrics ? 'bg-amber-400' : 'bg-white/25'}`} />
+                    <span
+                      className={`relative inline-flex h-[26px] w-[44px] items-center rounded-full transition-colors shrink-0 ${
+                        preferences.romanizedLyrics ? 'bg-[#1ed760]' : 'bg-white/22'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-[20px] w-[20px] rounded-full bg-white shadow transition-transform ${
+                          preferences.romanizedLyrics ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                        }`}
+                      />
+                    </span>
                   </button>
 
                   <button
@@ -620,7 +731,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     className="w-full h-[56px] flex items-center justify-between px-2 rounded-xl hover:bg-white/10 active:bg-white/15 text-left text-sm font-medium text-white transition-colors"
                   >
                     <div className="flex items-center gap-4">
-                      <ThumbsDown className="w-[22px] h-[22px] text-white/85" />
+                      <AppIcon name="dislike" className="w-[22px] h-[22px] text-white/85" />
                       <span>Not for me (dislike)</span>
                     </div>
                   </button>
@@ -702,7 +813,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                           : 'Lower bandwidth usage for mobile networks'}
                       </p>
                     </div>
-                    {preferences.audioQuality === q && <Check className="w-5 h-5" style={{ color: atmosphere.highlightColor }} />}
+                    {preferences.audioQuality === q && <AppIcon name="check" className="w-5 h-5" />}
                   </button>
                 ))}
 
@@ -830,79 +941,277 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                 </div>
               </div>
             ) : subModal === 'listenTogether' ? (
-              <div className="space-y-4 pt-4 text-center">
-                {!inRoom ? (
-                  <div className="p-6 rounded-2xl wc-glass-surface space-y-4">
-                    <Users className="w-12 h-12 mx-auto" style={{ color: atmosphere.highlightColor }} />
-                    <p className="text-base font-bold text-white">Listen Together Sync Room</p>
-                    <p className="text-xs text-white/70">Host a synchronized listening session with friends in real-time.</p>
-                    <div className="pt-2 flex gap-3">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRoomCode('WC-' + Math.floor(100000 + Math.random() * 900000));
-                          setInRoom(true);
-                          pushToast('Sync room created successfully!', 'success');
-                        }}
-                        className="flex-1 py-3 rounded-xl text-zinc-950 font-bold text-xs shadow-lg"
-                        style={{ backgroundColor: atmosphere.highlightColor }}
-                      >
-                        Create Room
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const code = prompt('Enter 6-digit room invite code:');
-                          if (code) {
-                            setRoomCode(code);
-                            setInRoom(true);
-                            pushToast(`Joined room ${code}`, 'success');
-                          }
-                        }}
-                        className="flex-1 py-3 rounded-xl wc-glass-control text-white font-bold text-xs"
-                      >
-                        Join Room
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="p-6 rounded-2xl bg-emerald-500/16 backdrop-blur-xl border border-emerald-400/30 space-y-4">
-                    <Check className="w-6 h-6 text-emerald-300 mx-auto" />
-                    <p className="text-base font-bold text-emerald-300">Room Active: {roomCode}</p>
-                    <p className="text-xs text-white/80">Synchronized playback active with participants.</p>
+              <div className="space-y-4 pt-3">
+                {!user || !user.emailVerified ? (
+                  <div className="p-5 rounded-2xl wc-glass-surface space-y-3 text-center">
+                    <AppIcon name="collaborative-playlist" className="w-10 h-10 mx-auto text-white/80" />
+                    <p className="text-sm font-semibold text-white">Sign in required</p>
+                    <p className="text-xs text-white/65">
+                      {!user
+                        ? 'Sign in with a verified account to host or join live Listen Together sessions.'
+                        : 'Verify your email address (or sign in with Google) to enable live session sync.'}
+                    </p>
                     <button
                       type="button"
                       onClick={() => {
-                        setInRoom(false);
-                        setRoomCode('');
-                        pushToast('Left listening room.', 'info');
+                        onClose();
+                        setAuthModalOpen(true);
                       }}
-                      className="py-2.5 px-5 rounded-xl bg-rose-500/25 border border-rose-400/30 text-rose-200 text-xs font-bold"
+                      className="px-5 py-2.5 rounded-xl bg-white text-black font-semibold text-xs"
                     >
-                      Leave Room
+                      Sign In
                     </button>
+                  </div>
+                ) : !listenTogetherSession ? (
+                  <div className="p-5 rounded-2xl wc-glass-surface space-y-4">
+                    <div className="text-center space-y-1">
+                      <AppIcon name="collaborative-playlist" className="w-10 h-10 mx-auto text-white/85" />
+                      <p className="text-base font-bold text-white">Listen Together</p>
+                      <p className="text-xs text-white/65">
+                        Create a live room or join with an invitation code.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={listenTogetherBusy}
+                      onClick={() => createListenTogetherRoom()}
+                      className="w-full py-3 rounded-xl text-zinc-950 font-bold text-xs shadow-lg disabled:opacity-50"
+                      style={{ backgroundColor: atmosphere.highlightColor }}
+                    >
+                      {listenTogetherBusy ? 'Starting...' : 'Create Session'}
+                    </button>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={joinCodeInput}
+                        onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                        placeholder="WC-XXXXXX"
+                        maxLength={16}
+                        className="flex-1 rounded-xl bg-black/35 border border-white/15 px-3 py-2.5 text-xs font-mono text-white placeholder:text-white/40 focus:outline-none focus:border-white/35"
+                      />
+                      <button
+                        type="button"
+                        disabled={listenTogetherBusy || !joinCodeInput.trim()}
+                        onClick={() => joinListenTogetherRoom(joinCodeInput)}
+                        className="px-4 py-2.5 rounded-xl wc-glass-control text-white font-semibold text-xs disabled:opacity-40"
+                      >
+                        Join
+                      </button>
+                    </div>
+                    {listenTogetherError && (
+                      <p className="text-xs text-rose-300 text-center">{listenTogetherError}</p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-5 rounded-2xl wc-glass-surface space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-[11px] uppercase tracking-wider text-white/55">
+                          {listenTogetherRole === 'host' ? 'Hosting session' : 'Connected to host'}
+                        </p>
+                        <p className="text-lg font-bold font-mono text-white tracking-wider">
+                          {listenTogetherSession.sessionCode}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(listenTogetherSession.sessionCode);
+                          pushToast('Invitation code copied.', 'success');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-white/15 text-xs font-semibold text-white"
+                      >
+                        Copy
+                      </button>
+                    </div>
+                    <p className="text-xs text-white/75">
+                      {listenTogetherParticipants.length}{' '}
+                      {listenTogetherParticipants.length === 1 ? 'listener' : 'listeners'} connected
+                    </p>
+                    <div className="flex gap-2">
+                      {listenTogetherRole === 'host' ? (
+                        <button
+                          type="button"
+                          disabled={listenTogetherBusy}
+                          onClick={() => endListenTogetherRoom()}
+                          className="flex-1 py-2.5 rounded-xl bg-rose-500/25 border border-rose-400/30 text-rose-200 text-xs font-bold"
+                        >
+                          End Session
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={listenTogetherBusy}
+                          onClick={() => leaveListenTogetherRoom()}
+                          className="flex-1 py-2.5 rounded-xl bg-rose-500/25 border border-rose-400/30 text-rose-200 text-xs font-bold"
+                        >
+                          Leave Session
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
             ) : subModal === 'sleep' ? (
-              <div className="space-y-2.5 pt-2">
-                {[null, 15, 30, 45, 60].map((m) => (
+              <div className="space-y-4 pt-3">
+                {/* Active Sleep Timer Countdown Card */}
+                {isSleepTimerActive && (
+                  <div className="p-4 rounded-2xl wc-glass-surface border border-white/20 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] uppercase tracking-wider text-white/60 font-semibold">
+                        {sleepTimerEndOfTrack ? 'Scheduled stop' : 'Playback stops in'}
+                      </p>
+                      <p className="font-display text-2xl font-bold font-mono tabular-nums text-white mt-0.5">
+                        {sleepTimerEndOfTrack
+                          ? 'End of current track'
+                          : formatCountdown(sleepRemainingSec)}
+                      </p>
+                      {!sleepTimerEndOfTrack && sleepTimerEndsAt && (
+                        <p className="text-xs text-white/60 mt-0.5">
+                          Stops at{' '}
+                          {new Date(sleepTimerEndsAt).toLocaleTimeString([], {
+                            hour: 'numeric',
+                            minute: '2-digit',
+                          })}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {!sleepTimerEndOfTrack && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('selection');
+                            extendSleepTimer(5);
+                          }}
+                          className="px-3 py-2 rounded-xl wc-glass-control text-xs font-semibold text-white hover:bg-white/20 transition-colors"
+                        >
+                          +5 min
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setSleepTimer(null);
+                        }}
+                        className="px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/30 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 transition-colors"
+                      >
+                        Off
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* End of Current Track Option */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setSleepTimerEndOfTrack(!sleepTimerEndOfTrack);
+                    if (!sleepTimerEndOfTrack) {
+                      setSubModal('none');
+                    }
+                  }}
+                  className={`w-full flex items-center justify-between p-4 rounded-2xl transition-all ${
+                    sleepTimerEndOfTrack
+                      ? 'bg-white/20 border border-white/35 text-white font-bold backdrop-blur-xl shadow-lg'
+                      : 'wc-glass-surface text-white/90 hover:bg-white/10'
+                  }`}
+                >
+                  <div className="text-left">
+                    <p className="text-sm font-semibold">End of current track</p>
+                    <p className="text-xs text-white/60 mt-0.5">
+                      Stop automatically when this song finishes
+                    </p>
+                  </div>
+                  {sleepTimerEndOfTrack && <AppIcon name="check" className="w-5 h-5 shrink-0" />}
+                </button>
+
+                {/* Duration Presets */}
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold uppercase tracking-wider text-white/55 px-1">
+                    Stop after duration
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {[5, 10, 15, 30, 45, 60, 90, 120].map((m) => {
+                      const activePreset = !sleepTimerEndOfTrack && sleepTimerMinutes === m;
+                      return (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => {
+                            triggerHaptic('selection');
+                            setSleepTimer(m);
+                            setSubModal('none');
+                          }}
+                          className={`flex items-center justify-between px-4 py-3.5 rounded-2xl transition-all ${
+                            activePreset
+                              ? 'bg-white/20 border border-white/35 text-white font-bold backdrop-blur-xl shadow-lg'
+                              : 'wc-glass-surface text-white/90 hover:bg-white/10'
+                          }`}
+                        >
+                          <span className="text-sm">
+                            {m >= 60 && m % 60 === 0
+                              ? `${m / 60} ${m / 60 === 1 ? 'Hour' : 'Hours'}`
+                              : `${m} Minutes`}
+                          </span>
+                          {activePreset && <AppIcon name="check" className="w-4 h-4 shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Custom Duration Input */}
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const mins = Number(customSleepInput.trim());
+                    if (!Number.isFinite(mins) || mins < 1 || mins > 480) {
+                      pushToast('Enter a duration between 1 and 480 minutes.', 'error');
+                      return;
+                    }
+                    triggerHaptic('selection');
+                    setSleepTimer(mins);
+                    setCustomSleepInput('');
+                    setSubModal('none');
+                  }}
+                  className="p-3.5 rounded-2xl wc-glass-surface flex items-center gap-2.5"
+                >
+                  <input
+                    type="number"
+                    min={1}
+                    max={480}
+                    inputMode="numeric"
+                    value={customSleepInput}
+                    onChange={(e) => setCustomSleepInput(e.target.value)}
+                    placeholder="Custom minutes (1–480)"
+                    aria-label="Custom sleep timer duration in minutes"
+                    className="flex-1 min-w-0 bg-black/30 border border-white/15 rounded-xl px-3 py-2 text-xs font-mono text-white placeholder:text-white/40 focus:outline-none focus:border-white/35"
+                  />
                   <button
-                    key={String(m)}
+                    type="submit"
+                    disabled={!customSleepInput.trim()}
+                    className="px-4 py-2 rounded-xl wc-glass-control text-xs font-semibold text-white disabled:opacity-40"
+                  >
+                    Set
+                  </button>
+                </form>
+
+                {isSleepTimerActive && (
+                  <button
                     type="button"
                     onClick={() => {
-                      setSleepTimer(m);
-                      pushToast(m ? `Sleep timer set for ${m} minutes.` : 'Sleep timer disabled.', 'success');
+                      triggerHaptic('light');
+                      setSleepTimer(null);
                       setSubModal('none');
                     }}
-                    className={`w-full flex items-center justify-between p-4 rounded-2xl transition-all ${
-                      sleepTimerMinutes === m ? 'bg-white/20 border border-white/35 text-white font-bold backdrop-blur-xl shadow-lg' : 'wc-glass-surface text-white/90'
-                    }`}
+                    className="w-full py-3.5 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-sm font-semibold text-white/90 transition-colors"
                   >
-                    <span>{m ? `${m} Minutes` : 'Off'}</span>
-                    {sleepTimerMinutes === m && <Check className="w-5 h-5" style={{ color: atmosphere.highlightColor }} />}
+                    Turn off sleep timer
                   </button>
-                ))}
+                )}
               </div>
             ) : subModal === 'lyricsOffset' ? (
               <div className="space-y-5 pt-4 text-center">
@@ -967,10 +1276,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                         </p>
                       </div>
                       {trackLyricsSource === 'auto' && (
-                        <Check
-                          className="w-5 h-5 shrink-0"
-                          style={{ color: atmosphere.highlightColor }}
-                        />
+                        <AppIcon name="check" className="w-5 h-5 shrink-0" />
                       )}
                     </button>
 
@@ -1034,10 +1340,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                             </p>
                           </div>
                           {isSelected && (
-                            <Check
-                              className="w-5 h-5 shrink-0"
-                              style={{ color: atmosphere.highlightColor }}
-                            />
+                            <AppIcon name="check" className="w-5 h-5 shrink-0" />
                           )}
                         </button>
                       );
@@ -1118,7 +1421,8 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
             )}
           </div>
         </div>
-      </motion.div>
+        </motion.div>
+      )}
     </AnimatePresence>
   );
 };

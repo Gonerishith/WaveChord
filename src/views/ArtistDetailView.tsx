@@ -1,30 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Check,
-  ChevronLeft,
-  ChevronRight,
   Disc3,
-  Heart,
   Info,
-  ListEnd,
-  ListPlus,
-  MoreHorizontal,
-  Pause,
-  Play,
-  Plus,
-  Search,
-  Share,
-  Shuffle,
-  Star,
-  User,
   Video,
-  X,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
 import type { AlbumSummary, ArtistSummary, Track } from '../types/music';
-import { extractArtworkPalette } from '../lib/colorExtract';
+import { extractArtworkPalette, getCachedArtworkPalette } from '../lib/colorExtract';
 import { computeAtmosphericPalette } from '../lib/blending';
 import { AtmosphericBackdrop } from '../components/AtmosphericBackdrop';
 
@@ -144,12 +129,39 @@ export const ArtistDetailView: React.FC = () => {
     };
   }, []);
 
-  // Fetch live artist profile data
+  // Fetch live artist profile data & immediately seed artwork palette
   useEffect(() => {
     let active = true;
+    const paletteAbort = new AbortController();
     if (!selectedArtist?.name) {
       setActiveSection('home');
       return;
+    }
+
+    if (selectedArtist.artwork) {
+      const cached = getCachedArtworkPalette(selectedArtist.artwork);
+      if (cached) {
+        setBgPalette({
+          rgb: cached.rgb,
+          secondaryRgb: cached.secondaryRgb || cached.rgb,
+          bottomRgb: cached.bottomRgb,
+        });
+      } else {
+        setBgPalette({ rgb: [92, 86, 82], secondaryRgb: [64, 60, 58] });
+        extractArtworkPalette(selectedArtist.artwork, selectedArtist.name, {
+          signal: paletteAbort.signal,
+        }).then((pal) => {
+          if (active && !paletteAbort.signal.aborted) {
+            setBgPalette({
+              rgb: pal.rgb,
+              secondaryRgb: pal.secondaryRgb || pal.rgb,
+              bottomRgb: pal.bottomRgb,
+            });
+          }
+        });
+      }
+    } else {
+      setBgPalette({ rgb: [92, 86, 82], secondaryRgb: [64, 60, 58] });
     }
 
     (async () => {
@@ -183,8 +195,10 @@ export const ArtistDetailView: React.FC = () => {
 
         const art = resolvedArtist.artwork || selectedArtist.artwork || normalized.tracks[0]?.artwork;
         if (art) {
-          const pal = await extractArtworkPalette(art, resolvedArtist.id);
-          if (active) {
+          const pal = await extractArtworkPalette(art, resolvedArtist.id, {
+            signal: paletteAbort.signal,
+          });
+          if (active && !paletteAbort.signal.aborted) {
             setBgPalette({
               rgb: pal.rgb,
               secondaryRgb: pal.secondaryRgb || pal.rgb,
@@ -203,6 +217,7 @@ export const ArtistDetailView: React.FC = () => {
 
     return () => {
       active = false;
+      paletteAbort.abort();
     };
   }, [selectedArtist, setActiveSection]);
 
@@ -314,7 +329,6 @@ export const ArtistDetailView: React.FC = () => {
     }
   };
 
-  const isHeaderCompact = scrollY > 240;
   const heroParallaxScale =
     preferences.reduceMotion ? 1 : Math.min(1.09, 1 + Math.max(0, scrollY) * 0.00022);
   const heroFadeOpacity =
@@ -330,8 +344,17 @@ export const ArtistDetailView: React.FC = () => {
   const metaLine = [artistData?.genre, followerLabel].filter(Boolean).join(' · ');
 
   const bottomPaddingClass = currentTrack
-    ? 'pb-[calc(184px+env(safe-area-inset-bottom,0px))] md:pb-32'
-    : 'pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16';
+    ? 'wc-dock-clearance pb-[calc(184px+env(safe-area-inset-bottom,0px))] md:pb-32'
+    : 'wc-dock-clearance pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16';
+
+  const localDynamicVars = {
+    '--wc-dynamic-r': String(atmosphere.rgb[0]),
+    '--wc-dynamic-g': String(atmosphere.rgb[1]),
+    '--wc-dynamic-b': String(atmosphere.rgb[2]),
+    '--wc-dynamic2-r': String(atmosphere.secondaryRgb[0]),
+    '--wc-dynamic2-g': String(atmosphere.secondaryRgb[1]),
+    '--wc-dynamic2-b': String(atmosphere.secondaryRgb[2]),
+  } as React.CSSProperties;
 
   // Loading skeleton with smooth artwork tone
   if (loading && !profile) {
@@ -339,20 +362,29 @@ export const ArtistDetailView: React.FC = () => {
       <div
         className={`relative min-h-screen w-full text-white overflow-x-clip ${bottomPaddingClass}`}
         style={{
+          ...localDynamicVars,
           background: `linear-gradient(180deg, ${atmosphere.mid} 0%, ${atmosphere.deep} 100%)`,
         }}
       >
         {/* Top bar skeleton */}
-        <div className="sticky top-0 z-30 -mb-16 flex items-center justify-between px-4 sm:px-6 lg:px-8 pt-[calc(env(safe-area-inset-top,0px)+12px)] pb-3">
+        <div className="sticky top-0 z-30 -mb-16 relative flex items-center justify-between px-4 sm:px-6 lg:px-8 pt-[calc(env(safe-area-inset-top,0px)+12px)] pb-3">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-[96px] wc-hero-frozen-glass"
+            style={{
+              background: `linear-gradient(180deg, ${atmosphere.deepRgba(0.34)} 0%, ${atmosphere.midRgba(0.12)} 52%, transparent 100%)`,
+            }}
+          />
           <button
             type="button"
             onClick={() => setActiveSection('home')}
             aria-label="Back"
-            className="w-11 h-11 rounded-full wc-glass-control flex items-center justify-center text-white active:scale-95 transition-all"
+            style={atmosphere.glassControlStyle}
+            className="relative z-10 overflow-hidden w-11 h-11 rounded-full wc-glass-control wc-liquid-rim flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] active:scale-95 transition-all"
           >
-            <ChevronLeft className="w-6 h-6 -ml-0.5" />
+            <AppIcon name="back" className="w-6 h-6 -ml-0.5" />
           </button>
-          <div className="w-24 h-11 rounded-full bg-white/10 animate-pulse" />
+          <div className="relative z-10 w-24 h-11 rounded-full bg-white/10 animate-pulse" />
         </div>
 
         {/* Full-bleed hero placeholder */}
@@ -412,6 +444,7 @@ export const ArtistDetailView: React.FC = () => {
       <div
         className={`min-h-screen w-full flex flex-col items-center justify-center px-6 text-center text-white ${bottomPaddingClass}`}
         style={{
+          ...localDynamicVars,
           background: `linear-gradient(180deg, ${atmosphere.mid} 0%, ${atmosphere.deep} 100%)`,
         }}
       >
@@ -434,6 +467,7 @@ export const ArtistDetailView: React.FC = () => {
     <div
       className={`relative min-h-screen w-full text-white overflow-x-clip transition-colors duration-700 ${bottomPaddingClass}`}
       style={{
+        ...localDynamicVars,
         background: atmosphere.pageGradient,
       }}
     >
@@ -445,61 +479,47 @@ export const ArtistDetailView: React.FC = () => {
         reduceMotion={preferences.reduceMotion}
       />
 
-      {/* Floating Apple Music Liquid Glass Top Bar (smoothly becomes compact sticky header on scroll) */}
-      <header
-        className="sticky top-0 z-30 -mb-[68px] flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 pt-[calc(env(safe-area-inset-top,0px)+12px)] pb-3 transition-colors duration-300"
-        style={{
-          backgroundColor: isHeaderCompact ? atmosphere.headerRgba(0.76) : 'transparent',
-          backdropFilter: isHeaderCompact ? 'blur(var(--wc-glass-blur)) saturate(var(--wc-glass-sat))' : 'none',
-          WebkitBackdropFilter: isHeaderCompact ? 'blur(var(--wc-glass-blur)) saturate(var(--wc-glass-sat))' : 'none',
-          borderBottom: isHeaderCompact
-            ? '1px solid rgba(255, 255, 255, 0.08)'
-            : '1px solid transparent',
-        }}
-      >
+      {/* Floating Liquid Glass Top Controls over Progressive Frozen Glass Blur */}
+      <header className="sticky top-0 z-30 -mb-[68px] pointer-events-none relative flex items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 pt-[calc(env(safe-area-inset-top,0px)+12px)] pb-3">
+        {/* Progressive Frozen Glass Blur with smooth gradient falloff (zero horizontal seam) */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 h-[96px] wc-hero-frozen-glass transition-opacity duration-300"
+          style={{
+            background: `linear-gradient(180deg, ${atmosphere.deepRgba(0.34)} 0%, ${atmosphere.midRgba(0.12)} 52%, transparent 100%)`,
+          }}
+        />
+
         <button
           type="button"
           onClick={() => setActiveSection('home')}
           aria-label="Back"
           style={atmosphere.glassControlStyle}
-          className="w-11 h-11 rounded-full wc-glass-control flex items-center justify-center text-white active:scale-95 transition-all shrink-0"
+          className="pointer-events-auto relative z-10 overflow-hidden w-11 h-11 rounded-full wc-glass-control wc-liquid-rim flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] active:scale-95 transition-all shrink-0"
         >
-          <ChevronLeft className="w-6 h-6 -ml-0.5" />
+          <AppIcon name="back" className="w-6 h-6 -ml-0.5" />
         </button>
 
-        {/* Compact scrolled artist name */}
-        <div
-          className={`min-w-0 flex-1 text-center transition-all duration-300 ${
-            isHeaderCompact
-              ? 'opacity-100 translate-y-0'
-              : 'opacity-0 translate-y-2 pointer-events-none'
-          }`}
-        >
-          <p className="font-display text-[16px] font-bold tracking-tight text-white truncate px-2">
-            {artistData.name}
-          </p>
-        </div>
-
-        {/* Compact Frosted Glass Right Action Capsule (Share + More) */}
+        {/* Compact Frosted Liquid Glass Right Action Capsule (Share + More) */}
         <div
           style={atmosphere.glassControlStyle}
-          className="inline-flex items-center rounded-full wc-glass-control p-0.5 shrink-0"
+          className="pointer-events-auto relative z-10 overflow-hidden inline-flex items-center rounded-full wc-glass-control wc-liquid-rim p-0.5 shrink-0"
         >
           <button
             type="button"
             onClick={handleShareArtist}
             aria-label="Share artist"
-            className="w-11 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-white/14 active:scale-95 transition-all"
+            className="w-11 h-10 rounded-full flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] hover:bg-white/14 active:scale-95 transition-all"
           >
-            <Share className="w-[18px] h-[18px]" />
+            <AppIcon name="share" className="w-[18px] h-[18px]" />
           </button>
           <button
             type="button"
             onClick={() => setArtistMenuOpen(true)}
             aria-label="More artist options"
-            className="w-11 h-10 rounded-full flex items-center justify-center text-white/95 hover:bg-white/14 active:scale-95 transition-all"
+            className="w-11 h-10 rounded-full flex items-center justify-center text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)] hover:bg-white/14 active:scale-95 transition-all"
           >
-            <MoreHorizontal className="w-5 h-5" />
+            <AppIcon name="more" className="w-5 h-5" />
           </button>
         </div>
       </header>
@@ -626,9 +646,9 @@ export const ArtistDetailView: React.FC = () => {
             className="w-[68px] h-[68px] rounded-full bg-white hover:bg-zinc-100 text-zinc-950 flex items-center justify-center shadow-[0_14px_34px_rgba(0,0,0,0.34)] active:scale-95 transition-all"
           >
             {isArtistCurrentlyPlaying ? (
-              <Pause className="w-8 h-8 fill-current" />
+              <AppIcon name="pause" className="w-8 h-8" />
             ) : (
-              <Play className="w-8 h-8 fill-current translate-x-[2px]" />
+              <AppIcon name="play" className="w-8 h-8 translate-x-[2px]" />
             )}
           </button>
 
@@ -643,7 +663,7 @@ export const ArtistDetailView: React.FC = () => {
                 : 'wc-glass-control text-white'
             }`}
           >
-            <Star className={`w-[20px] h-[20px] ${followed ? 'fill-current' : ''}`} />
+            <AppIcon name="favorite" active={followed} className="w-[20px] h-[20px]" />
           </button>
         </div>
 
@@ -708,7 +728,7 @@ export const ArtistDetailView: React.FC = () => {
                 aria-label={`Open ${featuredRelease.title}`}
                 className="w-11 h-11 rounded-full bg-white/[0.10] group-hover:bg-white/[0.20] flex items-center justify-center text-white/90 shrink-0 transition-colors"
               >
-                <ChevronRight className="w-5 h-5" />
+                <AppIcon name="forward" className="w-5 h-5" />
               </button>
             </div>
           </div>
@@ -726,7 +746,8 @@ export const ArtistDetailView: React.FC = () => {
                 Top Songs
               </h2>
               {tracks.length > 5 && (
-                <ChevronRight
+                <AppIcon
+                  name="forward"
                   className={`w-5 h-5 text-white/65 transition-transform duration-200 ${
                     showAllSongs ? 'rotate-90' : 'group-hover:translate-x-0.5'
                   }`}
@@ -796,7 +817,7 @@ export const ArtistDetailView: React.FC = () => {
                               <span className="w-[2.5px] bg-white rounded-full animate-pulse h-4/5" />
                             </span>
                           ) : (
-                            <Play className="w-4 h-4 text-white fill-current translate-x-[1px]" />
+                            <AppIcon name="play" className="w-4 h-4 text-white translate-x-[1px]" />
                           )}
                         </div>
                       )}
@@ -814,12 +835,7 @@ export const ArtistDetailView: React.FC = () => {
                             {track.title}
                           </p>
                           {track.isExplicit && (
-                            <span
-                              aria-label="Explicit"
-                              className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-[3px] bg-white/22 text-[9px] font-bold text-white/90 shrink-0"
-                            >
-                              E
-                            </span>
+                            <AppIcon name="explicit" className="w-3.5 h-3.5 text-white/75 shrink-0" />
                           )}
                         </div>
                         <p className="text-[13px] text-white/62 truncate mt-0.5">
@@ -836,7 +852,7 @@ export const ArtistDetailView: React.FC = () => {
                         aria-label={`More actions for ${track.title}`}
                         className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-white/75 hover:text-white hover:bg-white/10 active:scale-95 transition-all shrink-0"
                       >
-                        <MoreHorizontal className="w-[19px] h-[19px]" />
+                        <AppIcon name="more" className="w-[19px] h-[19px]" />
                       </button>
                     </div>
                   </div>
@@ -956,7 +972,7 @@ export const ArtistDetailView: React.FC = () => {
                     />
                     <div className="absolute inset-0 bg-black/20 group-hover:bg-black/10 transition-colors flex items-center justify-center">
                       <span className="w-11 h-11 rounded-full wc-glass-control flex items-center justify-center text-white">
-                        <Play className="w-5 h-5 fill-current translate-x-[1px]" />
+                        <AppIcon name="play" className="w-5 h-5 translate-x-[1px]" />
                       </span>
                     </div>
                   </div>
@@ -1022,7 +1038,7 @@ export const ArtistDetailView: React.FC = () => {
               exit={{ opacity: 0, y: 36 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-6 text-white pb-[calc(24px+env(safe-area-inset-bottom,0px))]"
+              className="dark relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-6 text-white pb-[calc(24px+env(safe-area-inset-bottom,0px))]"
             >
               <div className="flex items-start justify-between gap-4 mb-5">
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -1042,7 +1058,7 @@ export const ArtistDetailView: React.FC = () => {
                   aria-label="Close artist info"
                   className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white shrink-0"
                 >
-                  <X className="w-5 h-5" />
+                  <AppIcon name="close" className="w-5 h-5" />
                 </button>
               </div>
 
@@ -1080,7 +1096,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="flex-1 h-12 rounded-full bg-white text-zinc-950 font-semibold text-sm inline-flex items-center justify-center gap-2 hover:bg-zinc-200 transition-colors"
                 >
-                  <Shuffle className="w-4 h-4" />
+                  <AppIcon name="shuffle" className="w-4 h-4" />
                   <span>Shuffle</span>
                 </button>
                 <button
@@ -1088,7 +1104,7 @@ export const ArtistDetailView: React.FC = () => {
                   onClick={() => toggleFavoriteArtist(artistData)}
                   className="flex-1 h-12 rounded-full bg-white/14 hover:bg-white/22 border border-white/15 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors"
                 >
-                  {followed ? <Check className="w-4 h-4" /> : <Star className="w-4 h-4" />}
+                  {followed ? <AppIcon name="check" className="w-4 h-4" /> : <AppIcon name="favorite" className="w-4 h-4" />}
                   <span>{followed ? 'Favorited' : 'Favorite'}</span>
                 </button>
               </div>
@@ -1114,7 +1130,7 @@ export const ArtistDetailView: React.FC = () => {
               exit={{ opacity: 0, y: 36 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
+              className="dark relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
             >
               <div className="flex items-center justify-between gap-3 px-2 pb-3 mb-2 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">
@@ -1132,7 +1148,7 @@ export const ArtistDetailView: React.FC = () => {
                   aria-label="Close menu"
                   className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center text-white/80"
                 >
-                  <X className="w-5 h-5" />
+                  <AppIcon name="close" className="w-5 h-5" />
                 </button>
               </div>
 
@@ -1145,7 +1161,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Play className="w-5 h-5 text-white/85" />
+                  <AppIcon name="play" className="w-5 h-5 text-white/85" />
                   <span>Play Top Songs</span>
                 </button>
 
@@ -1157,7 +1173,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Shuffle className="w-5 h-5 text-white/85" />
+                  <AppIcon name="shuffle" className="w-5 h-5 text-white/85" />
                   <span>Shuffle Artist</span>
                 </button>
 
@@ -1169,7 +1185,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Star className={`w-5 h-5 ${followed ? 'fill-current text-amber-300' : 'text-white/85'}`} />
+                  <AppIcon name="favorite" active={followed} className="w-5 h-5 text-white" />
                   <span>{followed ? 'Remove from Favorites' : 'Favorite Artist'}</span>
                 </button>
 
@@ -1181,7 +1197,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <User className="w-5 h-5 text-white/85" />
+                  <AppIcon name="account" className="w-5 h-5 text-white/85" />
                   <span>Artist Info</span>
                 </button>
 
@@ -1193,7 +1209,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Search className="w-5 h-5 text-white/85" />
+                  <AppIcon name="search" className="w-5 h-5 text-white/85" />
                   <span>Search Full Catalog</span>
                 </button>
 
@@ -1205,7 +1221,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Share className="w-5 h-5 text-white/85" />
+                  <AppIcon name="share" className="w-5 h-5 text-white/85" />
                   <span>Share Artist</span>
                 </button>
               </div>
@@ -1231,7 +1247,7 @@ export const ArtistDetailView: React.FC = () => {
               exit={{ opacity: 0, y: 36 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
+              className="dark relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
             >
               <div className="flex items-center justify-between gap-3 px-2 pb-3 mb-2 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">
@@ -1254,7 +1270,7 @@ export const ArtistDetailView: React.FC = () => {
                   aria-label="Close track menu"
                   className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center text-white/80"
                 >
-                  <X className="w-5 h-5" />
+                  <AppIcon name="close" className="w-5 h-5" />
                 </button>
               </div>
 
@@ -1267,7 +1283,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Play className="w-5 h-5 text-white/85" />
+                  <AppIcon name="play" className="w-5 h-5 text-white/85" />
                   <span>Play Now</span>
                 </button>
 
@@ -1279,7 +1295,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <ListEnd className="w-5 h-5 text-white/85" />
+                  <AppIcon name="queue" className="w-5 h-5 text-white/85" />
                   <span>Play Next</span>
                 </button>
 
@@ -1291,7 +1307,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <ListPlus className="w-5 h-5 text-white/85" />
+                  <AppIcon name="queue" className="w-5 h-5 text-white/85" />
                   <span>Add to Queue</span>
                 </button>
 
@@ -1303,12 +1319,8 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Heart
-                    className={`w-5 h-5 ${
-                      isTrackLiked(actionTrack.id) ? 'fill-current text-rose-400' : 'text-white/85'
-                    }`}
-                  />
-                  <span>{isTrackLiked(actionTrack.id) ? 'Remove from Liked Songs' : 'Like Song'}</span>
+                  <AppIcon name="favorite" active={isTrackLiked(actionTrack.id)} className="w-5 h-5 text-white" />
+                  <span>{isTrackLiked(actionTrack.id) ? 'Remove from Favorites' : 'Favorite Song'}</span>
                 </button>
 
                 <button
@@ -1319,7 +1331,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Plus className="w-5 h-5 text-white/85" />
+                  <AppIcon name="add" className="w-5 h-5 text-white/85" />
                   <span>Add to Playlist</span>
                 </button>
 
@@ -1351,7 +1363,7 @@ export const ArtistDetailView: React.FC = () => {
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
                 >
-                  <Share className="w-5 h-5 text-white/85" />
+                  <AppIcon name="share" className="w-5 h-5 text-white/85" />
                   <span>Share Song</span>
                 </button>
               </div>

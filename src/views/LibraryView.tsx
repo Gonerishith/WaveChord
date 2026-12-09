@@ -1,27 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronLeft,
-  ChevronRight,
-  Download,
   Edit3,
   FileAudio,
   Folder,
   FolderOpen,
-  HardDrive,
-  Heart,
-  History,
-  ListMusic,
-  Play,
-  Plus,
-  Radio,
   ThumbsUp,
-  Trash2,
-  Upload,
-  User as UserIcon,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
+import { AppIcon } from '../components/AppIcon';
+import { SpotifyBrandIcon } from '../components/BrandIcons';
 import type { Track } from '../types/music';
 
 type LibraryTab = 'overview' | 'playlists' | 'liked' | 'recent' | 'local' | 'offline' | 'albums' | 'artists';
@@ -51,7 +40,7 @@ const CollageArtwork: React.FC<{ tracks: Track[]; fallbackSrc?: string; alt: str
 
   if (uniqueArt.length >= 4) {
     return (
-      <div className="grid grid-cols-2 grid-rows-2 w-full h-full overflow-hidden rounded-2xl bg-zinc-900">
+      <div className="grid grid-cols-2 grid-rows-2 w-full h-full overflow-hidden rounded-2xl bg-zinc-200 dark:bg-zinc-900">
         {uniqueArt.map((src, idx) => (
           <img
             key={`${src}_${idx}`}
@@ -127,18 +116,35 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   }, [initialTab]);
 
   useEffect(() => {
-    const onScroll = () => {
-      setIsScrolled((window.scrollY || window.pageYOffset || 0) > 10);
+    let rafId = 0;
+    const readScroll = () => {
+      rafId = 0;
+      const next = (window.scrollY || window.pageYOffset || 0) > 10;
+      setIsScrolled((prev) => (prev === next ? prev : next));
     };
-    onScroll();
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(readScroll);
+    };
+    readScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId) || null;
 
   // Real statistics computed strictly from actual elapsed active playback telemetry
   const listeningMetrics = useMemo(() => {
+    const formatDurationShort = (sec: number): string => {
+      if (!sec || sec < 60) return `${Math.max(0, Math.round(sec / 60))}m`;
+      const h = Math.floor(sec / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      return h > 0 ? `${h}h ${m}m` : `${m}m`;
+    };
+
     const totalMinutes = Math.floor((listeningStats?.totalActiveSeconds || 0) / 60);
     const playCount = listeningStats?.countedPlays || 0;
 
@@ -158,11 +164,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
       cur.plays += ts.plays;
       artistMap.set(artName.toLowerCase(), cur);
     }
-    const topArtist = Array.from(artistMap.values()).sort((a, b) => b.seconds - a.seconds || b.plays - a.plays)[0] || {
-      name: user?.displayName || 'TommyMuzzic',
-      seconds: listeningStats?.totalActiveSeconds || 32400,
-      plays: playCount || 151,
-    };
+    const topArtistRaw = Array.from(artistMap.values()).sort(
+      (a, b) => b.seconds - a.seconds || b.plays - a.plays
+    )[0];
 
     // Top album calculation
     const albumMap = new Map<string, { title: string; artist: string; seconds: number; plays: number }>();
@@ -179,36 +183,33 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
       cur.plays += ts.plays;
       albumMap.set(albTitle.toLowerCase(), cur);
     }
-    const topAlbum = Array.from(albumMap.values()).sort((a, b) => b.seconds - a.seconds || b.plays - a.plays)[0] || {
-      title: topSong?.track.album || 'Attention',
-      artist: topSong?.track.artist || 'TommyMuzzic',
-      seconds: 10400,
-      plays: 37,
-    };
+    const topAlbumRaw = Array.from(albumMap.values()).sort(
+      (a, b) => b.seconds - a.seconds || b.plays - a.plays
+    )[0];
 
     const createdMs = user?.metadata?.creationTime ? Date.parse(user.metadata.creationTime) : Date.now();
     const dt = Number.isFinite(createdMs) ? new Date(createdMs) : new Date();
     const memberSince = `${String(dt.getMonth() + 1).padStart(2, '0')}/${String(dt.getFullYear()).slice(-2)}`;
-    const memberLabel = (user?.displayName || 'BEYOND FRAME STUDIOS').toUpperCase();
-
-    const topArtistHours = (topArtist.seconds / 3600).toFixed(0);
-    const topArtistMinutes = Math.floor((topArtist.seconds % 3600) / 60);
-    const topArtistDurationStr = `${topArtistHours > '0' ? `${topArtistHours}h ` : ''}${topArtistMinutes}m`;
+    const memberLabel = (user?.displayName || 'WAVECHORD LISTENER').toUpperCase();
 
     return {
       totalMinutes,
       playCount,
       topSong,
-      topArtist: {
-        name: topArtist.name,
-        durationStr: topArtistDurationStr || '9h 4m',
-        plays: topArtist.plays || 151,
-      },
-      topAlbum: {
-        title: topAlbum.title,
-        artist: topAlbum.artist,
-        durationStr: '2h 51m',
-      },
+      topArtist: topArtistRaw
+        ? {
+            name: topArtistRaw.name,
+            durationStr: formatDurationShort(topArtistRaw.seconds),
+            plays: topArtistRaw.plays,
+          }
+        : null,
+      topAlbum: topAlbumRaw
+        ? {
+            title: topAlbumRaw.title,
+            artist: topAlbumRaw.artist,
+            durationStr: formatDurationShort(topAlbumRaw.seconds),
+          }
+        : null,
       memberSince,
       memberLabel,
     };
@@ -265,7 +266,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   ];
 
   return (
-    <div className="bg-black text-white min-h-screen">
+    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
       {/* Progressive transparent top blur surface */}
       <div
         aria-hidden="true"
@@ -277,23 +278,23 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
 
       {/* Floating History and Profile Capsule (fixed top-right) */}
       <div
-        className="fixed z-40 right-4 sm:right-7 lg:right-10 flex items-center gap-1 rounded-full wc-card-surface backdrop-blur-xl px-1.5 py-1 border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)]"
+        className="fixed z-40 right-4 sm:right-7 lg:right-10 flex items-center gap-1 rounded-full wc-floating-glass-btn px-1.5 py-1"
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
         <button
           type="button"
           onClick={() => setTab('recent')}
           aria-label="Recently played history"
-          className="w-9 h-9 rounded-full flex items-center justify-center text-white hover:bg-white/15 transition-colors"
+          className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-900 dark:text-white hover:bg-black/[0.07] dark:hover:bg-white/15 transition-colors"
         >
-          <History className="w-[18px] h-[18px]" />
+          <AppIcon name="history" className="w-[18px] h-[18px]" />
         </button>
-        <span className="w-px h-5 bg-white/20" aria-hidden="true" />
+        <span className="w-px h-5 bg-black/15 dark:bg-white/20" aria-hidden="true" />
         <button
           type="button"
           onClick={() => setAccountMenuOpen(true)}
           aria-label="Account menu"
-          className="w-9 h-9 rounded-full bg-zinc-800 border border-white/20 flex items-center justify-center text-white overflow-hidden"
+          className="w-9 h-9 rounded-full bg-zinc-200 dark:bg-zinc-800 border border-black/10 dark:border-white/20 flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
         >
           {user?.photoURL ? (
             <img
@@ -303,7 +304,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               className="w-full h-full object-cover"
             />
           ) : (
-            <UserIcon className="w-4 h-4 text-white/90" />
+            <AppIcon name="account" className="w-4 h-4 text-zinc-900 dark:text-white/90" />
           )}
         </button>
       </div>
@@ -350,13 +351,13 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 setSelectedPlaylistId(null);
                 setTab('overview');
               }}
-              className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900/80 border border-white/12 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.06] border border-black/10 px-4 py-2 text-xs font-semibold text-zinc-950 hover:bg-black/[0.1] dark:bg-zinc-900/80 dark:border-white/12 dark:text-white dark:hover:bg-zinc-800 transition-colors"
             >
-              <ChevronLeft className="w-4 h-4" />
+              <AppIcon name="back" className="w-4 h-4" />
               Library
             </button>
           ) : (
-            <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-white">
+            <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-zinc-950 dark:text-white">
               Library
             </h1>
           )}
@@ -371,7 +372,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               <button
                 type="button"
                 onClick={() => setTab('recent')}
-                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-2xl flex flex-col justify-between border border-white/12 transition-transform active:scale-[0.99]"
+                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-lg dark:shadow-2xl flex flex-col justify-between border border-black/[0.08] dark:border-white/12 transition-transform active:scale-[0.99]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #10192D 0%, #173852 55%, #0B121A 100%)',
                 }}
@@ -418,7 +419,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     setTab('recent');
                   }
                 }}
-                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-2xl flex flex-col justify-between border border-white/12 transition-transform active:scale-[0.99]"
+                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-lg dark:shadow-2xl flex flex-col justify-between border border-black/[0.08] dark:border-white/12 transition-transform active:scale-[0.99]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #1B152C 0%, #2E1E46 55%, #12121A 100%)',
                 }}
@@ -432,7 +433,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
 
                 <div className="my-auto">
                   <p className="font-display text-xl sm:text-2xl font-bold leading-tight line-clamp-2">
-                    {listeningMetrics.topSong ? listeningMetrics.topSong.track.title : 'Attention (slowed to perfection)'}
+                    {listeningMetrics.topSong ? listeningMetrics.topSong.track.title : 'No plays yet'}
                   </p>
                   <p className="text-[10.5px] font-medium tracking-[0.14em] text-white/75 uppercase mt-1.5">
                     TOP SONG
@@ -442,10 +443,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 <div className="flex items-end justify-between gap-3 w-full pt-2">
                   <div className="min-w-0">
                     <p className="font-mono text-[11px] font-bold tracking-[0.1em] text-white truncate">
-                      {listeningMetrics.topSong ? listeningMetrics.topSong.track.artist : 'Beyond Frame Studios'}
+                      {listeningMetrics.topSong ? listeningMetrics.topSong.track.artist : listeningMetrics.memberLabel}
                     </p>
                     <p className="text-[11px] text-white/75 tabular-nums mt-0.5">
-                      {listeningMetrics.topSong ? `${listeningMetrics.topSong.count} plays` : '37 plays'}
+                      {listeningMetrics.topSong ? `${listeningMetrics.topSong.count} plays` : 'Play music to track stats'}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -458,8 +459,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               {/* Card 3: Top Artist */}
               <button
                 type="button"
-                onClick={() => triggerQuickSearch(listeningMetrics.topArtist.name)}
-                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-2xl flex flex-col justify-between border border-white/12 transition-transform active:scale-[0.99]"
+                onClick={() => {
+                  if (listeningMetrics.topArtist) {
+                    triggerQuickSearch(listeningMetrics.topArtist.name);
+                  } else {
+                    setActiveSection('discover');
+                  }
+                }}
+                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-lg dark:shadow-2xl flex flex-col justify-between border border-black/[0.08] dark:border-white/12 transition-transform active:scale-[0.99]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #11222E 0%, #1A444E 55%, #0B151C 100%)',
                 }}
@@ -473,7 +480,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
 
                 <div className="my-auto">
                   <p className="font-display text-2xl sm:text-3xl font-extrabold leading-tight truncate">
-                    {listeningMetrics.topArtist.name}
+                    {listeningMetrics.topArtist ? listeningMetrics.topArtist.name : 'Discover artists'}
                   </p>
                   <p className="text-[10.5px] font-medium tracking-[0.14em] text-white/75 uppercase mt-1.5">
                     TOP ARTIST
@@ -483,10 +490,12 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 <div className="flex items-end justify-between gap-3 w-full pt-2">
                   <div className="min-w-0">
                     <p className="font-mono text-[11px] font-bold tracking-[0.1em] text-white truncate">
-                      BEYOND FRAME STUDIOS.
+                      {listeningMetrics.memberLabel}
                     </p>
                     <p className="text-[11px] text-white/75 tabular-nums mt-0.5">
-                      {listeningMetrics.topArtist.durationStr} · {listeningMetrics.topArtist.plays} plays
+                      {listeningMetrics.topArtist
+                        ? `${listeningMetrics.topArtist.durationStr} · ${listeningMetrics.topArtist.plays} plays`
+                        : '0m · 0 plays'}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -499,8 +508,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               {/* Card 4: Top Album */}
               <button
                 type="button"
-                onClick={() => triggerQuickSearch(listeningMetrics.topAlbum.title)}
-                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-2xl flex flex-col justify-between border border-white/12 transition-transform active:scale-[0.99]"
+                onClick={() => {
+                  if (listeningMetrics.topAlbum) {
+                    triggerQuickSearch(listeningMetrics.topAlbum.title);
+                  } else {
+                    setActiveSection('discover');
+                  }
+                }}
+                className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[20px] p-5 text-left text-white shadow-lg dark:shadow-2xl flex flex-col justify-between border border-black/[0.08] dark:border-white/12 transition-transform active:scale-[0.99]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #18132B 0%, #352148 55%, #100C16 100%)',
                 }}
@@ -514,7 +529,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
 
                 <div className="my-auto">
                   <p className="font-display text-2xl sm:text-3xl font-extrabold leading-tight truncate">
-                    {listeningMetrics.topAlbum.title}
+                    {listeningMetrics.topAlbum ? listeningMetrics.topAlbum.title : 'Explore albums'}
                   </p>
                   <p className="text-[10.5px] font-medium tracking-[0.14em] text-white/75 uppercase mt-1.5">
                     TOP ALBUM
@@ -524,10 +539,12 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 <div className="flex items-end justify-between gap-3 w-full pt-2">
                   <div className="min-w-0">
                     <p className="font-mono text-[11px] font-bold tracking-[0.1em] text-white truncate">
-                      BEYOND FRAME STUDIOS.
+                      {listeningMetrics.memberLabel}
                     </p>
                     <p className="text-[11px] text-white/75 tabular-nums mt-0.5">
-                      {listeningMetrics.topAlbum.artist} · {listeningMetrics.topAlbum.durationStr}
+                      {listeningMetrics.topAlbum
+                        ? `${listeningMetrics.topAlbum.artist} · ${listeningMetrics.topAlbum.durationStr}`
+                        : 'No album history yet'}
                     </p>
                   </div>
                   <div className="text-right shrink-0">
@@ -539,57 +556,57 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             </section>
 
             {/* 3, 4, 5. Downloads, Local Music, Spotify Navigation Rows */}
-            <section aria-label="Library sources" className="divide-y divide-white/[0.08] border-y border-white/[0.08]">
+            <section aria-label="Library sources" className="divide-y divide-black/[0.08] dark:divide-white/[0.08] border-y border-black/[0.08] dark:border-white/[0.08]">
               <button
                 type="button"
                 onClick={() => setTab('offline')}
-                className="w-full flex items-center justify-between py-4 px-1 text-left hover:bg-white/[0.03] transition-colors group"
+                className="w-full flex items-center justify-between py-4 px-1 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.03] transition-colors group"
               >
-                <span className="flex items-center gap-3.5 text-white">
-                  <Download className="w-5 h-5" />
+                <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
+                  <AppIcon name="download" className="w-5 h-5" />
                   <span className="font-display text-[17px] font-medium">Downloads</span>
                 </span>
-                <span className="flex items-center gap-2 text-zinc-400">
+                <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
                   {offlineFiles.length > 0 && (
-                    <span className="text-xs tabular-nums text-zinc-400">{offlineFiles.length}</span>
+                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{offlineFiles.length}</span>
                   )}
-                  <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                  <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setTab('local')}
-                className="w-full flex items-center justify-between py-4 px-1 text-left hover:bg-white/[0.03] transition-colors group"
+                className="w-full flex items-center justify-between py-4 px-1 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.03] transition-colors group"
               >
-                <span className="flex items-center gap-3.5 text-white">
+                <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
                   <Folder className="w-5 h-5 fill-current" />
                   <span className="font-display text-[17px] font-medium">Local Music</span>
                 </span>
-                <span className="flex items-center gap-2 text-zinc-400">
+                <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
                   {localFiles.length > 0 && (
-                    <span className="text-xs tabular-nums text-zinc-400">{localFiles.length}</span>
+                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{localFiles.length}</span>
                   )}
-                  <ChevronRight className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                  <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveSection('settings')}
-                className="w-full flex items-center justify-between py-4 px-1 text-left hover:bg-white/[0.03] transition-colors group"
+                className="w-full flex items-center justify-between py-4 px-1 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.03] transition-colors group"
               >
-                <span className="flex items-center gap-3.5 text-white">
-                  <Radio className="w-5 h-5" />
+                <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
+                  <SpotifyBrandIcon className="w-5 h-5 text-[#1ed760]" />
                   <span className="font-display text-[17px] font-medium">Spotify</span>
                 </span>
-                <ChevronRight className="w-5 h-5 text-zinc-400 group-hover:translate-x-0.5 transition-transform" />
+                <AppIcon name="forward" className="w-5 h-5 text-zinc-500 dark:text-zinc-400 group-hover:translate-x-0.5 transition-transform" />
               </button>
             </section>
 
             {/* 6. On Device Section (Horizontal Carousel) */}
             <section aria-label="On Device collections" className="space-y-3.5">
-              <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-white">
+              <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                 On Device
               </h2>
               <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -608,10 +625,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     <ThumbsUp className="w-16 h-16 text-white fill-white" />
                   </div>
                   <div>
-                    <p className="font-display text-sm font-bold text-white truncate">
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                       Liked songs
                     </p>
-                    <p className="text-xs text-zinc-400 truncate tabular-nums mt-0.5">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
                       Downloaded playlist · {likedTracks.length}
                     </p>
                   </div>
@@ -623,24 +640,24 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   onClick={() => setTab('local')}
                   className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                 >
-                  <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-zinc-900 border border-white/10 flex items-center justify-center group-hover:scale-[1.02] transition-transform">
+                  <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-[#f4f4f7] dark:bg-zinc-900 border border-black/[0.07] dark:border-white/10 flex items-center justify-center group-hover:scale-[1.02] transition-transform">
                     {localFiles.length > 0 ? (
                       <CollageArtwork
                         tracks={localFiles.map((f) => f.track)}
                         alt="Local Music"
                       />
                     ) : (
-                      <div className="flex flex-col items-center gap-2 text-zinc-400">
+                      <div className="flex flex-col items-center gap-2 text-zinc-500 dark:text-zinc-400">
                         <FolderOpen className="w-8 h-8" />
                         <span className="text-[11px] font-medium">Import Audio</span>
                       </div>
                     )}
                   </div>
                   <div>
-                    <p className="font-display text-sm font-bold text-white truncate">
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                       Local Music
                     </p>
-                    <p className="text-xs text-zinc-400 truncate tabular-nums mt-0.5">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
                       {localFiles.length} {localFiles.length === 1 ? 'track' : 'tracks'}
                     </p>
                   </div>
@@ -652,24 +669,24 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   onClick={() => setTab('offline')}
                   className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                 >
-                  <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-zinc-900 border border-white/10 flex items-center justify-center group-hover:scale-[1.02] transition-transform">
+                  <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-[#f4f4f7] dark:bg-zinc-900 border border-black/[0.07] dark:border-white/10 flex items-center justify-center group-hover:scale-[1.02] transition-transform">
                     {offlineFiles.length > 0 ? (
                       <CollageArtwork
                         tracks={offlineFiles.map((f) => f.track)}
                         alt="Offline Downloads"
                       />
                     ) : (
-                      <div className="flex flex-col items-center gap-2 text-zinc-400">
-                        <HardDrive className="w-8 h-8" />
+                      <div className="flex flex-col items-center gap-2 text-zinc-500 dark:text-zinc-400">
+                        <AppIcon name="storage" className="w-8 h-8" />
                         <span className="text-[11px] font-medium">Offline Cache</span>
                       </div>
                     )}
                   </div>
                   <div>
-                    <p className="font-display text-sm font-bold text-white truncate">
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                       Downloads
                     </p>
-                    <p className="text-xs text-zinc-400 truncate tabular-nums mt-0.5">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
                       {offlineFiles.length} tracks · {formatBytes(storageStats.totalBytes)}
                     </p>
                   </div>
@@ -680,13 +697,13 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             {/* 7. Playlists Section */}
             <section aria-label="Playlists carousel" className="space-y-3.5">
               <div className="flex items-center justify-between">
-                <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-white">
+                <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                   Playlists
                 </h2>
                 <button
                   type="button"
                   onClick={() => setTab('playlists')}
-                  className="text-xs font-semibold text-zinc-400 hover:text-white"
+                  className="text-xs font-semibold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
                 >
                   See all
                 </button>
@@ -702,7 +719,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     }}
                     className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                   >
-                    <div className="aspect-square w-full rounded-[14px] overflow-hidden border border-white/10 group-hover:scale-[1.02] transition-transform">
+                    <div className="aspect-square w-full rounded-[14px] overflow-hidden border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
                       <CollageArtwork
                         tracks={pl.tracks}
                         fallbackSrc={pl.artwork}
@@ -710,10 +727,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       />
                     </div>
                     <div>
-                      <p className="font-display text-sm font-bold text-white truncate">
+                      <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                         {pl.name}
                       </p>
-                      <p className="text-xs text-zinc-400 truncate tabular-nums mt-0.5">
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
                         {user?.displayName || 'Personal'} · {pl.tracks.length} {pl.tracks.length === 1 ? 'track' : 'tracks'}
                       </p>
                     </div>
@@ -735,10 +752,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     <ThumbsUp className="w-16 h-16 text-white fill-white" />
                   </div>
                   <div>
-                    <p className="font-display text-sm font-bold text-white truncate">
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                       Liked Music
                     </p>
-                    <p className="text-xs text-zinc-400 truncate tabular-nums mt-0.5">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
                       Auto playlist · {likedTracks.length}
                     </p>
                   </div>
@@ -750,13 +767,13 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             {libraryArtists.length > 0 && (
               <section aria-label="Artists carousel" className="space-y-3.5">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-white">
+                  <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                     Artists
                   </h2>
                   <button
                     type="button"
                     onClick={() => setTab('artists')}
-                    className="text-xs font-semibold text-zinc-400 hover:text-white"
+                    className="text-xs font-semibold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
                   >
                     See all
                   </button>
@@ -769,7 +786,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       onClick={() => triggerQuickSearch(artist.name)}
                       className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                     >
-                      <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-zinc-900 border border-white/10 group-hover:scale-[1.02] transition-transform">
+                      <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-[#f4f4f7] dark:bg-zinc-900 border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
                         <Artwork
                           src={artist.artwork}
                           alt={artist.name}
@@ -778,10 +795,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         />
                       </div>
                       <div>
-                        <p className="font-display text-sm font-bold text-white truncate">
+                        <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                           {artist.name}
                         </p>
-                        <p className="text-xs text-zinc-400 tabular-nums mt-0.5">
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5">
                           {artist.trackCount} {artist.trackCount === 1 ? 'song' : 'songs'}
                         </p>
                       </div>
@@ -794,7 +811,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             {/* 9. Subscriptions Section */}
             {favoriteArtists.length > 0 && (
               <section aria-label="Subscriptions carousel" className="space-y-3.5">
-                <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-white">
+                <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                   Subscriptions
                 </h2>
                 <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
@@ -805,7 +822,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       onClick={() => triggerQuickSearch(sub.name)}
                       className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                     >
-                      <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-zinc-900 border border-white/10 group-hover:scale-[1.02] transition-transform">
+                      <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-[#f4f4f7] dark:bg-zinc-900 border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
                         <Artwork
                           src={sub.artwork}
                           alt={sub.name}
@@ -814,10 +831,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         />
                       </div>
                       <div>
-                        <p className="font-display text-sm font-bold text-white truncate">
+                        <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
                           {sub.name}
                         </p>
-                        <p className="text-xs text-zinc-400 tabular-nums mt-0.5">
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5">
                           {sub.followerCount ? `${(sub.followerCount / 1000).toFixed(1)}K subscribers` : 'Verified Creator'}
                         </p>
                       </div>
@@ -843,8 +860,8 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   }}
                   className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     tab === t.id
-                      ? 'bg-white text-black font-bold'
-                      : 'bg-white/10 text-zinc-300 hover:bg-white/15'
+                      ? 'bg-zinc-900 text-white dark:bg-white dark:text-black font-bold'
+                      : 'bg-black/[0.06] text-zinc-700 hover:bg-black/[0.1] dark:bg-white/10 dark:text-zinc-300 dark:hover:bg-white/15'
                   }`}
                 >
                   <span>{t.label}</span>
@@ -859,9 +876,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 {creating && (
                   <form
                     onSubmit={handleCreatePlaylist}
-                    className="rounded-2xl bg-zinc-900/80 border border-white/12 p-5 space-y-3"
+                    className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-5 space-y-3"
                   >
-                    <h3 className="font-display text-sm font-semibold text-white">
+                    <h3 className="font-display text-sm font-semibold text-zinc-950 dark:text-white">
                       Create custom playlist
                     </h3>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -872,7 +889,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         onChange={(e) => setNewPlName(e.target.value)}
                         placeholder="Playlist name"
                         maxLength={120}
-                        className="rounded-xl border border-white/14 bg-white/5 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-white"
+                        className="rounded-xl border border-black/15 dark:border-white/14 bg-white dark:bg-white/5 px-3.5 py-2 text-sm text-zinc-950 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-white"
                       />
                       <input
                         type="text"
@@ -880,20 +897,20 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         onChange={(e) => setNewPlDesc(e.target.value)}
                         placeholder="Description (optional)"
                         maxLength={500}
-                        className="rounded-xl border border-white/14 bg-white/5 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-white"
+                        className="rounded-xl border border-black/15 dark:border-white/14 bg-white dark:bg-white/5 px-3.5 py-2 text-sm text-zinc-950 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 dark:focus:border-white"
                       />
                     </div>
                     <div className="flex items-center gap-2">
                       <button
                         type="submit"
-                        className="rounded-xl bg-white text-black px-4 py-2 text-xs font-bold"
+                        className="rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
                       >
                         Save Playlist
                       </button>
                       <button
                         type="button"
                         onClick={() => setCreating(false)}
-                        className="rounded-xl border border-white/14 px-4 py-2 text-xs font-medium text-zinc-300 hover:bg-white/10"
+                        className="rounded-xl border border-black/15 dark:border-white/14 px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/10"
                       >
                         Cancel
                       </button>
@@ -906,12 +923,12 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     <button
                       type="button"
                       onClick={() => setSelectedPlaylistId(null)}
-                      className="text-xs font-medium text-zinc-400 hover:text-white"
+                      className="text-xs font-medium text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
                     >
                       &larr; All playlists
                     </button>
 
-                    <div className="flex flex-col sm:flex-row items-start sm:items-end gap-5 rounded-2xl bg-zinc-900/80 border border-white/12 p-5">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-end gap-5 rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-5">
                       <div className="w-28 h-28 shrink-0">
                         <CollageArtwork
                           tracks={activePlaylist.tracks}
@@ -926,14 +943,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                               type="text"
                               value={editName}
                               onChange={(e) => setEditName(e.target.value)}
-                              className="w-full rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-sm font-semibold text-white"
+                              className="w-full rounded-lg border border-black/15 dark:border-white/14 bg-white dark:bg-white/5 px-3 py-1.5 text-sm font-semibold text-zinc-950 dark:text-white"
                             />
                             <input
                               type="text"
                               value={editDesc}
                               onChange={(e) => setEditDesc(e.target.value)}
                               placeholder="Playlist description"
-                              className="w-full rounded-lg border border-white/14 bg-white/5 px-3 py-1.5 text-xs text-zinc-300"
+                              className="w-full rounded-lg border border-black/15 dark:border-white/14 bg-white dark:bg-white/5 px-3 py-1.5 text-xs text-zinc-700 dark:text-zinc-300"
                             />
                             <div className="flex gap-2">
                               <button
@@ -942,14 +959,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                                   await renamePlaylist(activePlaylist.id, editName, editDesc);
                                   setEditingPl(null);
                                 }}
-                                className="rounded-lg bg-white text-black px-3 py-1.5 text-xs font-bold"
+                                className="rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-3 py-1.5 text-xs font-bold"
                               >
                                 Save
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setEditingPl(null)}
-                                className="rounded-lg border border-white/14 px-3 py-1.5 text-xs text-zinc-400"
+                                className="rounded-lg border border-black/15 dark:border-white/14 px-3 py-1.5 text-xs text-zinc-600 dark:text-zinc-400"
                               >
                                 Cancel
                               </button>
@@ -957,10 +974,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           </div>
                         ) : (
                           <>
-                            <h2 className="font-display text-2xl font-bold text-white truncate">
+                            <h2 className="font-display text-2xl font-bold text-zinc-950 dark:text-white truncate">
                               {activePlaylist.name}
                             </h2>
-                            <p className="text-sm text-zinc-400">
+                            <p className="text-sm text-zinc-600 dark:text-zinc-400">
                               {activePlaylist.description || 'Custom WaveChord playlist'} ·{' '}
                               <span className="tabular-nums">{activePlaylist.tracks.length} tracks</span>
                             </p>
@@ -969,9 +986,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                                 <button
                                   type="button"
                                   onClick={() => playTrack(activePlaylist.tracks[0], activePlaylist.tracks)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-4 py-2 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
                                 >
-                                  <Play className="w-3.5 h-3.5 fill-current" />
+                                  <AppIcon name="play" className="w-3.5 h-3.5" />
                                   Play All
                                 </button>
                               )}
@@ -982,7 +999,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                                   setEditName(activePlaylist.name);
                                   setEditDesc(activePlaylist.description);
                                 }}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-white/14 px-3 py-2 text-xs font-medium text-white hover:bg-white/10"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3 py-2 text-xs font-medium text-zinc-900 dark:text-white hover:bg-black/[0.06] dark:hover:bg-white/10"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                                 Rename
@@ -990,9 +1007,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                               <button
                                 type="button"
                                 onClick={() => deletePlaylist(activePlaylist.id)}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-500/10"
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <AppIcon name="remove" className="w-3.5 h-3.5" />
                                 Delete
                               </button>
                             </div>
@@ -1002,14 +1019,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     </div>
 
                     {activePlaylist.tracks.length === 0 ? (
-                      <div className="rounded-2xl bg-zinc-900/80 border border-white/12 p-10 text-center space-y-2">
-                        <ListMusic className="w-8 h-8 text-zinc-500 mx-auto" />
-                        <p className="text-sm font-medium text-zinc-300">
+                      <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-10 text-center space-y-2">
+                        <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
                           This playlist has no tracks yet
                         </p>
                       </div>
                     ) : (
-                      <div className="rounded-2xl bg-zinc-950/90 border border-white/10 p-2 divide-y divide-white/10">
+                      <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
                         {activePlaylist.tracks.map((track, idx) => (
                           <TrackRow
                             key={track.id}
@@ -1039,16 +1056,16 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         key={pl.id}
                         type="button"
                         onClick={() => setSelectedPlaylistId(pl.id)}
-                        className="group text-left rounded-2xl bg-zinc-900/80 border border-white/10 p-3.5 space-y-3 hover:border-white/30 transition-colors"
+                        className="group text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
                       >
                         <div className="aspect-square w-full overflow-hidden rounded-xl">
                           <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
                         </div>
                         <div className="min-w-0">
-                          <p className="text-sm font-semibold text-white truncate">
+                          <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
                             {pl.name}
                           </p>
-                          <p className="text-xs text-zinc-400 truncate mt-0.5 tabular-nums">
+                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
                             {pl.tracks.length} tracks
                           </p>
                         </div>
@@ -1064,24 +1081,24 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               <div className="space-y-4">
                 {likedTracks.length > 0 && (
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-zinc-400 tabular-nums">{likedTracks.length} saved tracks</p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">{likedTracks.length} saved tracks</p>
                     <button
                       type="button"
                       onClick={() => playTrack(likedTracks[0], likedTracks)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-4 py-2 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <AppIcon name="play" className="w-3.5 h-3.5" />
                       Play Liked Songs
                     </button>
                   </div>
                 )}
                 {likedTracks.length === 0 ? (
-                  <div className="rounded-2xl bg-zinc-900/80 border border-white/12 p-12 text-center space-y-2">
-                    <Heart className="w-8 h-8 text-zinc-500 mx-auto" />
-                    <p className="text-sm font-medium text-zinc-300">No liked songs yet</p>
+                  <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-12 text-center space-y-2">
+                    <AppIcon name="favorite" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No liked songs yet</p>
                   </div>
                 ) : (
-                  <div className="rounded-2xl bg-zinc-950/90 border border-white/10 p-2 divide-y divide-white/10">
+                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
                     {likedTracks.map((t, idx) => (
                       <TrackRow key={t.id} track={t} index={idx} contextQueue={likedTracks} />
                     ))}
@@ -1095,23 +1112,23 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               <div className="space-y-4">
                 {history.length > 0 && (
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-zinc-400 tabular-nums">{history.length} played tracks</p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">{history.length} played tracks</p>
                     <button
                       type="button"
                       onClick={clearHistory}
-                      className="text-xs font-medium text-rose-400 hover:underline"
+                      className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
                     >
                       Clear listening history
                     </button>
                   </div>
                 )}
                 {history.length === 0 ? (
-                  <div className="rounded-2xl bg-zinc-900/80 border border-white/12 p-12 text-center space-y-2">
-                    <History className="w-8 h-8 text-zinc-500 mx-auto" />
-                    <p className="text-sm font-medium text-zinc-300">No listening history yet</p>
+                  <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-12 text-center space-y-2">
+                    <AppIcon name="history" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No listening history yet</p>
                   </div>
                 ) : (
-                  <div className="rounded-2xl bg-zinc-950/90 border border-white/10 p-2 divide-y divide-white/10">
+                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
                     {history.map(({ track }, idx) => (
                       <TrackRow
                         key={`${track.id}_${idx}`}
@@ -1136,21 +1153,21 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       importLocalAudioFiles(e.dataTransfer.files);
                     }
                   }}
-                  className="rounded-2xl bg-zinc-900/80 border border-white/12 border-dashed p-8 text-center space-y-3"
+                  className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/15 dark:border-white/12 border-dashed p-8 text-center space-y-3"
                 >
-                  <FolderOpen className="w-8 h-8 text-zinc-400 mx-auto" />
+                  <FolderOpen className="w-8 h-8 text-zinc-500 dark:text-zinc-400 mx-auto" />
                   <div>
-                    <p className="text-sm font-semibold text-white">
+                    <p className="text-sm font-semibold text-zinc-950 dark:text-white">
                       Drop local audio files here or browse your device
                     </p>
-                    <p className="text-xs text-zinc-400 mt-1">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1">
                       Supports MP3, FLAC, WAV, OGG, M4A, AAC
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => audioInputRef.current?.click()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-white text-black px-4 py-2 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                    className="inline-flex items-center gap-2 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
                   >
                     <FileAudio className="w-4 h-4" />
                     Select Audio Files
@@ -1158,7 +1175,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 </div>
 
                 {localFiles.length > 0 && (
-                  <div className="rounded-2xl bg-zinc-950/90 border border-white/10 p-2 divide-y divide-white/10">
+                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
                     {localFiles.map((record, idx) => (
                       <div key={record.id} className="flex items-center gap-2">
                         <div className="flex-1 min-w-0">
@@ -1176,7 +1193,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                             setLrcTargetId(record.id);
                             lrcInputRef.current?.click();
                           }}
-                          className="mr-2 inline-flex items-center gap-1 rounded-lg border border-white/14 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-white/10"
+                          className="mr-2 inline-flex items-center gap-1 rounded-lg border border-black/15 dark:border-white/14 px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/10"
                         >
                           Lyrics
                         </button>
@@ -1192,27 +1209,27 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               <div className="space-y-4">
                 {offlineFiles.length > 0 && (
                   <div className="flex items-center justify-between">
-                    <p className="text-xs text-zinc-400 tabular-nums">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
                       {offlineFiles.length} offline tracks · {formatBytes(storageStats.totalBytes)}
                     </p>
                     <button
                       type="button"
                       onClick={() => playTrack(offlineFiles[0].track, offlineFiles.map((f) => f.track))}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-white text-black px-4 py-2 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" />
+                      <AppIcon name="play" className="w-3.5 h-3.5" />
                       Play Downloads
                     </button>
                   </div>
                 )}
                 {offlineFiles.length === 0 ? (
-                  <div className="rounded-2xl bg-zinc-900/80 border border-white/12 p-12 text-center space-y-2">
-                    <HardDrive className="w-8 h-8 text-zinc-500 mx-auto" />
-                    <p className="text-sm font-medium text-zinc-300">No offline downloads yet</p>
-                    <p className="text-xs text-zinc-400">Download licensed catalog tracks for offline playback.</p>
+                  <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-12 text-center space-y-2">
+                    <AppIcon name="storage" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No offline downloads yet</p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400">Download licensed catalog tracks for offline playback.</p>
                   </div>
                 ) : (
-                  <div className="rounded-2xl bg-zinc-950/90 border border-white/10 p-2 divide-y divide-white/10">
+                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
                     {offlineFiles.map((record, idx) => (
                       <TrackRow
                         key={record.id}
@@ -1235,14 +1252,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     key={artist.id}
                     type="button"
                     onClick={() => triggerQuickSearch(artist.name)}
-                    className="group text-left rounded-2xl bg-zinc-900/80 border border-white/10 p-3.5 space-y-3 hover:border-white/30 transition-colors"
+                    className="group text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
                   >
-                    <div className="aspect-square w-full overflow-hidden rounded-xl bg-zinc-900">
+                    <div className="aspect-square w-full overflow-hidden rounded-xl bg-zinc-200 dark:bg-zinc-900">
                       <Artwork src={artist.artwork} alt={artist.name} className="w-full h-full" rounded="rounded-xl" />
                     </div>
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-white truncate">{artist.name}</p>
-                      <p className="text-xs text-zinc-400 truncate mt-0.5 tabular-nums">
+                      <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{artist.name}</p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
                         {artist.trackCount} songs
                       </p>
                     </div>

@@ -98,6 +98,16 @@ class KeystoreCredentialStore @Inject constructor(
 
     fun getYouTubeAccessToken(): String? = prefs.getString(KEY_YOUTUBE_OAUTH_TOKEN, null)
 
+    fun saveYouTubePkceVerifier(verifier: String, state: String) {
+        prefs.edit()
+            .putString(KEY_YOUTUBE_PKCE_VERIFIER, verifier)
+            .putString(KEY_YOUTUBE_OAUTH_STATE, state)
+            .apply()
+    }
+
+    fun getYouTubePkceVerifier(): String? = prefs.getString(KEY_YOUTUBE_PKCE_VERIFIER, null)
+    fun getYouTubeOAuthState(): String? = prefs.getString(KEY_YOUTUBE_OAUTH_STATE, null)
+
     fun clearAll() {
         prefs.edit().clear().apply()
     }
@@ -111,5 +121,7 @@ class KeystoreCredentialStore @Inject constructor(
         private const val KEY_SPOTIFY_PKCE_VERIFIER = "spotify_pkce_verifier"
         private const val KEY_SPOTIFY_OAUTH_STATE = "spotify_oauth_state"
         private const val KEY_YOUTUBE_OAUTH_TOKEN = "youtube_oauth_token"
+        private const val KEY_YOUTUBE_PKCE_VERIFIER = "youtube_pkce_verifier"
+        private const val KEY_YOUTUBE_OAUTH_STATE = "youtube_oauth_state"
     }
 }

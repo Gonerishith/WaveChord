@@ -3,33 +3,16 @@ import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDown,
   ArrowUp,
-  ChevronDown,
-  FastForward,
+  Check,
+  ChevronRight,
   Gauge,
-  Headphones,
-  ListMusic,
   Loader2,
   Maximize,
-  MessageSquareQuote,
-  Mic2,
   MoonStar,
-  MoreHorizontal,
-  Pause,
-  Play,
-  Plus,
-  Repeat,
-  Repeat1,
-  Rewind,
-  Share2,
-  Shuffle,
   Sliders,
-  Star,
-  Trash2,
-  Volume2,
-  VolumeX,
-  X,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { AppIcon } from './AppIcon';
 import { EQ_LABELS, EQ_PRESETS } from '../lib/audioEngine';
 import { Artwork } from './Artwork';
 import { AudioVisualizer } from './AudioVisualizer';
@@ -37,11 +20,14 @@ import { SyncedLyricsPanel } from './SyncedLyricsPanel';
 import { formatTime } from './TrackRow';
 import { MarqueeTitle } from './MarqueeTitle';
 import { SongOptionsSheet } from './SongOptionsSheet';
+import { AudioOutputSheet, mapRouteTypeToTriggerIcon } from './AudioOutputSheet';
 import { computeAtmosphericPalette } from '../lib/blending';
+import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
 import { AtmosphericBackdrop } from './AtmosphericBackdrop';
+import { useAudioOutputDevice } from '../hooks/useAudioOutputDevice';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
-const SLEEP_OPTIONS = [null, 15, 30, 45, 60];
+const SLEEP_OPTIONS = [null, 5, 10, 15, 30, 45, 60, 90];
 
 export const NowPlayingOverlay: React.FC = () => {
   const {
@@ -52,6 +38,7 @@ export const NowPlayingOverlay: React.FC = () => {
     currentTrack,
     currentIndex,
     queue,
+    history,
     isPlaying,
     isBuffering,
     isResolvingPlayback,
@@ -61,8 +48,11 @@ export const NowPlayingOverlay: React.FC = () => {
     muted,
     shuffle,
     repeatMode,
+    autoplay,
     playbackSpeed,
     sleepTimerMinutes,
+    sleepTimerEndsAt,
+    sleepTimerEndOfTrack,
     dynamicPalette,
     lyrics,
     togglePlayPause,
@@ -73,11 +63,16 @@ export const NowPlayingOverlay: React.FC = () => {
     toggleMute,
     toggleShuffle,
     cycleRepeat,
+    toggleAutoplay,
     setPlaybackSpeed,
     setSleepTimer,
+    setSleepTimerEndOfTrack,
     playTrack,
+    playQueueIndex,
     removeFromQueue,
+    removeQueueIndices,
     reorderQueue,
+    clearQueue,
     isTrackLiked,
     toggleLikeTrack,
     setPlaylistModalTrack,
@@ -90,14 +85,89 @@ export const NowPlayingOverlay: React.FC = () => {
     activeAudioInfo,
   } = useWaveChord();
 
+  const audioOutput = useAudioOutputDevice();
+  const {
+    deviceName: detectedAudioDevice,
+    activeRouteType,
+  } = audioOutput;
+  const outputTriggerIcon = mapRouteTypeToTriggerIcon(activeRouteType);
+
   const [lyricsFullscreen, setLyricsFullscreen] = useState(false);
   const [lyricsDisplayMode, setLyricsDisplayMode] = useState<'normal' | 'immersive'>('normal');
   const [mobileSheet, setMobileSheet] = useState<'none' | 'queue' | 'audio' | 'more'>('none');
+  const [isSelectingQueue, setIsSelectingQueue] = useState(false);
+  const [selectedQueueIndices, setSelectedQueueIndices] = useState<number[]>([]);
+  const [showPreviouslyPlayed, setShowPreviouslyPlayed] = useState(true);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const inactivityTimerRef = useRef<number | null>(null);
 
   const isSplitLyricsActive = nowPlayingTab === 'lyrics';
+  const isQueueTabActive = nowPlayingTab === 'queue';
   const isLyricsViewActive = nowPlayingOpen && (isSplitLyricsActive || lyricsFullscreen);
+
+  const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
+  const [heroPrevArt, setHeroPrevArt] = useState<string | null>(null);
+  const [heroCurrArt, setHeroCurrArt] = useState<string>(currentTrack?.artwork || '/pwa-512x512.png');
+  const [heroCurrReady, setHeroCurrReady] = useState<boolean>(true);
+
+  useEffect(() => {
+    const nextArt = currentTrack?.artwork || '/pwa-512x512.png';
+    if (nextArt === heroCurrArt) return;
+    setHeroPrevArt(heroCurrArt);
+    setHeroCurrArt(nextArt);
+    if (reduceMotion) {
+      setHeroCurrReady(true);
+      setHeroPrevArt(null);
+      return;
+    }
+    setHeroCurrReady(false);
+    let cancelled = false;
+    const fallbackTimer = window.setTimeout(() => {
+      if (!cancelled) setHeroCurrReady(true);
+    }, 750);
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.decoding = 'async';
+    img.onload = () => {
+      if (!cancelled) {
+        window.clearTimeout(fallbackTimer);
+        setHeroCurrReady(true);
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled) {
+        window.clearTimeout(fallbackTimer);
+        setHeroCurrReady(true);
+      }
+    };
+    img.src = nextArt;
+    if (img.complete) {
+      window.clearTimeout(fallbackTimer);
+      setHeroCurrReady(true);
+    }
+    return () => {
+      cancelled = true;
+      window.clearTimeout(fallbackTimer);
+    };
+  }, [currentTrack?.artwork, heroCurrArt, reduceMotion]);
+
+  useEffect(() => {
+    if (!heroCurrReady || !heroPrevArt) return;
+    const id = window.setTimeout(() => setHeroPrevArt(null), reduceMotion ? 0 : 620);
+    return () => window.clearTimeout(id);
+  }, [heroCurrReady, heroPrevArt, reduceMotion]);
+
+  // Reset multi-select when exiting queue or when queue shrinks
+  useEffect(() => {
+    if (!isQueueTabActive && !nowPlayingOpen) {
+      setIsSelectingQueue(false);
+      setSelectedQueueIndices([]);
+    }
+  }, [isQueueTabActive, nowPlayingOpen]);
+
+  useEffect(() => {
+    setSelectedQueueIndices((prev) => prev.filter((idx) => idx >= 0 && idx < queue.length && idx !== currentIndex));
+  }, [queue.length, currentIndex]);
 
   const clearInactivityTimer = useCallback(() => {
     if (inactivityTimerRef.current !== null) {
@@ -177,6 +247,49 @@ export const NowPlayingOverlay: React.FC = () => {
       ),
     [dynamicPalette]
   );
+
+  // Real playback data for Previously played & Upcoming queue items
+  const { previouslyPlayedEntries, upcomingEntries } = useMemo(() => {
+    const safeIdx = currentIndex >= 0 && currentIndex < queue.length ? currentIndex : -1;
+    const prevQueue =
+      safeIdx > 0
+        ? queue.slice(0, safeIdx).map((track, idx) => ({ track, queueIndex: idx as number | null }))
+        : [];
+    const upcoming =
+      safeIdx >= 0
+        ? queue.slice(safeIdx + 1).map((track, offset) => ({ track, queueIndex: safeIdx + 1 + offset }))
+        : queue.map((track, idx) => ({ track, queueIndex: idx }));
+
+    if (prevQueue.length > 0) {
+      return { previouslyPlayedEntries: prevQueue, upcomingEntries: upcoming };
+    }
+
+    const curId = currentTrack?.id;
+    const upcomingIds = new Set(upcoming.map((u) => u.track.id));
+    const seen = new Set<string>();
+    const fromHistory: Array<{ track: typeof queue[number]; queueIndex: number | null }> = [];
+    for (const h of history) {
+      if (!h.track || h.track.id === curId || upcomingIds.has(h.track.id) || seen.has(h.track.id)) {
+        continue;
+      }
+      seen.add(h.track.id);
+      fromHistory.push({ track: h.track, queueIndex: null });
+      if (fromHistory.length >= 10) break;
+    }
+    return { previouslyPlayedEntries: fromHistory, upcomingEntries: upcoming };
+  }, [queue, currentIndex, history, currentTrack?.id]);
+
+  const hasAvailableLyrics = Boolean(
+    lyrics &&
+      (lyrics.status === 'synced' || lyrics.status === 'plain') &&
+      !preferences.hideLyricsPreview
+  );
+
+  const toggleSelectQueueIndex = useCallback((idx: number) => {
+    setSelectedQueueIndices((prev) =>
+      prev.includes(idx) ? prev.filter((i) => i !== idx) : [...prev, idx]
+    );
+  }, []);
 
   if (!currentTrack) return null;
 
@@ -260,17 +373,19 @@ export const NowPlayingOverlay: React.FC = () => {
           transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
           onTouchStart={onTouchStart}
           onTouchEnd={onTouchEnd}
-          className="fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden text-white"
+          className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden text-white ${
+            reduceMotion ? '' : 'transition-colors duration-[520ms] ease-out'
+          }`}
           style={{
             backgroundColor: atmosphere.deep,
           }}
         >
-          {/* Unified Atmospheric Artwork Backdrop (Now Playing & Lyrics Mode) */}
+          {/* Unified Atmospheric Artwork Backdrop (Now Playing, Lyrics & Queue Mode) */}
           <AtmosphericBackdrop
             artwork={currentTrack.artwork || '/pwa-512x512.png'}
             atmosphere={atmosphere}
-            variant={isSplitLyricsActive || lyricsFullscreen ? 'lyrics' : 'now-playing'}
-            reduceMotion={preferences.reduceMotion}
+            variant={isSplitLyricsActive || lyricsFullscreen || isQueueTabActive ? 'lyrics' : 'now-playing'}
+            reduceMotion={reduceMotion}
           />
 
           {/* FULL-SCREEN SYNCED LYRICS SHEET */}
@@ -323,19 +438,28 @@ export const NowPlayingOverlay: React.FC = () => {
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => toggleLikeTrack(currentTrack)}
+                    onClick={() => {
+                      triggerHaptic('light');
+                      toggleLikeTrack(currentTrack);
+                    }}
                     aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
-                    className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                    className="w-11 h-11 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
                   >
-                    <Star className={`w-4 h-4 ${liked ? 'fill-white text-white' : ''}`} />
+                    <AppIcon name="favorite" filled={liked} className="w-[18px] h-[18px]" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setMobileSheet('more')}
                     aria-label="More track options"
-                    className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                    className="relative w-11 h-11 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
                   >
-                    <MoreHorizontal className="w-4 h-4" />
+                    <AppIcon name="more" className="w-[18px] h-[18px]" />
+                    {(sleepTimerEndsAt || sleepTimerEndOfTrack) && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 right-2 w-2 h-2 rounded-full bg-amber-300 ring-2 ring-black/40"
+                      />
+                    )}
                   </button>
                 </div>
               </div>
@@ -381,8 +505,18 @@ export const NowPlayingOverlay: React.FC = () => {
                     />
                     <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-white/60">
                       <span>{formatTime(clampedTime)}</span>
-                      <span className="font-sans text-[11px] font-medium text-white/80 tracking-wide">
-                        {shortQualityLabel}
+                      <span className="inline-flex items-center gap-1.5 font-sans text-[11px] font-medium text-white/80 tracking-wide">
+                        {activeAudioInfo?.isLossless && (
+                          <AppIcon name="lossless" className="w-4 h-3.5 text-white/90" title="Lossless" />
+                        )}
+                        <span>{shortQualityLabel}</span>
+                        {preferences.crossfadeSeconds > 0 && (
+                          <AppIcon
+                            name="crossfade"
+                            className="w-3.5 h-3.5 text-white/75"
+                            title={`Crossfade ${preferences.crossfadeSeconds}s`}
+                          />
+                        )}
                       </span>
                       <span>-{formatTime(remainingSec)}</span>
                     </div>
@@ -394,7 +528,7 @@ export const NowPlayingOverlay: React.FC = () => {
                         aria-label="Previous track"
                         className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
                       >
-                        <Rewind className="w-9 h-9 fill-current" />
+                        <AppIcon name="previous" className="w-9 h-9" />
                       </button>
                       <button
                         type="button"
@@ -403,9 +537,9 @@ export const NowPlayingOverlay: React.FC = () => {
                         className="w-18 h-18 flex items-center justify-center text-white active:scale-95 transition-transform"
                       >
                         {isPlaying ? (
-                          <Pause className="w-12 h-12 fill-current" />
+                          <AppIcon name="pause" className="w-12 h-12" />
                         ) : (
-                          <Play className="w-12 h-12 fill-current translate-x-0.5" />
+                          <AppIcon name="play" className="w-12 h-12 translate-x-0.5" />
                         )}
                       </button>
                       <button
@@ -414,12 +548,12 @@ export const NowPlayingOverlay: React.FC = () => {
                         aria-label="Next track"
                         className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
                       >
-                        <FastForward className="w-9 h-9 fill-current" />
+                        <AppIcon name="next" className="w-9 h-9" />
                       </button>
                     </div>
 
                     <div className="mt-4 flex items-center gap-3 px-1">
-                      <VolumeX className="w-4 h-4 text-white/50 shrink-0" />
+                      <AppIcon name="volume-low" className="w-4 h-4 text-white/50 shrink-0" />
                       <input
                         type="range"
                         min={0}
@@ -436,7 +570,7 @@ export const NowPlayingOverlay: React.FC = () => {
                           background: `linear-gradient(to right, #ffffff ${volumePct}%, rgba(255, 255, 255, 0.28) ${volumePct}%)`,
                         }}
                       />
-                      <Volume2 className="w-4 h-4 text-white/80 shrink-0" />
+                      <AppIcon name="volume" className="w-4 h-4 text-white/80 shrink-0" />
                     </div>
 
                     <div className="mt-4 flex items-center justify-around px-2">
@@ -446,23 +580,42 @@ export const NowPlayingOverlay: React.FC = () => {
                         aria-label="Exit full-screen lyrics"
                         className="p-2.5 rounded-full bg-white/20 text-white transition-colors"
                       >
-                        <MessageSquareQuote className="w-6 h-6" />
+                        <AppIcon name="lyrics" filled className="w-6 h-6" />
                       </button>
                       <button
                         type="button"
                         onClick={() => setMobileSheet('audio')}
-                        aria-label="Audio output"
-                        className="p-2.5 text-white/80 hover:text-white transition-colors"
+                        aria-label={detectedAudioDevice ? `Audio output: ${detectedAudioDevice}` : 'Audio output'}
+                        className={`p-2.5 rounded-full transition-colors ${
+                          activeRouteType !== 'phone-speaker'
+                            ? 'text-white'
+                            : 'text-white/80 hover:text-white'
+                        }`}
                       >
-                        <Headphones className="w-6 h-6" />
+                        <AnimatePresence mode="wait" initial={false}>
+                          <motion.span
+                            key={outputTriggerIcon}
+                            initial={{ opacity: 0, scale: 0.84 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.84 }}
+                            transition={{ duration: 0.16, ease: 'easeOut' }}
+                            className="inline-flex items-center justify-center"
+                          >
+                            <AppIcon name={outputTriggerIcon} className="w-6 h-6" />
+                          </motion.span>
+                        </AnimatePresence>
                       </button>
                       <button
                         type="button"
-                        onClick={() => setMobileSheet('queue')}
+                        onClick={() => {
+                          setLyricsFullscreen(false);
+                          setMobileSheet('none');
+                          setNowPlayingTab('queue');
+                        }}
                         aria-label="Open playback queue"
                         className="p-2.5 text-white/80 hover:text-white transition-colors"
                       >
-                        <ListMusic className="w-6 h-6" />
+                        <AppIcon name="queue" className="w-6 h-6" />
                       </button>
                     </div>
                   </div>
@@ -472,19 +625,30 @@ export const NowPlayingOverlay: React.FC = () => {
           ) : (
             <>
               {/* ========================================================================== */}
-              {/* MOBILE PORTRAIT NOW PLAYING (matches Screenshots 1 & 2 faithfully)         */}
+              {/* MOBILE PORTRAIT NOW PLAYING (Artwork / Split Lyrics / Immersive Queue)     */}
               {/* ========================================================================== */}
               <div className="lg:hidden relative flex-1 min-h-0 flex flex-col">
-                {/* Seamless Dissolving Full-Bleed Artwork Backdrop (0% horizontal edge) */}
-                {!isSplitLyricsActive && (
+                {/* Seamless Dissolving Full-Bleed Artwork Backdrop (Artwork tab only, 0% horizontal edge) */}
+                {!isSplitLyricsActive && !isQueueTabActive && (
                   <>
                     <div className="absolute inset-x-0 top-0 h-[66%] pointer-events-none overflow-hidden">
-                      <div className="w-full h-full wc-hero-dissolve">
+                      <div className="relative w-full h-full wc-hero-dissolve">
+                        {heroPrevArt && heroPrevArt !== heroCurrArt && (
+                          <img
+                            src={heroPrevArt}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="absolute inset-0 w-full h-full object-cover opacity-100"
+                          />
+                        )}
                         <img
-                          src={currentTrack.artwork || '/pwa-512x512.png'}
+                          key={heroCurrArt}
+                          src={heroCurrArt}
                           alt={currentTrack.title}
                           referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
+                          className={`absolute inset-0 w-full h-full object-cover ${
+                            preferences.reduceMotion ? '' : 'transition-opacity duration-[550ms] ease-out'
+                          } ${heroCurrReady ? 'opacity-100' : 'opacity-0'}`}
                         />
                       </div>
                     </div>
@@ -508,260 +672,808 @@ export const NowPlayingOverlay: React.FC = () => {
                   />
                 </div>
 
-                {/* Upper Region: Artwork Mode vs Split Lyrics Mode */}
-                <div
-                  className={`relative z-10 flex-1 min-h-0 flex flex-col px-6 justify-end ${
-                    isSplitLyricsActive && lyricsDisplayMode === 'immersive' ? 'pb-safe' : 'pb-4 pb-safe'
-                  }`}
-                >
-                  {!isSplitLyricsActive ? (
-                    <div className="flex-1 min-h-0 flex flex-col justify-end">
-                      {/* Title + Artist + Favorite & More Options */}
-                      <div className="flex items-center justify-between gap-3 mb-3.5">
+                {isQueueTabActive ? (
+                  /* ====================================================================== */
+                  /* IMMERSIVE MOBILE QUEUE VIEW (Matches BitChord Reference Screenshot 1)   */
+                  /* ====================================================================== */
+                  <div className="relative z-10 flex-1 min-h-0 flex flex-col px-6 pb-safe">
+                    {/* Compact Current Song Header */}
+                    <div className="flex items-center justify-between gap-3 py-1.5 shrink-0">
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <Artwork
+                          src={currentTrack.artwork}
+                          alt={currentTrack.title}
+                          className="w-12 h-12 shrink-0 shadow-md"
+                          rounded="rounded-lg"
+                          iconSize={20}
+                        />
                         <div className="min-w-0 flex-1">
                           <button
                             type="button"
                             onClick={() => {
-                              navigateToAlbum({ title: currentTrack.album || currentTrack.title, artist: currentTrack.artist, artwork: currentTrack.artwork });
+                              navigateToAlbum({
+                                title: currentTrack.album || currentTrack.title,
+                                artist: currentTrack.artist,
+                                artwork: currentTrack.artwork,
+                              });
                               setNowPlayingOpen(false);
                             }}
-                            className="text-left w-full block group cursor-pointer"
+                            className="text-left w-full block cursor-pointer"
                           >
                             <MarqueeTitle
                               title={currentTrack.title}
                               trackKey={currentTrack.id}
-                              className="font-display text-2xl font-bold text-white group-hover:underline"
+                              className="text-[15px] font-bold text-white"
                               reduceMotion={preferences.reduceMotion}
                             />
                           </button>
                           <button
                             type="button"
                             onClick={() => {
-                              navigateToArtist({ name: currentTrack.artist, artwork: currentTrack.artwork });
+                              navigateToArtist({
+                                name: currentTrack.artist,
+                                artwork: currentTrack.artwork,
+                              });
                               setNowPlayingOpen(false);
                             }}
-                            className="text-left w-full text-base text-white/75 hover:text-white hover:underline truncate mt-0.5 cursor-pointer block"
+                            className="text-left w-full text-[13px] text-white/65 hover:text-white truncate block cursor-pointer"
                           >
                             {currentTrack.artist}
                           </button>
                         </div>
-                        <div className="flex items-center gap-2.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => toggleLikeTrack(currentTrack)}
-                            aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
-                            style={atmosphere.glassControlStyle}
-                            className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
-                          >
-                            <Star className={`w-4 h-4 ${liked ? 'fill-white text-white' : ''}`} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMobileSheet('more')}
-                            aria-label="More track options"
-                            style={atmosphere.glassControlStyle}
-                            className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
-                          >
-                            <MoreHorizontal className="w-4 h-4" />
-                          </button>
-                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => toggleLikeTrack(currentTrack)}
+                          aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
+                          style={atmosphere.glassControlStyle}
+                          className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                        >
+                          <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMobileSheet('more')}
+                          aria-label="More track options"
+                          style={atmosphere.glassControlStyle}
+                          className="relative w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                        >
+                          <AppIcon name="more" className="w-4 h-4" />
+                          {(sleepTimerEndsAt || sleepTimerEndOfTrack) && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-300 ring-1 ring-black/40"
+                            />
+                          )}
+                        </button>
                       </div>
                     </div>
-                  ) : (
-                    /* SPLIT LYRICS MODE */
-                    <div className="flex-1 min-h-0 flex flex-col">
-                      <div
-                        onClick={handleControlInteraction}
-                        className="flex items-center justify-between gap-3 py-2 shrink-0"
+
+                    {/* Queue Heading + Select Action */}
+                    <div className="mt-3 flex items-center justify-between gap-2 shrink-0">
+                      <h2 className="font-display text-[19px] font-bold tracking-tight text-white">
+                        Queue
+                      </h2>
+                      <div className="flex items-center gap-2">
+                        {isSelectingQueue && upcomingEntries.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectedQueueIndices.length > 0) {
+                                removeQueueIndices(selectedQueueIndices);
+                                setSelectedQueueIndices([]);
+                              } else {
+                                const upcomingIdxList = upcomingEntries
+                                  .map((e) => e.queueIndex)
+                                  .filter((i): i is number => i !== null);
+                                setSelectedQueueIndices(upcomingIdxList);
+                              }
+                            }}
+                            className="text-[12.5px] font-semibold text-white/85 hover:text-white px-2.5 py-1 rounded-full bg-white/12 transition-colors"
+                          >
+                            {selectedQueueIndices.length > 0
+                              ? `Remove (${selectedQueueIndices.length})`
+                              : 'Select Next'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIsSelectingQueue((prev) => !prev);
+                            setSelectedQueueIndices([]);
+                          }}
+                          className="text-[14px] font-semibold text-white/85 hover:text-white px-1.5 py-0.5 transition-colors"
+                        >
+                          {isSelectingQueue ? 'Done' : 'Select'}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Independently Scrollable Queue List with Soft Lower-Edge Fade */}
+                    <div
+                      onTouchStart={(e) => e.stopPropagation()}
+                      onTouchEnd={(e) => e.stopPropagation()}
+                      className="mt-2.5 flex-1 min-h-0 overflow-y-auto no-scrollbar wc-queue-scroll-fade pr-0.5 pb-6 space-y-4"
+                    >
+                      {previouslyPlayedEntries.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2 pt-0.5 pb-1">
+                            <button
+                              type="button"
+                              onClick={() => setShowPreviouslyPlayed((prev) => !prev)}
+                              className="text-[13.5px] font-semibold text-white/80 hover:text-white transition-colors"
+                            >
+                              Previously played
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowPreviouslyPlayed((prev) => !prev)}
+                              aria-label={
+                                showPreviouslyPlayed
+                                  ? 'Collapse previously played'
+                                  : 'Show previously played'
+                              }
+                              className="p-1 text-white/75 hover:text-white transition-colors"
+                            >
+                              <AppIcon name="playlist" className="w-[18px] h-[18px]" />
+                            </button>
+                          </div>
+
+                          {showPreviouslyPlayed &&
+                            previouslyPlayedEntries.map((entry, idx) => {
+                              const qIdx = entry.queueIndex;
+                              const isSelected = qIdx !== null && selectedQueueIndices.includes(qIdx);
+                              return (
+                                <div
+                                  key={`prev_${entry.track.id}_${qIdx ?? idx}`}
+                                  className={`flex items-center gap-3 py-1 px-1 rounded-xl transition-colors ${
+                                    isSelected ? 'bg-white/14' : 'hover:bg-white/[0.06]'
+                                  }`}
+                                >
+                                  {isSelectingQueue && qIdx !== null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleSelectQueueIndex(qIdx)}
+                                      aria-label={isSelected ? 'Deselect track' : 'Select track'}
+                                      className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                                        isSelected
+                                          ? 'bg-white border-white text-zinc-950'
+                                          : 'border-white/40 text-transparent'
+                                      }`}
+                                    >
+                                      <Check className="w-3 h-3 stroke-[3]" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (isSelectingQueue && qIdx !== null) {
+                                        toggleSelectQueueIndex(qIdx);
+                                      } else if (qIdx !== null) {
+                                        playQueueIndex(qIdx);
+                                      } else {
+                                        playTrack(entry.track);
+                                      }
+                                    }}
+                                    className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                                  >
+                                    <Artwork
+                                      src={entry.track.artwork}
+                                      alt={entry.track.title}
+                                      className="w-11 h-11 shrink-0 shadow-sm"
+                                      rounded="rounded-lg"
+                                      iconSize={16}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <p className="text-[14px] font-semibold text-white truncate">
+                                        {entry.track.title}
+                                      </p>
+                                      <p className="text-[12.5px] text-white/60 truncate">
+                                        {entry.track.artist}
+                                      </p>
+                                    </div>
+                                  </button>
+                                  {isSelectingQueue && qIdx !== null && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeFromQueue(qIdx)}
+                                      aria-label="Remove from queue"
+                                      className="p-1.5 rounded-lg text-white/60 hover:text-rose-300 shrink-0"
+                                    >
+                                      <AppIcon name="remove" className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        {(previouslyPlayedEntries.length > 0 || upcomingEntries.length > 0) && (
+                          <div className="flex items-center justify-between gap-2 pt-1 pb-0.5">
+                            <span className="text-[13.5px] font-semibold text-white/80">
+                              Playing Next
+                            </span>
+                            {isSelectingQueue && upcomingEntries.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const upcomingIdxList = upcomingEntries
+                                    .map((e) => e.queueIndex)
+                                    .filter((i): i is number => i !== null);
+                                  removeQueueIndices(upcomingIdxList);
+                                  setIsSelectingQueue(false);
+                                  setSelectedQueueIndices([]);
+                                }}
+                                className="text-[12px] font-medium text-white/65 hover:text-white transition-colors"
+                              >
+                                Clear up next
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {upcomingEntries.length === 0 ? (
+                          <p className="text-xs text-white/55 py-2">
+                            {autoplay
+                              ? 'End of queue · Autoplay will continue with similar music'
+                              : 'No upcoming songs queued'}
+                          </p>
+                        ) : (
+                          upcomingEntries.map((entry, offset) => {
+                            const qIdx = entry.queueIndex!;
+                            const isSelected = selectedQueueIndices.includes(qIdx);
+                            const minUpcomingIdx = currentIndex >= 0 ? currentIndex + 1 : 0;
+                            return (
+                              <div
+                                key={`next_${entry.track.id}_${qIdx}`}
+                                className={`flex items-center gap-3 py-1 px-1 rounded-xl transition-colors ${
+                                  isSelected ? 'bg-white/14' : 'hover:bg-white/[0.06]'
+                                }`}
+                              >
+                                {isSelectingQueue && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSelectQueueIndex(qIdx)}
+                                    aria-label={isSelected ? 'Deselect track' : 'Select track'}
+                                    className={`w-5 h-5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                                      isSelected
+                                        ? 'bg-white border-white text-zinc-950'
+                                        : 'border-white/40 text-transparent'
+                                    }`}
+                                  >
+                                    <Check className="w-3 h-3 stroke-[3]" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isSelectingQueue) {
+                                      toggleSelectQueueIndex(qIdx);
+                                    } else {
+                                      playQueueIndex(qIdx);
+                                    }
+                                  }}
+                                  className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                                >
+                                  <Artwork
+                                    src={entry.track.artwork}
+                                    alt={entry.track.title}
+                                    className="w-11 h-11 shrink-0 shadow-sm"
+                                    rounded="rounded-lg"
+                                    iconSize={16}
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-[14px] font-semibold text-white truncate">
+                                      {entry.track.title}
+                                    </p>
+                                    <p className="text-[12.5px] text-white/60 truncate">
+                                      {entry.track.artist}
+                                    </p>
+                                  </div>
+                                </button>
+                                {isSelectingQueue && (
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {qIdx > minUpcomingIdx && (
+                                      <button
+                                        type="button"
+                                        onClick={() => reorderQueue(qIdx, qIdx - 1)}
+                                        aria-label="Move up in queue"
+                                        className="p-1.5 rounded-lg text-white/65 hover:text-white"
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {offset < upcomingEntries.length - 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => reorderQueue(qIdx, qIdx + 1)}
+                                        aria-label="Move down in queue"
+                                        className="p-1.5 rounded-lg text-white/65 hover:text-white"
+                                      >
+                                        <ArrowDown className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => removeFromQueue(qIdx)}
+                                      aria-label="Remove from queue"
+                                      className="p-1.5 rounded-lg text-white/65 hover:text-rose-300"
+                                    >
+                                      <AppIcon name="remove" className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Optional Current Lyric Preview (only shown when lyrics exist) */}
+                    {hasAvailableLyrics && (
+                      <button
+                        type="button"
+                        onClick={() => setNowPlayingTab('lyrics')}
+                        className="mt-1 mb-2.5 flex items-center gap-1.5 text-left group shrink-0 max-w-full"
                       >
-                        <div className="flex items-center gap-3 min-w-0 flex-1">
-                          <Artwork
-                            src={currentTrack.artwork}
-                            alt={currentTrack.title}
-                            className="w-12 h-12 shrink-0"
-                            rounded="rounded-lg"
-                            iconSize={20}
+                        <span className="text-[13.5px] font-semibold text-white/90 group-hover:text-white truncate">
+                          {activeLyricPreview}
+                        </span>
+                        <ChevronRight className="w-4 h-4 text-white/55 group-hover:text-white shrink-0" />
+                      </button>
+                    )}
+
+                    {/* Progress Scrubber + Audio Quality Info */}
+                    <div className="shrink-0">
+                      <input
+                        type="range"
+                        min={0}
+                        max={safeDuration}
+                        step={0.5}
+                        value={clampedTime}
+                        onChange={(e) => seekTo(Number(e.target.value))}
+                        aria-label="Seek track position"
+                        className="w-full wc-slider-thumbless rounded-full h-1.5"
+                        style={{
+                          background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255, 255, 255, 0.28) ${progressPct}%)`,
+                        }}
+                      />
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-white/70">
+                        <span>{formatTime(clampedTime)}</span>
+                        <span className="inline-flex items-center gap-1.5 font-sans text-[11px] font-medium text-white/85 tracking-wide">
+                          {activeAudioInfo?.isLossless ? (
+                            <AppIcon name="lossless" className="w-4 h-3.5 text-white/90" title="Lossless" />
+                          ) : (
+                            <AppIcon name={outputTriggerIcon} className="w-3.5 h-3.5 text-white/85" />
+                          )}
+                          <span>{shortQualityLabel}</span>
+                          {preferences.crossfadeSeconds > 0 && (
+                            <AppIcon
+                              name="crossfade"
+                              className="w-3.5 h-3.5 text-white/75"
+                              title={`Crossfade ${preferences.crossfadeSeconds}s`}
+                            />
+                          )}
+                        </span>
+                        <span>-{formatTime(remainingSec)}</span>
+                      </div>
+                    </div>
+
+                    {/* Large Transport Controls */}
+                    <div className="mt-3.5 flex items-center justify-evenly shrink-0">
+                      <button
+                        type="button"
+                        onClick={prevTrack}
+                        aria-label="Previous track"
+                        className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
+                      >
+                        <AppIcon name="previous" className="w-9 h-9" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={togglePlayPause}
+                        aria-label={isPlaying ? 'Pause' : 'Play'}
+                        className="w-18 h-18 flex items-center justify-center text-white active:scale-95 transition-transform"
+                      >
+                        {isPlaying ? (
+                          <AppIcon name="pause" className="w-12 h-12" />
+                        ) : (
+                          <AppIcon name="play" className="w-12 h-12 translate-x-0.5" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={nextTrack}
+                        aria-label="Next track"
+                        className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
+                      >
+                        <AppIcon name="next" className="w-9 h-9" />
+                      </button>
+                    </div>
+
+                    {/* Bottom Controls Row: Lyrics | [Shuffle | Repeat | Autoplay] Glass Capsule | Highlighted Queue */}
+                    <div className="mt-4 flex items-center justify-between gap-3 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setNowPlayingTab('lyrics')}
+                        aria-label="Show lyrics"
+                        className="w-11 h-11 rounded-2xl flex items-center justify-center text-white/80 hover:text-white transition-colors"
+                      >
+                        <AppIcon name="lyrics" className="w-6 h-6" />
+                      </button>
+
+                      <div className="flex items-center rounded-full bg-white/[0.12] backdrop-blur-xl border border-white/[0.16] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.22)]">
+                        <button
+                          type="button"
+                          onClick={toggleShuffle}
+                          aria-label="Toggle shuffle"
+                          aria-pressed={shuffle}
+                          className={`px-4 py-2 rounded-full transition-colors flex items-center justify-center ${
+                            shuffle ? 'bg-white/25 text-white' : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <AppIcon name="shuffle" className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cycleRepeat}
+                          aria-label={`Repeat mode: ${repeatMode}`}
+                          aria-pressed={repeatMode !== 'off'}
+                          className={`px-4 py-2 rounded-full transition-colors flex items-center justify-center ${
+                            repeatMode !== 'off'
+                              ? 'bg-white/25 text-white'
+                              : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <AppIcon
+                            name={repeatMode === 'track' ? 'repeat-one' : 'repeat'}
+                            className="w-5 h-5"
                           />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleAutoplay}
+                          aria-label={autoplay ? 'Disable autoplay' : 'Enable autoplay'}
+                          aria-pressed={autoplay}
+                          className={`px-4 py-2 rounded-full transition-colors flex items-center justify-center ${
+                            autoplay ? 'bg-white/25 text-white' : 'text-white/75 hover:text-white'
+                          }`}
+                        >
+                          <AppIcon name="autoplay" className="w-5 h-5" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setNowPlayingTab('artwork')}
+                        aria-label="Return to Now Playing artwork"
+                        style={{ backgroundColor: atmosphere.highlightColor }}
+                        className="w-11 h-11 rounded-2xl flex items-center justify-center text-zinc-950 shadow-lg transition-transform active:scale-95"
+                      >
+                        <AppIcon name="queue" className="w-6 h-6" />
+                      </button>
+                    </div>
+
+                    {/* Actual Connected Audio Output Device Name (when detectable) */}
+                    <div className="mt-2.5 pb-1 flex justify-center shrink-0 min-h-[18px]">
+                      {detectedAudioDevice && (
+                        <button
+                          type="button"
+                          onClick={() => setMobileSheet('audio')}
+                          className="text-[11px] font-medium text-white/70 hover:text-white transition-colors truncate max-w-[240px]"
+                        >
+                          {detectedAudioDevice}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  /* Upper Region: Artwork Mode vs Split Lyrics Mode */
+                  <div
+                    className={`relative z-10 flex-1 min-h-0 flex flex-col px-6 justify-end ${
+                      isSplitLyricsActive && lyricsDisplayMode === 'immersive' ? 'pb-safe' : 'pb-4 pb-safe'
+                    }`}
+                  >
+                    {!isSplitLyricsActive ? (
+                      <div className="flex-1 min-h-0 flex flex-col justify-end">
+                        {/* Title + Artist + Favorite & More Options */}
+                        <div className="flex items-center justify-between gap-3 mb-3.5">
                           <div className="min-w-0 flex-1">
                             <button
                               type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
+                              onClick={() => {
                                 navigateToAlbum({ title: currentTrack.album || currentTrack.title, artist: currentTrack.artist, artwork: currentTrack.artwork });
                                 setNowPlayingOpen(false);
                               }}
-                              className="text-left w-full block cursor-pointer"
+                              className="text-left w-full block group cursor-pointer"
                             >
                               <MarqueeTitle
                                 title={currentTrack.title}
                                 trackKey={currentTrack.id}
-                                className="text-[15px] font-bold text-white"
+                                className="font-display text-2xl font-bold text-white group-hover:underline"
                                 reduceMotion={preferences.reduceMotion}
                               />
                             </button>
-                            <p className="text-[13px] text-white/65 truncate">{currentTrack.artist}</p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigateToArtist({ name: currentTrack.artist, artwork: currentTrack.artwork });
+                                setNowPlayingOpen(false);
+                              }}
+                              className="text-left w-full text-base text-white/75 hover:text-white hover:underline truncate mt-0.5 cursor-pointer block"
+                            >
+                              {currentTrack.artist}
+                            </button>
+                          </div>
+                          <div className="flex items-center gap-2.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => toggleLikeTrack(currentTrack)}
+                              aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
+                              style={atmosphere.glassControlStyle}
+                              className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                            >
+                              <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMobileSheet('more')}
+                              aria-label="More track options"
+                              style={atmosphere.glassControlStyle}
+                              className="relative w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                            >
+                              <AppIcon name="more" className="w-4 h-4" />
+                              {(sleepTimerEndsAt || sleepTimerEndOfTrack) && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-300 ring-1 ring-black/40"
+                                />
+                              )}
+                            </button>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => toggleLikeTrack(currentTrack)}
-                            aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
-                            className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
-                          >
-                            <Star className={`w-4 h-4 ${liked ? 'fill-white text-white' : ''}`} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setMobileSheet('more')}
-                            aria-label="More track options"
-                            className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
-                          >
-                            <MoreHorizontal className="w-4 h-4" />
-                          </button>
-                        </div>
                       </div>
-
+                    ) : (
+                      /* SPLIT LYRICS MODE */
                       <div className="flex-1 min-h-0 flex flex-col">
-                        <SyncedLyricsPanel
-                          minimalSplit
-                          immersive={lyricsDisplayMode === 'immersive'}
-                          onToggleFullscreen={() => setLyricsFullscreen(true)}
-                          onShareTrack={handleShare}
-                          onTapEmptyArea={handleLyricsEmptyTap}
-                          onLyricSeek={handleLyricsUserActivity}
-                          onUserScroll={handleLyricsUserActivity}
-                        />
+                        <div
+                          onClick={handleControlInteraction}
+                          className="flex items-center justify-between gap-3 py-2 shrink-0"
+                        >
+                          <div className="flex items-center gap-3 min-w-0 flex-1">
+                            <Artwork
+                              src={currentTrack.artwork}
+                              alt={currentTrack.title}
+                              className="w-12 h-12 shrink-0"
+                              rounded="rounded-lg"
+                              iconSize={20}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  navigateToAlbum({ title: currentTrack.album || currentTrack.title, artist: currentTrack.artist, artwork: currentTrack.artwork });
+                                  setNowPlayingOpen(false);
+                                }}
+                                className="text-left w-full block cursor-pointer"
+                              >
+                                <MarqueeTitle
+                                  title={currentTrack.title}
+                                  trackKey={currentTrack.id}
+                                  className="text-[15px] font-bold text-white"
+                                  reduceMotion={preferences.reduceMotion}
+                                />
+                              </button>
+                              <p className="text-[13px] text-white/65 truncate">{currentTrack.artist}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => toggleLikeTrack(currentTrack)}
+                              aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
+                              className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                            >
+                              <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMobileSheet('more')}
+                              aria-label="More track options"
+                              className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                            >
+                              <AppIcon name="more" className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex-1 min-h-0 flex flex-col">
+                          <SyncedLyricsPanel
+                            minimalSplit
+                            immersive={lyricsDisplayMode === 'immersive'}
+                            onToggleFullscreen={() => setLyricsFullscreen(true)}
+                            onShareTrack={handleShare}
+                            onTapEmptyArea={handleLyricsEmptyTap}
+                            onLyricSeek={handleLyricsUserActivity}
+                            onUserScroll={handleLyricsUserActivity}
+                          />
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    )}
 
-                  {/* Lower Transport + Thumbless Progress Bar + Volume Slider + 3-Icon Dock */}
-                  <div
-                    className={`grid shrink-0 transition-[grid-template-rows,opacity,transform] duration-[350ms] ease-out ${
-                      isSplitLyricsActive && lyricsDisplayMode === 'immersive'
-                        ? 'grid-rows-[0fr] opacity-0 translate-y-6 pointer-events-none'
-                        : 'grid-rows-[1fr] opacity-100 translate-y-0'
-                    }`}
-                  >
-                    <div className="overflow-hidden min-h-0">
-                      <div className="pb-2 pt-1" onClick={handleControlInteraction}>
-                        {/* Thumbless Progress Scrubber */}
-                        <input
-                          type="range"
-                          min={0}
-                          max={safeDuration}
-                          step={0.5}
-                          value={clampedTime}
-                          onChange={(e) => {
-                            seekTo(Number(e.target.value));
-                            handleControlInteraction();
-                          }}
-                          aria-label="Seek track position"
-                          className="w-full wc-slider-thumbless rounded-full h-1.5"
-                          style={{
-                            background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255, 255, 255, 0.28) ${progressPct}%)`,
-                          }}
-                        />
-                        <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-white/60">
-                          <span>{formatTime(clampedTime)}</span>
-                          <span className="font-sans text-[11px] font-medium text-white/80 tracking-wide">
-                            {shortQualityLabel}
-                          </span>
-                          <span>-{formatTime(remainingSec)}</span>
-                        </div>
-
-                        {/* Vector Transport Controls */}
-                        <div className="mt-4 flex items-center justify-evenly">
-                          <button
-                            type="button"
-                            onClick={prevTrack}
-                            aria-label="Previous track"
-                            className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
-                          >
-                            <Rewind className="w-9 h-9 fill-current" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={togglePlayPause}
-                            aria-label={isPlaying ? 'Pause' : 'Play'}
-                            className="w-18 h-18 flex items-center justify-center text-white active:scale-95 transition-transform"
-                          >
-                            {isPlaying ? (
-                              <Pause className="w-12 h-12 fill-current" />
-                            ) : (
-                              <Play className="w-12 h-12 fill-current translate-x-0.5" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={nextTrack}
-                            aria-label="Next track"
-                            className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
-                          >
-                            <FastForward className="w-9 h-9 fill-current" />
-                          </button>
-                        </div>
-
-                        {/* Apple Music Volume Slider Bar */}
-                        <div className="mt-4 flex items-center gap-3 px-1">
-                          <VolumeX className="w-4 h-4 text-white/50 shrink-0" />
+                    {/* Lower Transport + Thumbless Progress Bar + Volume Slider + 3-Icon Dock */}
+                    <div
+                      className={`grid shrink-0 transition-[grid-template-rows,opacity,transform] duration-[350ms] ease-out ${
+                        isSplitLyricsActive && lyricsDisplayMode === 'immersive'
+                          ? 'grid-rows-[0fr] opacity-0 translate-y-6 pointer-events-none'
+                          : 'grid-rows-[1fr] opacity-100 translate-y-0'
+                      }`}
+                    >
+                      <div className="overflow-hidden min-h-0">
+                        <div className="pb-2 pt-1" onClick={handleControlInteraction}>
+                          {/* Thumbless Progress Scrubber */}
                           <input
                             type="range"
                             min={0}
-                            max={1}
-                            step={0.01}
-                            value={muted ? 0 : volume}
+                            max={safeDuration}
+                            step={0.5}
+                            value={clampedTime}
                             onChange={(e) => {
-                              setVolume(Number(e.target.value));
+                              seekTo(Number(e.target.value));
                               handleControlInteraction();
                             }}
-                            aria-label="Volume"
-                            className="flex-1 wc-slider-thumbless rounded-full h-1"
+                            aria-label="Seek track position"
+                            className="w-full wc-slider-thumbless rounded-full h-1.5"
                             style={{
-                              background: `linear-gradient(to right, #ffffff ${volumePct}%, rgba(255, 255, 255, 0.28) ${volumePct}%)`,
+                              background: `linear-gradient(to right, #ffffff ${progressPct}%, rgba(255, 255, 255, 0.28) ${progressPct}%)`,
                             }}
                           />
-                          <Volume2 className="w-4 h-4 text-white/80 shrink-0" />
-                        </div>
+                          <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-white/60">
+                            <span>{formatTime(clampedTime)}</span>
+                            <span className="inline-flex items-center gap-1.5 font-sans text-[11px] font-medium text-white/80 tracking-wide">
+                              {activeAudioInfo?.isLossless && (
+                                <AppIcon name="lossless" className="w-4 h-3.5 text-white/90" title="Lossless" />
+                              )}
+                              <span>{shortQualityLabel}</span>
+                              {preferences.crossfadeSeconds > 0 && (
+                                <AppIcon
+                                  name="crossfade"
+                                  className="w-3.5 h-3.5 text-white/75"
+                                  title={`Crossfade ${preferences.crossfadeSeconds}s`}
+                                />
+                              )}
+                            </span>
+                            <span>-{formatTime(remainingSec)}</span>
+                          </div>
 
-                        {/* 3-Icon Bottom Utility Dock */}
-                        <div className="mt-4 flex items-center justify-around px-2">
-                          <button
-                            type="button"
-                            onClick={() => setNowPlayingTab(isSplitLyricsActive ? 'artwork' : 'lyrics')}
-                            aria-label="Toggle inline synced lyrics"
-                            className={`p-2.5 rounded-full transition-colors ${
-                              isSplitLyricsActive
-                                ? 'bg-white/20 text-white'
-                                : 'text-white/80 hover:text-white'
-                            }`}
-                          >
-                            <MessageSquareQuote className="w-6 h-6" />
-                          </button>
+                          {/* Vector Transport Controls */}
+                          <div className="mt-4 flex items-center justify-evenly">
+                            <button
+                              type="button"
+                              onClick={prevTrack}
+                              aria-label="Previous track"
+                              className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
+                            >
+                              <AppIcon name="previous" className="w-9 h-9" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={togglePlayPause}
+                              aria-label={isPlaying ? 'Pause' : 'Play'}
+                              className="w-18 h-18 flex items-center justify-center text-white active:scale-95 transition-transform"
+                            >
+                              {isPlaying ? (
+                                <AppIcon name="pause" className="w-12 h-12" />
+                              ) : (
+                                <AppIcon name="play" className="w-12 h-12 translate-x-0.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={nextTrack}
+                              aria-label="Next track"
+                              className="w-14 h-14 flex items-center justify-center text-white active:scale-95 transition-transform"
+                            >
+                              <AppIcon name="next" className="w-9 h-9" />
+                            </button>
+                          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => setMobileSheet('audio')}
-                            aria-label="Audio output"
-                            className="p-2.5 text-white/80 hover:text-white transition-colors"
-                          >
-                            <Headphones className="w-6 h-6" />
-                          </button>
+                          {/* Apple Music Volume Slider Bar */}
+                          <div className="mt-4 flex items-center gap-3 px-1">
+                            <AppIcon name="volume-low" className="w-4 h-4 text-white/50 shrink-0" />
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.01}
+                              value={muted ? 0 : volume}
+                              onChange={(e) => {
+                                setVolume(Number(e.target.value));
+                                handleControlInteraction();
+                              }}
+                              aria-label="Volume"
+                              className="flex-1 wc-slider-thumbless rounded-full h-1"
+                              style={{
+                                background: `linear-gradient(to right, #ffffff ${volumePct}%, rgba(255, 255, 255, 0.28) ${volumePct}%)`,
+                              }}
+                            />
+                            <AppIcon name="volume" className="w-4 h-4 text-white/80 shrink-0" />
+                          </div>
 
-                          <button
-                            type="button"
-                            onClick={() => setMobileSheet('queue')}
-                            aria-label="Open playback queue"
-                            className="p-2.5 text-white/80 hover:text-white transition-colors"
-                          >
-                            <ListMusic className="w-6 h-6" />
-                          </button>
+                          {/* 3-Icon Bottom Utility Dock */}
+                          <div className="mt-4 flex items-center justify-around px-2">
+                            <button
+                              type="button"
+                              onClick={() => setNowPlayingTab(isSplitLyricsActive ? 'artwork' : 'lyrics')}
+                              aria-label="Toggle inline synced lyrics"
+                              className={`p-2.5 rounded-full transition-colors ${
+                                isSplitLyricsActive
+                                  ? 'bg-white/20 text-white'
+                                  : 'text-white/80 hover:text-white'
+                              }`}
+                            >
+                              <AppIcon name="lyrics" filled={isSplitLyricsActive} className="w-6 h-6" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setMobileSheet('audio')}
+                              aria-label={detectedAudioDevice ? `Audio output: ${detectedAudioDevice}` : 'Audio output'}
+                              className={`p-2.5 rounded-full transition-colors ${
+                                activeRouteType !== 'phone-speaker'
+                                  ? 'text-white'
+                                  : 'text-white/80 hover:text-white'
+                              }`}
+                            >
+                              <AnimatePresence mode="wait" initial={false}>
+                                <motion.span
+                                  key={outputTriggerIcon}
+                                  initial={{ opacity: 0, scale: 0.84 }}
+                                  animate={{ opacity: 1, scale: 1 }}
+                                  exit={{ opacity: 0, scale: 0.84 }}
+                                  transition={{ duration: 0.16, ease: 'easeOut' }}
+                                  className="inline-flex items-center justify-center"
+                                >
+                                  <AppIcon name={outputTriggerIcon} className="w-6 h-6" />
+                                </motion.span>
+                              </AnimatePresence>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMobileSheet('none');
+                                setNowPlayingTab('queue');
+                              }}
+                              aria-label="Open playback queue"
+                              className="p-2.5 text-white/80 hover:text-white transition-colors"
+                            >
+                              <AppIcon name="queue" className="w-6 h-6" />
+                            </button>
+                          </div>
+
+                          {/* Actual Connected Audio Output Device Label (when exposed by OS/bridge) */}
+                          {detectedAudioDevice && (
+                            <div className="mt-1 flex justify-center">
+                              <button
+                                type="button"
+                                onClick={() => setMobileSheet('audio')}
+                                className="text-[11px] font-medium text-white/65 hover:text-white transition-colors truncate max-w-[240px]"
+                              >
+                                {detectedAudioDevice}
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                )}
               </div>
 
               {/* ========================================================================== */}
@@ -775,7 +1487,7 @@ export const NowPlayingOverlay: React.FC = () => {
                     aria-label="Minimize Now Playing"
                     className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-white/80 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
                   >
-                    <ChevronDown className="w-4 h-4" />
+                    <AppIcon name="down" className="w-4 h-4" />
                     Minimize
                   </button>
 
@@ -784,11 +1496,40 @@ export const NowPlayingOverlay: React.FC = () => {
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      onClick={() => setMobileSheet('audio')}
+                      aria-label={detectedAudioDevice ? `Audio output: ${detectedAudioDevice}` : 'Audio output'}
+                      title={detectedAudioDevice || 'Audio output'}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+                    >
+                      <AppIcon name={outputTriggerIcon} className="w-4 h-4" />
+                      {detectedAudioDevice && (
+                        <span className="text-xs font-medium max-w-[140px] truncate">
+                          {detectedAudioDevice}
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
                       onClick={handleShare}
                       aria-label="Share track"
                       className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition-colors"
                     >
-                      <Share2 className="w-4 h-4" />
+                      <AppIcon name="share" className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSheet('more')}
+                      aria-label="Player options"
+                      title="Player options"
+                      className="relative p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition-colors"
+                    >
+                      <AppIcon name="more" className="w-4 h-4" />
+                      {(sleepTimerEndsAt || sleepTimerEndOfTrack) && (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-300"
+                        />
+                      )}
                     </button>
                     <button
                       type="button"
@@ -857,7 +1598,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             aria-label={liked ? 'Remove from favorites' : 'Favorite song'}
                             className="w-10 h-10 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
                           >
-                            <Star className={`w-4 h-4 ${liked ? 'fill-amber-400 text-amber-400' : ''}`} />
+                            <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
@@ -865,7 +1606,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             aria-label="Add to playlist"
                             className="w-10 h-10 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
                           >
-                            <Plus className="w-4 h-4" />
+                            <AppIcon name="add" className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
@@ -897,8 +1638,10 @@ export const NowPlayingOverlay: React.FC = () => {
                           <span className="inline-flex items-center gap-1.5 text-white/75 font-sans">
                             {(isResolvingPlayback || isBuffering) ? (
                               <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : activeAudioInfo?.isLossless ? (
+                              <AppIcon name="lossless" className="w-4 h-3.5" />
                             ) : (
-                              <Headphones className="w-3 h-3" />
+                              <AppIcon name={outputTriggerIcon} className="w-3.5 h-3.5" />
                             )}
                             {isResolvingPlayback
                               ? 'Resolving full track…'
@@ -916,10 +1659,10 @@ export const NowPlayingOverlay: React.FC = () => {
                           onClick={toggleShuffle}
                           aria-label="Toggle shuffle"
                           className={`p-2.5 rounded-xl transition-colors ${
-                            shuffle ? 'text-amber-400 bg-white/10' : 'text-white/60 hover:text-white'
+                            shuffle ? 'text-white bg-white/20' : 'text-white/60 hover:text-white'
                           }`}
                         >
-                          <Shuffle className="w-4 h-4" />
+                          <AppIcon name="shuffle" className="w-4 h-4" />
                         </button>
                         <button
                           type="button"
@@ -927,7 +1670,7 @@ export const NowPlayingOverlay: React.FC = () => {
                           aria-label="Previous track"
                           className="p-3 rounded-xl text-white hover:bg-white/10 transition-colors"
                         >
-                          <Rewind className="w-7 h-7 fill-current" />
+                          <AppIcon name="previous" className="w-7 h-7" />
                         </button>
                         <button
                           type="button"
@@ -936,9 +1679,9 @@ export const NowPlayingOverlay: React.FC = () => {
                           className="w-16 h-16 rounded-full flex items-center justify-center text-white hover:bg-white/10 transition-colors"
                         >
                           {isPlaying ? (
-                            <Pause className="w-10 h-10 fill-current" />
+                            <AppIcon name="pause" className="w-10 h-10" />
                           ) : (
-                            <Play className="w-10 h-10 fill-current translate-x-0.5" />
+                            <AppIcon name="play" className="w-10 h-10 translate-x-0.5" />
                           )}
                         </button>
                         <button
@@ -947,17 +1690,17 @@ export const NowPlayingOverlay: React.FC = () => {
                           aria-label="Next track"
                           className="p-3 rounded-xl text-white hover:bg-white/10 transition-colors"
                         >
-                          <FastForward className="w-7 h-7 fill-current" />
+                          <AppIcon name="next" className="w-7 h-7" />
                         </button>
                         <button
                           type="button"
                           onClick={cycleRepeat}
                           aria-label="Cycle repeat mode"
                           className={`p-2.5 rounded-xl transition-colors ${
-                            repeatMode !== 'off' ? 'text-amber-400 bg-white/10' : 'text-white/60 hover:text-white'
+                            repeatMode !== 'off' ? 'text-white bg-white/20' : 'text-white/60 hover:text-white'
                           }`}
                         >
-                          {repeatMode === 'track' ? <Repeat1 className="w-4 h-4" /> : <Repeat className="w-4 h-4" />}
+                          <AppIcon name={repeatMode === 'track' ? 'repeat-one' : 'repeat'} className="w-4 h-4" />
                         </button>
                       </div>
 
@@ -969,7 +1712,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             aria-label={muted ? 'Unmute' : 'Mute'}
                             className="text-white/75 hover:text-white"
                           >
-                            {muted || volume === 0 ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                            <AppIcon name={muted || volume === 0 ? 'mute' : 'volume'} className="w-4 h-4" />
                           </button>
                           <input
                             type="range"
@@ -1003,10 +1746,17 @@ export const NowPlayingOverlay: React.FC = () => {
                           )}
 
                           <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs text-white/85">
-                            <MoonStar className="w-3.5 h-3.5" />
+                            <MoonStar className={`w-3.5 h-3.5 ${(sleepTimerEndsAt || sleepTimerEndOfTrack) ? 'text-amber-300' : ''}`} />
                             <select
-                              value={sleepTimerMinutes ?? ''}
-                              onChange={(e) => setSleepTimer(e.target.value ? Number(e.target.value) : null)}
+                              value={sleepTimerEndOfTrack ? 'eot' : sleepTimerMinutes ?? ''}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === 'eot') {
+                                  setSleepTimerEndOfTrack(true);
+                                } else {
+                                  setSleepTimer(val ? Number(val) : null);
+                                }
+                              }}
                               aria-label="Sleep timer"
                               className="bg-transparent text-xs font-mono focus:outline-none"
                             >
@@ -1015,6 +1765,9 @@ export const NowPlayingOverlay: React.FC = () => {
                                   {m ? `${m}m` : 'Sleep'}
                                 </option>
                               ))}
+                              <option value="eot" className="bg-zinc-900 text-white">
+                                End of track
+                              </option>
                             </select>
                           </label>
                         </div>
@@ -1039,7 +1792,7 @@ export const NowPlayingOverlay: React.FC = () => {
                               : 'bg-white/10 text-white/75 hover:text-white'
                           }`}
                         >
-                          <Mic2 className="w-3.5 h-3.5" />
+                          <AppIcon name="lyrics" className="w-3.5 h-3.5" />
                           Synced Lyrics
                         </button>
                         <button
@@ -1051,7 +1804,7 @@ export const NowPlayingOverlay: React.FC = () => {
                               : 'bg-white/10 text-white/75 hover:text-white'
                           }`}
                         >
-                          <ListMusic className="w-3.5 h-3.5" />
+                          <AppIcon name="queue" className="w-3.5 h-3.5" />
                           Queue ({queue.length})
                         </button>
                         {currentTrack.capabilities.supportsEqualizer && (
@@ -1080,68 +1833,140 @@ export const NowPlayingOverlay: React.FC = () => {
                       )}
 
                       {nowPlayingTab === 'queue' && (
-                        <div className="flex-1 min-h-0 overflow-y-auto space-y-1.5 pr-1">
-                          {queue.map((item, idx) => {
-                            const isCur = idx === currentIndex;
-                            return (
-                              <div
-                                key={`${item.id}_${idx}`}
-                                className={`flex items-center gap-3 p-2 rounded-xl transition-colors ${
-                                  isCur ? 'bg-white/15' : 'hover:bg-white/10'
+                        <div className="flex-1 min-h-0 flex flex-col">
+                          <div className="flex items-center justify-between gap-2 pb-2.5 shrink-0">
+                            <span className="text-xs font-semibold text-white/75">
+                              {queue.length} track{queue.length === 1 ? '' : 's'}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={toggleAutoplay}
+                                aria-pressed={autoplay}
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
+                                  autoplay
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-white/8 text-white/60 hover:text-white'
                                 }`}
                               >
+                                <AppIcon name="autoplay" className="w-3.5 h-3.5" />
+                                Autoplay
+                              </button>
+                              {selectedQueueIndices.length > 0 && (
                                 <button
                                   type="button"
-                                  onClick={() => playTrack(item)}
-                                  className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                                  onClick={() => {
+                                    removeQueueIndices(selectedQueueIndices);
+                                    setSelectedQueueIndices([]);
+                                  }}
+                                  className="px-2.5 py-1 rounded-full bg-rose-500/25 text-rose-200 hover:bg-rose-500/35 text-[11px] font-semibold"
                                 >
-                                  <Artwork
-                                    src={item.artwork}
-                                    alt={item.title}
-                                    className="w-10 h-10 shrink-0"
-                                    rounded="rounded-lg"
-                                    iconSize={16}
-                                  />
-                                  <div className="min-w-0 flex-1">
-                                    <p className={`text-sm font-medium truncate ${isCur ? 'text-amber-300' : 'text-white'}`}>
-                                      {item.title}
-                                    </p>
-                                    <p className="text-xs text-white/60 truncate">{item.artist}</p>
-                                  </div>
+                                  Remove ({selectedQueueIndices.length})
                                 </button>
-                                <div className="flex items-center gap-0.5 shrink-0">
-                                  {idx > 0 && (
+                              )}
+                              {isSelectingQueue && queue.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={clearQueue}
+                                  className="px-2.5 py-1 rounded-full bg-white/10 text-white/75 hover:text-white text-[11px] font-medium"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIsSelectingQueue((p) => !p);
+                                  setSelectedQueueIndices([]);
+                                }}
+                                className="px-2 py-1 text-xs font-semibold text-white/85 hover:text-white"
+                              >
+                                {isSelectingQueue ? 'Done' : 'Select'}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex-1 min-h-0 overflow-y-auto wc-queue-scroll-fade space-y-1.5 pr-1 pb-4">
+                            {queue.map((item, idx) => {
+                              const isCur = idx === currentIndex;
+                              const isSelected = selectedQueueIndices.includes(idx);
+                              return (
+                                <div
+                                  key={`${item.id}_${idx}`}
+                                  className={`flex items-center gap-3 p-2 rounded-xl transition-colors ${
+                                    isCur ? 'bg-white/15' : isSelected ? 'bg-white/12' : 'hover:bg-white/10'
+                                  }`}
+                                >
+                                  {isSelectingQueue && !isCur && (
                                     <button
                                       type="button"
-                                      onClick={() => reorderQueue(idx, idx - 1)}
-                                      aria-label="Move up in queue"
-                                      className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
+                                      onClick={() => toggleSelectQueueIndex(idx)}
+                                      aria-label={isSelected ? 'Deselect track' : 'Select track'}
+                                      className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                        isSelected
+                                          ? 'bg-white border-white text-zinc-950'
+                                          : 'border-white/40 text-transparent'
+                                      }`}
                                     >
-                                      <ArrowUp className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                  {idx < queue.length - 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => reorderQueue(idx, idx + 1)}
-                                      aria-label="Move down in queue"
-                                      className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
-                                    >
-                                      <ArrowDown className="w-3.5 h-3.5" />
+                                      <Check className="w-2.5 h-2.5 stroke-[3]" />
                                     </button>
                                   )}
                                   <button
                                     type="button"
-                                    onClick={() => removeFromQueue(idx)}
-                                    aria-label="Remove from queue"
-                                    className="p-1.5 rounded-lg text-white/60 hover:text-rose-300 hover:bg-white/10"
+                                    onClick={() => {
+                                      if (isSelectingQueue && !isCur) toggleSelectQueueIndex(idx);
+                                      else playQueueIndex(idx);
+                                    }}
+                                    className="flex items-center gap-3 flex-1 min-w-0 text-left"
                                   >
-                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <Artwork
+                                      src={item.artwork}
+                                      alt={item.title}
+                                      className="w-10 h-10 shrink-0"
+                                      rounded="rounded-lg"
+                                      iconSize={16}
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <p className={`text-sm font-medium truncate ${isCur ? 'text-amber-300' : 'text-white'}`}>
+                                        {item.title}
+                                      </p>
+                                      <p className="text-xs text-white/60 truncate">{item.artist}</p>
+                                    </div>
                                   </button>
+                                  <div className="flex items-center gap-0.5 shrink-0">
+                                    {idx > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => reorderQueue(idx, idx - 1)}
+                                        aria-label="Move up in queue"
+                                        className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    {idx < queue.length - 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => reorderQueue(idx, idx + 1)}
+                                        aria-label="Move down in queue"
+                                        className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10"
+                                      >
+                                        <ArrowDown className="w-3.5 h-3.5" />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => removeFromQueue(idx)}
+                                      aria-label="Remove from queue"
+                                      className="p-1.5 rounded-lg text-white/60 hover:text-rose-300 hover:bg-white/10"
+                                    >
+                                      <AppIcon name="remove" className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
+                          </div>
                         </div>
                       )}
 
@@ -1231,156 +2056,119 @@ export const NowPlayingOverlay: React.FC = () => {
               </div>
 
               {/* ========================================================================== */}
-              {/* MOBILE ACTION SHEETS (Queue / Audio & EQ / Track Actions)                  */}
+              {/* ACTION SHEETS (More Options / BitCard Audio Output / Fallback Queue)       */}
               {/* ========================================================================== */}
               {mobileSheet === 'more' && (
                 <SongOptionsSheet isOpen={true} onClose={() => setMobileSheet('none')} />
               )}
 
-              {mobileSheet !== 'none' && mobileSheet !== 'more' && (
+              <AudioOutputSheet
+                isOpen={mobileSheet === 'audio'}
+                onClose={() => setMobileSheet('none')}
+                atmosphere={atmosphere}
+                currentTrack={currentTrack}
+                activeAudioInfo={activeAudioInfo}
+                volume={volume}
+                muted={muted}
+                setVolume={setVolume}
+                toggleMute={toggleMute}
+                playbackSpeed={playbackSpeed}
+                setPlaybackSpeed={setPlaybackSpeed}
+                sleepTimerMinutes={sleepTimerMinutes}
+                setSleepTimer={setSleepTimer}
+                preferences={preferences}
+                updatePreferences={updatePreferences}
+                applyEqPreset={applyEqPreset}
+                routes={audioOutput.routes}
+                activeRouteType={audioOutput.activeRouteType}
+                deviceName={audioOutput.deviceName}
+                localDeviceLabel={audioOutput.localDeviceLabel}
+                canSelectOutput={audioOutput.canSelectOutput}
+                isCastActive={audioOutput.isCastActive}
+                castDeviceName={audioOutput.castDeviceName}
+                engineSampleRateHz={audioOutput.engineSampleRateHz}
+                selectOutput={audioOutput.selectOutput}
+                selectRoute={audioOutput.selectRoute}
+                promptCast={audioOutput.promptCast}
+              />
+
+              {mobileSheet === 'queue' && (
                 <div
                   className="lg:hidden fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-end"
                   onClick={() => setMobileSheet('none')}
                 >
                   <div
-                    className="w-full max-h-[75vh] rounded-t-[28px] border-t border-white/14 wc-glass-sheet p-5 overflow-y-auto space-y-4"
+                    className="dark w-full max-h-[75vh] rounded-t-[28px] border-t border-white/14 wc-glass-sheet p-5 overflow-y-auto space-y-4"
                     style={{ backgroundImage: atmosphere.sheetGradient }}
                     onClick={(e) => e.stopPropagation()}
                   >
                     <div className="flex items-center justify-between">
                       <h3 className="text-base font-bold text-white">
-                        {mobileSheet === 'queue'
-                          ? `Playback Queue (${queue.length})`
-                          : mobileSheet === 'audio'
-                          ? 'Audio Engine & Equalizer'
-                          : 'Track Options'}
+                        Playing Next ({queue.length})
                       </h3>
-                      <button
-                        type="button"
-                        onClick={() => setMobileSheet('none')}
-                        aria-label="Close sheet"
-                        className="p-2 rounded-full bg-white/10 text-white"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={toggleShuffle}
+                          aria-label="Toggle shuffle"
+                          className={`p-2 rounded-full transition-colors ${
+                            shuffle ? 'bg-white text-black' : 'bg-white/10 text-white/80'
+                          }`}
+                        >
+                          <AppIcon name="shuffle" className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={cycleRepeat}
+                          aria-label="Cycle repeat mode"
+                          className={`p-2 rounded-full transition-colors ${
+                            repeatMode !== 'off' ? 'bg-white text-black' : 'bg-white/10 text-white/80'
+                          }`}
+                        >
+                          <AppIcon name={repeatMode === 'track' ? 'repeat-one' : 'repeat'} className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={toggleAutoplay}
+                          aria-label={autoplay ? 'Disable autoplay' : 'Enable autoplay'}
+                          className={`p-2 rounded-full transition-colors ${
+                            autoplay ? 'bg-white text-black' : 'bg-white/10 text-white/80'
+                          }`}
+                        >
+                          <AppIcon name="autoplay" className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMobileSheet('none')}
+                          aria-label="Close sheet"
+                          className="p-2 rounded-full bg-white/10 text-white"
+                        >
+                          <AppIcon name="close" className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
 
-                    {mobileSheet === 'queue' && (
-                      <div className="space-y-1.5">
-                        {queue.map((item, idx) => (
-                          <button
-                            key={`${item.id}_${idx}`}
-                            type="button"
-                            onClick={() => {
-                              playTrack(item);
-                              setMobileSheet('none');
-                            }}
-                            className={`w-full flex items-center gap-3 p-2 rounded-xl text-left ${
-                              idx === currentIndex ? 'bg-white/15' : 'hover:bg-white/10'
-                            }`}
-                          >
-                            <Artwork src={item.artwork} alt={item.title} className="w-10 h-10 shrink-0" rounded="rounded-lg" iconSize={16} />
-                            <div className="min-w-0 flex-1">
-                              <p className="text-sm font-medium text-white truncate">{item.title}</p>
-                              <p className="text-xs text-white/60 truncate">{item.artist}</p>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {mobileSheet === 'audio' && (
-                      <div className="space-y-4">
-                        <div className="flex items-center justify-between gap-3">
-                          <span className="text-xs text-white/75">Volume</span>
-                          <input
-                            type="range"
-                            min={0}
-                            max={1}
-                            step={0.02}
-                            value={muted ? 0 : volume}
-                            onChange={(e) => setVolume(Number(e.target.value))}
-                            className="flex-1 wc-slider bg-white/20 rounded-full h-1"
-                          />
-                        </div>
-                        <div className="flex items-center gap-3">
-                          {currentTrack.capabilities.supportsPlaybackSpeed && (
-                            <label className="flex-1 flex items-center justify-between rounded-xl bg-white/10 px-3 py-2 text-xs">
-                              <span>Speed</span>
-                              <select
-                                value={playbackSpeed}
-                                onChange={(e) => setPlaybackSpeed(Number(e.target.value))}
-                                className="bg-transparent font-mono focus:outline-none"
-                              >
-                                {SPEEDS.map((s) => (
-                                  <option key={s} value={s} className="bg-zinc-900">
-                                    {s}x
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                          )}
-                          <label className="flex-1 flex items-center justify-between rounded-xl bg-white/10 px-3 py-2 text-xs">
-                            <span>Sleep Timer</span>
-                            <select
-                              value={sleepTimerMinutes ?? ''}
-                              onChange={(e) => setSleepTimer(e.target.value ? Number(e.target.value) : null)}
-                              className="bg-transparent font-mono focus:outline-none"
-                            >
-                              {SLEEP_OPTIONS.map((m) => (
-                                <option key={String(m)} value={m ?? ''} className="bg-zinc-900">
-                                  {m ? `${m}m` : 'Off'}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        </div>
-
-                        {currentTrack.capabilities.supportsEqualizer ? (
-                          <div className="space-y-3 pt-2 border-t border-white/10">
-                            <div className="flex items-center justify-between">
-                              <span className="text-sm font-semibold">5-Band Equalizer</span>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={preferences.eqEnabled}
-                                aria-label="Toggle 5-Band Equalizer"
-                                onClick={() => updatePreferences({ eqEnabled: !preferences.eqEnabled })}
-                                className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                                  preferences.eqEnabled ? 'bg-amber-500' : 'bg-white/20'
-                                }`}
-                              >
-                                <span
-                                  className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                                    preferences.eqEnabled ? 'translate-x-6' : 'translate-x-1'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5">
-                              {Object.keys(EQ_PRESETS).map((preset) => (
-                                <button
-                                  key={preset}
-                                  type="button"
-                                  onClick={() => applyEqPreset(preset)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
-                                    preferences.eqPreset === preset
-                                      ? 'bg-white text-zinc-950'
-                                      : 'bg-white/10 text-white/75'
-                                  }`}
-                                >
-                                  {preset}
-                                </button>
-                              ))}
-                            </div>
+                    <div className="space-y-1.5">
+                      {queue.map((item, idx) => (
+                        <button
+                          key={`${item.id}_${idx}`}
+                          type="button"
+                          onClick={() => {
+                            playTrack(item);
+                            setMobileSheet('none');
+                          }}
+                          className={`w-full flex items-center gap-3 p-2 rounded-xl text-left ${
+                            idx === currentIndex ? 'bg-white/15' : 'hover:bg-white/10'
+                          }`}
+                        >
+                          <Artwork src={item.artwork} alt={item.title} className="w-10 h-10 shrink-0" rounded="rounded-lg" iconSize={16} />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium text-white truncate">{item.title}</p>
+                            <p className="text-xs text-white/60 truncate">{item.artist}</p>
                           </div>
-                        ) : (
-                          <p className="text-xs text-white/60 pt-2 border-t border-white/10 leading-relaxed">
-                            The 5-band Web Audio equalizer and spectrum visualizer apply to Audius, Jamendo, and imported local audio files. YouTube tracks stream through the official YouTube player.
-                          </p>
-                        )}
-                      </div>
-                    )}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}

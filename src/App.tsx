@@ -1,7 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { Play, User as UserIcon } from 'lucide-react';
 import { AccountMenuModal } from './components/AccountMenuModal';
+import { AppIcon } from './components/AppIcon';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { AuthModal } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -9,10 +9,12 @@ import { MobileFloatingDock } from './components/MobileFloatingDock';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { OfficialVideoModal } from './components/OfficialVideoModal';
 import { PlayerBar } from './components/PlayerBar';
-import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/PWAInstallButton';
 import { Sidebar } from './components/Sidebar';
 import { useWaveChord, WaveChordProvider } from './context/WaveChordContext';
+import { useKeyboardOpen } from './hooks/useKeyboardOpen';
 import { useScrollDirection } from './hooks/useScrollDirection';
+import { prefersSystemReducedMotion } from './lib/haptics';
 import { DiscoverView } from './views/DiscoverView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
@@ -27,19 +29,46 @@ import { CategoryDetailView } from './views/CategoryDetailView';
 const WaveChordShell: React.FC = () => {
   const {
     activeSection,
-    setActiveSection,
     currentTrack,
     user,
-    setAuthModalOpen,
+    setAccountMenuOpen,
     toasts,
     preferences,
     nowPlayingOpen,
   } = useWaveChord();
 
-  const compactChrome = useScrollDirection(
-    activeSection,
-    preferences.reduceMotion || nowPlayingOpen
-  );
+  const [isMobileScrolled, setIsMobileScrolled] = useState(false);
+  const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
+
+  useEffect(() => {
+    let rafId = 0;
+    const readScroll = () => {
+      rafId = 0;
+      const y = Math.max(
+        window.scrollY || 0,
+        window.pageYOffset || 0,
+        document.scrollingElement?.scrollTop || 0,
+        document.documentElement?.scrollTop || 0
+      );
+      setIsMobileScrolled((prev) => {
+        const next = y > 4;
+        return prev === next ? prev : next;
+      });
+    };
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(readScroll);
+    };
+    readScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [activeSection]);
+
+  const keyboardOpen = useKeyboardOpen();
+  const compactChrome = useScrollDirection(activeSection, nowPlayingOpen, keyboardOpen);
 
   const renderView = () => {
     switch (activeSection) {
@@ -77,6 +106,7 @@ const WaveChordShell: React.FC = () => {
   };
 
   const isExplorePureBlack =
+    activeSection === 'home' ||
     activeSection === 'discover' ||
     activeSection === 'category' ||
     activeSection === 'radio' ||
@@ -85,14 +115,17 @@ const WaveChordShell: React.FC = () => {
     activeSection === 'playlists' ||
     activeSection === 'recent' ||
     activeSection === 'local' ||
-    activeSection === 'search';
+    activeSection === 'search' ||
+    activeSection === 'settings';
+
+  const usesShellFrozenGlass = activeSection === 'home' || activeSection === 'ai';
 
   return (
     <div
       className={`min-h-screen flex transition-colors duration-200 ${
         isExplorePureBlack
-          ? 'bg-black text-white'
-          : 'bg-[#f8f8fa] dark:bg-[#050507] text-zinc-900 dark:text-zinc-100'
+          ? 'bg-white dark:bg-black text-zinc-950 dark:text-white'
+          : 'bg-white dark:bg-black text-zinc-950 dark:text-zinc-100'
       }`}
     >
       <Sidebar />
@@ -101,71 +134,40 @@ const WaveChordShell: React.FC = () => {
         className={`flex-1 flex flex-col min-w-0 min-h-screen ${
           activeSection === 'artist' || activeSection === 'album'
             ? ''
-            : isExplorePureBlack
-            ? 'bg-black text-white'
-            : 'wc-ambient-shell'
+            : 'bg-white dark:bg-black text-zinc-950 dark:text-white'
         }`}
       >
-        {/* Minimal Mobile Top Bar (hidden on tabs with dedicated native headers) */}
-        {activeSection !== 'discover' &&
-          activeSection !== 'category' &&
-          activeSection !== 'radio' &&
-          activeSection !== 'library' &&
-          activeSection !== 'search' &&
-          activeSection !== 'artist' &&
-          activeSection !== 'album' && (
-            <header className="md:hidden sticky top-0 z-30 flex items-center justify-between gap-3 px-4 h-14 bg-[#f8f8fa]/72 dark:bg-[#050507]/70 backdrop-blur-2xl border-b border-zinc-900/[0.04] dark:border-white/[0.05] transition-colors">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveSection('home')}
-                  aria-label="WaveChord Home"
-                  className="flex items-center gap-2 whitespace-nowrap shrink-0"
-                >
-                  <svg
-                    viewBox="0 0 28 24"
-                    className="w-7 h-6 text-zinc-900 dark:text-white"
-                    fill="none"
-                    aria-hidden="true"
-                  >
-                    <rect x="2" y="3" width="24" height="3.2" rx="1.6" fill="currentColor" opacity="0.5" />
-                    <rect x="0" y="9" width="28" height="3.6" rx="1.8" fill="currentColor" opacity="0.82" />
-                    <rect x="3" y="15.5" width="22" height="3.8" rx="1.9" fill="currentColor" />
-                  </svg>
-                </button>
+        {/* Mobile Progressive Top Frozen Glass + Single Floating Profile Button (Home & AI views) */}
+        {usesShellFrozenGlass && (
+          <>
+            <div
+              aria-hidden="true"
+              className={`md:hidden fixed top-0 inset-x-0 z-30 pointer-events-none wc-top-frozen-glass transition-opacity duration-200 ${
+                isMobileScrolled ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{ height: 'calc(env(safe-area-inset-top, 0px) + 74px)' }}
+            />
 
-                <button
-                  type="button"
-                  onClick={() => setActiveSection('ai')}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/12 dark:bg-rose-500/18 border border-rose-500/30 px-3 py-1.5 text-[11px] font-bold tracking-wide text-rose-600 dark:text-rose-400 hover:bg-rose-500/25 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <span>AI MIX</span>
-                  <Play className="w-2.5 h-2.5 fill-current" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <PWAInstallButton compact />
-                <button
-                  type="button"
-                  onClick={() => (user ? setActiveSection('settings') : setAuthModalOpen(true))}
-                  aria-label={user ? 'Account settings' : 'Sign in'}
-                  className="w-9 h-9 rounded-full bg-zinc-900/[0.06] dark:bg-white/[0.09] border border-zinc-900/10 dark:border-white/14 backdrop-blur-md flex items-center justify-center text-zinc-700 dark:text-zinc-200 overflow-hidden shrink-0"
-                >
-                  {user?.photoURL ? (
-                    <img
-                      src={user.photoURL}
-                      alt={user.displayName || 'Profile'}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <UserIcon className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-            </header>
-          )}
+            <button
+              type="button"
+              onClick={() => setAccountMenuOpen(true)}
+              aria-label="Account menu"
+              className="md:hidden fixed z-40 right-4 sm:right-7 w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
+              style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
+            >
+              {user?.photoURL ? (
+                <img
+                  src={user.photoURL}
+                  alt={user.displayName || 'Profile'}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
+              )}
+            </button>
+          </>
+        )}
 
         {/* Scrollable Primary Viewport with dynamic safe-area bottom clearance */}
         <main
@@ -174,24 +176,24 @@ const WaveChordShell: React.FC = () => {
               ? `flex-1 w-full min-h-screen ${
                   isExplorePureBlack
                     ? currentTrack
-                      ? 'pb-[calc(168px+env(safe-area-inset-bottom,0px))] md:pb-28'
-                      : 'pb-[calc(96px+env(safe-area-inset-bottom,0px))] md:pb-12'
+                      ? 'wc-dock-clearance pb-[calc(168px+env(safe-area-inset-bottom,0px))] md:pb-28'
+                      : 'wc-dock-clearance pb-[calc(96px+env(safe-area-inset-bottom,0px))] md:pb-12'
                     : ''
                 }`
-              : `flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 pt-2 sm:pt-7 ${
+              : `flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 pt-0 sm:pt-7 ${
                   currentTrack
-                    ? 'pb-[calc(172px+env(safe-area-inset-bottom,0px))] md:pb-28'
-                    : 'pb-[calc(100px+env(safe-area-inset-bottom,0px))] md:pb-12'
+                    ? 'wc-dock-clearance pb-[calc(172px+env(safe-area-inset-bottom,0px))] md:pb-28'
+                    : 'wc-dock-clearance pb-[calc(100px+env(safe-area-inset-bottom,0px))] md:pb-12'
                 }`
           }
         >
           <AnimatePresence mode="wait">
             <motion.div
               key={activeSection}
-              initial={isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: 6 }}
-              animate={isExplorePureBlack ? { opacity: 1 } : { opacity: 1, y: 0 }}
-              exit={isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              initial={reduceMotion ? { opacity: 1 } : isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduceMotion ? { opacity: 1 } : isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: -4 }}
+              transition={{ duration: reduceMotion ? 0 : 0.16, ease: [0.16, 1, 0.3, 1] }}
             >
               {renderView()}
             </motion.div>
@@ -201,7 +203,7 @@ const WaveChordShell: React.FC = () => {
 
       {/* Persistent Global Playback Surfaces & Modals */}
       <PlayerBar />
-      <MobileFloatingDock compact={compactChrome} />
+      <MobileFloatingDock compact={compactChrome} hidden={keyboardOpen} />
       <NowPlayingOverlay />
       <OfficialVideoModal />
       <AuthModal />
@@ -210,27 +212,35 @@ const WaveChordShell: React.FC = () => {
       <OfflineIndicator />
 
       {/* Toast Feedback Stack */}
-      {toasts.length > 0 && (
-        <div
-          aria-live="polite"
-          className="fixed bottom-[calc(154px+env(safe-area-inset-bottom,0px))] md:bottom-24 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none"
-        >
+      <div
+        aria-live="polite"
+        className={`fixed ${
+          keyboardOpen
+            ? 'bottom-4'
+            : 'bottom-[calc(154px+env(safe-area-inset-bottom,0px))]'
+        } md:bottom-24 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none transition-[bottom] duration-200`}
+      >
+        <AnimatePresence initial={false}>
           {toasts.map((t) => (
-            <div
+            <motion.div
               key={t.id}
-              className={`rounded-2xl border px-4 py-2.5 text-xs font-medium wc-glass-sheet ${
+              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
+              transition={{ duration: reduceMotion ? 0.08 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+              className={`rounded-2xl border px-4 py-2.5 text-[12.5px] font-medium wc-glass-dialog ${
                 t.tone === 'error'
-                  ? 'border-rose-500/35 bg-rose-950/85 text-rose-100'
+                  ? 'border-rose-500/35 text-rose-700 dark:text-rose-100'
                   : t.tone === 'success'
-                  ? 'border-emerald-500/30 bg-zinc-950/85 text-emerald-200'
-                  : 'border-white/14 bg-zinc-950/85 text-zinc-100'
+                  ? 'border-emerald-600/30 dark:border-[#1ed760]/30 text-emerald-700 dark:text-emerald-100'
+                  : 'border-black/10 dark:border-white/14 text-zinc-900 dark:text-white'
               }`}
             >
               {t.text}
-            </div>
+            </motion.div>
           ))}
-        </div>
-      )}
+        </AnimatePresence>
+      </div>
     </div>
   );
 };

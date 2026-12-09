@@ -5,6 +5,7 @@ import type {
   MusicProviderId,
   ProviderStatus,
   ResolvedPlaybackPayload,
+  SearchPlaylistSummary,
   SearchResponsePayload,
   Track,
 } from '../src/types/music.ts';
@@ -14,9 +15,11 @@ import {
   getInnertubeArtistCatalog,
   searchInnertubeAlbums,
   searchInnertubeArtists,
+  searchInnertubePlaylists,
   searchInnertubeSongs,
   searchInnertubeSoundtrackTracks,
   searchInnertubeVideos,
+  searchInnertubeYouTubeCatalog,
 } from './innertube.ts';
 import { evaluateTrackMatch, extractRecordingVersions } from './trackMatcher.ts';
 
@@ -1591,176 +1594,453 @@ export async function buildHomeFeed(options: {
   return payload;
 }
 
+/**
+ * Preserves version/modifier words inside parentheses and brackets (e.g. [Slowed + Reverb], (Remix), [Mashup])
+ * while stripping only non-musical upload boilerplate (Official Video, Lyric Video, 4K, HD).
+ */
+function normalizeSearchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(
+      /\((?:official\s+)?(?:music\s+video|video|audio|lyric\s+video|lyrics|visualizer|hd|4k|hq|full\s+video)\)/gi,
+      ' '
+    )
+    .replace(
+      /\[(?:official\s+)?(?:music\s+video|video|audio|lyric\s+video|lyrics|visualizer|hd|4k|hq|full\s+video)\]/gi,
+      ' '
+    )
+    .replace(/['’`]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/\+/g, ' plus ')
+    .replace(
+      /[^a-z0-9\u0C00-\u0C7F\u0900-\u097F\u0B80-\u0BFF\u0D00-\u0D7F\u0C80-\u0CFF\u0A00-\u0A7F\uAC00-\uD7AF\u3040-\u30FF\u4E00-\u9FAF\s]/g,
+      ' '
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export type SearchVersionModifier =
+  | 'slowed'
+  | 'reverb'
+  | 'remix'
+  | 'mashup'
+  | 'sped_up'
+  | 'nightcore'
+  | 'cover'
+  | 'dubbed'
+  | 'instrumental'
+  | 'extended'
+  | 'acoustic'
+  | 'lofi'
+  | '8d'
+  | 'live';
+
+function extractSearchVersionTags(text: string): Set<SearchVersionModifier> {
+  const tags = new Set<SearchVersionModifier>();
+  const lower = String(text || '').toLowerCase();
+
+  if (
+    /\b(slowed|slow\s+down|slow\s*\+\s*reverb|slowed\s+to\s+perfection|screwed|chopped|slowed\s+and\s+muffled|ultra\s+slowed)\b/.test(
+      lower
+    )
+  ) {
+    tags.add('slowed');
+  }
+  if (/\b(reverb|reverbed|reverb\s+edition)\b/.test(lower)) {
+    tags.add('reverb');
+  }
+  if (
+    /\b(remix|rmx|rework|refix|bootleg|flip|dubplate|vip\s*(?:mix|edit)|club\s*(?:mix|edit)|dj\s*(?:mix|edit)|phonk|hardstyle|hypertechno|amapiano|afro\s*(?:mix|refix)|house\s*(?:mix|version)|techno\s*(?:mix|version)|edm\s*(?:mix|version)|edit\s+audio)\b/.test(
+      lower
+    )
+  ) {
+    tags.add('remix');
+  }
+  if (
+    /\b(mashup|mash\s*up|megamix|vs\.?)\b/.test(lower) ||
+    /\b[a-z0-9']{2,}\s+x\s+[a-z0-9']{2,}\b/i.test(lower)
+  ) {
+    tags.add('mashup');
+  }
+  if (/\b(sped\s*up|speed\s*up|spedup|fast\s+version|tiktok\s+(?:version|speed))\b/.test(lower)) {
+    tags.add('sped_up');
+  }
+  if (/\b(nightcore|daycore)\b/.test(lower)) {
+    tags.add('nightcore');
+  }
+  if (
+    /\b(cover|covered\s+by|reprise|female\s+version|male\s+version|tribute|piano\s+cover|guitar\s+cover)\b/.test(
+      lower
+    )
+  ) {
+    tags.add('cover');
+  }
+  if (
+    /\b(dubbed|hindi\s+version|telugu\s+version|tamil\s+version|malayalam\s+version|kannada\s+version|english\s+version|korean\s+version|japanese\s+version|spanish\s+version)\b/.test(
+      lower
+    )
+  ) {
+    tags.add('dubbed');
+  }
+  if (
+    /\b(instrumental|karaoke|bgm|background\s+score|minus\s+one|type\s+beat|free\s+beat|backing\s+track|beat\s+only)\b/.test(
+      lower
+    )
+  ) {
+    tags.add('instrumental');
+  }
+  if (/\b(extended|extended\s+mix|1\s*hour|loop|long\s+version|full\s+version|uncut)\b/.test(lower)) {
+    tags.add('extended');
+  }
+  if (/\b(acoustic|unplugged|stripped|piano\s+version|guitar\s+version)\b/.test(lower)) {
+    tags.add('acoustic');
+  }
+  if (/\b(lofi|lo-fi|lo\s+fi|chillhop)\b/.test(lower)) {
+    tags.add('lofi');
+  }
+  if (/\b(8d|3d\s+audio|spatial\s+8d|16d)\b/.test(lower)) {
+    tags.add('8d');
+  }
+  if (/\b(live|concert|mtv\s+unplugged|tour\s+version|live\s+session)\b/.test(lower)) {
+    tags.add('live');
+  }
+
+  return tags;
+}
+
+function extractSearchCoreTitle(raw: string): string {
+  const cleaned = String(raw || '')
+    .replace(/\s*\(from\s+["']?[^)"']+["']?\)/gi, ' ')
+    .replace(/\s*-\s*from\s+["']?[^"']+["']?$/gi, ' ')
+    .replace(
+      /\b(slowed\s+to\s+perfection|slowed|reverb|reverbed|remix|rmx|rework|refix|bootleg|flip|mashup|megamix|sped\s*up|speed\s*up|nightcore|cover|reprise|dubbed|instrumental|karaoke|bgm|extended|acoustic|unplugged|lofi|lo-fi|8d|live|official|music|video|audio|lyrics|lyric|visualizer|hd|4k|plus)\b/gi,
+      ' '
+    );
+  return normalizeSearchText(cleaned);
+}
+
+function isAlternateOrRemixVersion(track: Track): boolean {
+  const combined = `${track.title} ${track.album} ${track.artist}`;
+  const tags = extractSearchVersionTags(combined);
+  if (
+    tags.has('remix') ||
+    tags.has('mashup') ||
+    tags.has('slowed') ||
+    tags.has('reverb') ||
+    tags.has('sped_up') ||
+    tags.has('nightcore') ||
+    tags.has('cover') ||
+    tags.has('dubbed') ||
+    tags.has('lofi') ||
+    tags.has('8d') ||
+    tags.has('extended') ||
+    tags.has('instrumental') ||
+    tags.has('acoustic')
+  ) {
+    return true;
+  }
+  return /\b(muzzic|edit|bootleg|flip|refix|rework|vip|phonk|hardstyle|nightcore|slowed|reverb|mashup)\b/i.test(
+    combined
+  );
+}
+
+function computeTokenOverlap(queryNorm: string, targetNorm: string): number {
+  if (!queryNorm || !targetNorm) return 0;
+  if (queryNorm === targetNorm) return 1;
+  const qTokens = queryNorm.split(' ').filter((w) => w.length >= 2 || /^\d+$/.test(w));
+  const tTokens = new Set(targetNorm.split(' ').filter((w) => w.length >= 2 || /^\d+$/.test(w)));
+  if (qTokens.length === 0 || tTokens.size === 0) return 0;
+  let hits = 0;
+  for (const qt of qTokens) {
+    if (tTokens.has(qt)) {
+      hits += 1;
+    } else if (
+      qt.length >= 3 &&
+      Array.from(tTokens).some((tt) => tt.startsWith(qt) || (tt.length >= 4 && qt.startsWith(tt)))
+    ) {
+      hits += 0.8;
+    }
+  }
+  return hits / qTokens.length;
+}
+
+/**
+ * 4-Tier Intelligent Search Result Ranking:
+ *   Tier 1 (1000+): Exact title, artist, and version match.
+ *   Tier 2 (600-999): Strong keyword match with version alignment.
+ *   Tier 3 (250-599): Closely related song versions (alternate remixes, slowed, covers, or originals when a remix was searched).
+ *   Tier 4 (0-249): Popularity and personalized relevance.
+ */
 function scoreCandidateForSearch(
   track: Track,
   cleanQuery: string,
   isSoundtrackTrack = false
 ): number {
-  // Normalize separators like em-dash "Title — Artist" into clean tokens
   const flatQuery = cleanQuery.replace(/[—–\-|/]+/g, ' ').replace(/\s+/g, ' ').trim();
-  const qNorm = normalizeText(flatQuery);
-  const tNorm = normalizeText(track.title);
-  const aNorm = normalizeText(track.artist);
-  const albNorm = normalizeText(track.album);
-  const combinedNorm = `${tNorm} ${aNorm} ${albNorm}`.trim();
+  const qFull = normalizeSearchText(flatQuery);
+  const tFull = normalizeSearchText(track.title);
+  const aFull = normalizeSearchText(track.artist);
+  const albFull = normalizeSearchText(track.album);
+  const combinedFull = `${tFull} ${aFull} ${albFull}`.trim();
 
-  // Intent flags from user's search query
-  const qTags = extractRecordingVersions(cleanQuery);
-  const userWantsRemix =
-    qTags.has('remix') || qTags.has('mashup') || /\b(mix|edit|version)\b/i.test(cleanQuery) || /\bvs\.?\b/i.test(cleanQuery);
-  const userWantsSlowed = qTags.has('slowed') || qTags.has('reverb');
-  const userWantsSpedUp = qTags.has('sped_up');
-  const userWantsCover = qTags.has('cover') || qTags.has('acoustic');
-  const userWantsKaraoke = qTags.has('karaoke') || qTags.has('instrumental');
+  const qCore = extractSearchCoreTitle(flatQuery) || qFull;
+  const tCore = extractSearchCoreTitle(track.title) || tFull;
 
-  // Candidate flags
-  const candText = `${track.title} ${track.album} ${track.artist}`;
-  const candTags = extractRecordingVersions(candText);
-  const isRemix = candTags.has('remix') || candTags.has('mashup');
-  const isSlowed = candTags.has('slowed') || candTags.has('reverb');
-  const isSpedUp = candTags.has('sped_up');
-  const isCover = candTags.has('cover');
-  const isKaraoke = candTags.has('karaoke') || candTags.has('instrumental');
-  const isCompilation = isCompilationAlbum(track.album);
+  const qTags = extractSearchVersionTags(cleanQuery);
+  const candTags = extractSearchVersionTags(`${track.title} ${track.album} ${track.artist}`);
 
-  const titleSim = stringSimilarity(flatQuery, track.title);
-  const tokenSim = tokenOverlapScore(flatQuery, track.title);
-  const combinedTokenSim = tokenOverlapScore(flatQuery, combinedNorm);
-  const bestTitleScore = Math.max(titleSim, tokenSim);
+  const requestedTagCount = qTags.size;
+  let matchedTagCount = 0;
+  for (const tag of qTags) {
+    if (candTags.has(tag)) {
+      matchedTagCount++;
+    } else if (tag === 'reverb' && candTags.has('slowed')) {
+      matchedTagCount += 0.75;
+    } else if (tag === 'slowed' && candTags.has('reverb')) {
+      matchedTagCount += 0.5;
+    } else if (tag === 'remix' && (candTags.has('mashup') || candTags.has('slowed') || candTags.has('sped_up'))) {
+      matchedTagCount += 0.6;
+    } else if (tag === 'mashup' && candTags.has('remix')) {
+      matchedTagCount += 0.6;
+    }
+  }
 
-  const artistPrimary = normalizeText(track.artist.split(/[,&]/)[0] || track.artist);
-  const queryMatchesArtist =
-    (aNorm.length > 2 && (qNorm.includes(aNorm) || aNorm.includes(qNorm))) ||
-    (artistPrimary.length > 2 && qNorm.includes(artistPrimary));
+  // Artist matching checks
+  const artistSegments = track.artist
+    .split(/[,&]|\bfeat\.?\b|\bft\.?\b/i)
+    .map((s) => normalizeSearchText(s))
+    .filter((s) => s.length >= 2);
+  const primaryArtist = artistSegments[0] || aFull;
 
-  // Detect title contained cleanly inside "Title — Artist" query
-  const titleInQuery = tNorm.length >= 3 && qNorm.includes(tNorm);
+  const artistExplicitlyInQuery =
+    (aFull.length >= 3 && qFull.includes(aFull)) ||
+    (primaryArtist.length >= 3 && qFull.includes(primaryArtist)) ||
+    artistSegments.some((seg) => seg.length >= 3 && qFull.includes(seg));
+
+  const queryIsArtistName =
+    aFull.length >= 2 && (qFull === aFull || qFull === primaryArtist || aFull.startsWith(qFull));
+
+  // Core title & full title similarity
+  const fullTitleOverlap = computeTokenOverlap(qFull, tFull);
+  const coreTitleOverlap = computeTokenOverlap(qCore, tCore);
+  const reverseCoreTitleOverlap = computeTokenOverlap(tCore, qCore);
+  const combinedOverlap = computeTokenOverlap(qFull, combinedFull);
+  const coreInCombinedOverlap = computeTokenOverlap(qCore, `${tCore} ${aFull} ${albFull}`);
+
+  const exactFullTitle = Boolean(tFull && qFull && tFull === qFull);
+  const exactCoreTitle = Boolean(tCore && qCore && tCore === qCore);
+  const exactTitleAndArtist =
+    Boolean(tCore && tCore.length >= 2 && qCore.includes(tCore) && artistExplicitlyInQuery) ||
+    Boolean(tFull && tFull.length >= 2 && qFull.includes(tFull) && artistExplicitlyInQuery);
 
   const queryMatchesAlbum =
-    albNorm.length > 2 &&
-    (qNorm.includes(albNorm) || (flatQuery.length > track.title.length + 2 && albNorm.includes(qNorm)));
+    albFull.length >= 3 && (qFull.includes(albFull) || albFull === qFull);
 
-  // Irrelevant cutoff
+  // Filter out completely unrelated results
   if (
-    bestTitleScore < 0.25 &&
-    combinedTokenSim < 0.45 &&
-    !titleInQuery &&
-    !queryMatchesArtist &&
+    fullTitleOverlap < 0.25 &&
+    coreTitleOverlap < 0.3 &&
+    combinedOverlap < 0.35 &&
+    coreInCombinedOverlap < 0.35 &&
+    !exactTitleAndArtist &&
+    !artistExplicitlyInQuery &&
+    !queryIsArtistName &&
     !queryMatchesAlbum &&
     !isSoundtrackTrack
   ) {
     return -999;
   }
 
-  let score = 0;
+  // Determine version alignment between query and candidate
+  const hasAllRequestedVersions =
+    requestedTagCount > 0 && matchedTagCount >= requestedTagCount;
+  const hasSomeRequestedVersions =
+    requestedTagCount > 0 && matchedTagCount > 0;
+  const missingRequestedVersion =
+    requestedTagCount > 0 && matchedTagCount === 0;
 
-  // 1. Soundtrack original bonus
+  // When the user did NOT type a version modifier, an alternate version is still an exact match IF the user
+  // explicitly queried the remix/cover creator's name (e.g. "Attention TommyMuzzic", "S&M Luke Muzzic").
+  const hasUnrequestedVariantTags =
+    requestedTagCount === 0 && candTags.size > 0 && !artistExplicitlyInQuery;
+
+  const isExactVersionAlignment =
+    requestedTagCount > 0
+      ? hasAllRequestedVersions
+      : !hasUnrequestedVariantTags;
+
+  let tierBase = 0;
+
+  // TIER 1 (1000 - 1400): Exact title, artist, and version match
+  if (
+    isExactVersionAlignment &&
+    (exactFullTitle ||
+      exactTitleAndArtist ||
+      (exactCoreTitle && (artistExplicitlyInQuery || requestedTagCount > 0 || reverseCoreTitleOverlap >= 0.85)))
+  ) {
+    tierBase = 1050;
+    if (exactFullTitle) tierBase += 120;
+    if (exactTitleAndArtist) tierBase += 140;
+    if (requestedTagCount > 0 && hasAllRequestedVersions) {
+      tierBase += 90 + matchedTagCount * 25;
+    }
+  }
+  // TIER 2 (600 - 999): Strong keyword match (preserves requested version modifiers; never lets plain original beat requested remix)
+  else if (
+    !missingRequestedVersion &&
+    !hasUnrequestedVariantTags &&
+    (combinedOverlap >= 0.72 ||
+      fullTitleOverlap >= 0.75 ||
+      (coreInCombinedOverlap >= 0.78 && (requestedTagCount === 0 || hasSomeRequestedVersions)) ||
+      (isSoundtrackTrack && coreInCombinedOverlap >= 0.5))
+  ) {
+    tierBase = 620;
+    tierBase += Math.round(combinedOverlap * 140 + fullTitleOverlap * 90);
+    if (artistExplicitlyInQuery) tierBase += 65;
+    if (hasAllRequestedVersions) tierBase += 75;
+    else if (hasSomeRequestedVersions) tierBase += 40;
+  }
+  // TIER 3 (250 - 599): Closely related song versions (e.g. remixes/slowed when searching original, or original/other remixes when searching a remix)
+  else if (
+    exactCoreTitle ||
+    (coreTitleOverlap >= 0.65 && reverseCoreTitleOverlap >= 0.5) ||
+    combinedOverlap >= 0.5 ||
+    coreInCombinedOverlap >= 0.55 ||
+    isSoundtrackTrack
+  ) {
+    tierBase = 260;
+    tierBase += Math.round(
+      Math.max(coreTitleOverlap, combinedOverlap, coreInCombinedOverlap) * 160
+    );
+    if (hasSomeRequestedVersions) {
+      tierBase += 70;
+    } else if (missingRequestedVersion) {
+      // Never allow an original song to jump above a requested remix
+      tierBase -= 45;
+    }
+    if (artistExplicitlyInQuery) {
+      tierBase += 45;
+    }
+  }
+  // TIER 4 (0 - 249): Popularity and personalized relevance
+  else {
+    tierBase = Math.round(
+      Math.max(combinedOverlap, coreInCombinedOverlap, fullTitleOverlap) * 140
+    );
+    if (queryIsArtistName || artistExplicitlyInQuery) {
+      tierBase += 75;
+    }
+    if (queryMatchesAlbum) {
+      tierBase += 55;
+    }
+  }
+
+  // Fine-grained tie-breakers within each tier
+  let tieBreaker = 0;
+
   if (isSoundtrackTrack) {
-    score += 130;
+    tieBreaker += 35;
   }
 
-  // 2. Exact / prefix / combined "Title — Artist" Match
-  if (tNorm === qNorm) {
-    score += 75;
-  } else if (titleInQuery && queryMatchesArtist) {
-    score += 92; // Exact match on both Title and Artist from "Title — Artist" query
-  } else if (titleInQuery && queryMatchesAlbum) {
-    score += 86; // Exact match on both Title and Movie/Album from "Chuttamalle — Devara"
-  } else if (tNorm.startsWith(qNorm) || qNorm.startsWith(tNorm)) {
-    score += 58;
+  // Only apply KNOWN_ORIGINALS tie-breaker when user is NOT searching for a remix/slowed/cover AND did NOT specify another artist
+  if (
+    requestedTagCount === 0 &&
+    !artistExplicitlyInQuery &&
+    candTags.size === 0 &&
+    KNOWN_ORIGINALS[tCore]
+  ) {
+    const expectedOrig = normalizeSearchText(KNOWN_ORIGINALS[tCore]);
+    if (expectedOrig && aFull.includes(expectedOrig)) {
+      tieBreaker += 32;
+    }
+  }
+
+  if (!isCompilationAlbum(track.album)) {
+    tieBreaker += 8;
   } else {
-    score += bestTitleScore * 48 + combinedTokenSim * 34;
+    tieBreaker -= 12;
   }
 
-  // 3. Artist match bonus
-  if (queryMatchesArtist) {
-    score += 48;
-  }
-
-  // 4. Album match bonus
-  if (queryMatchesAlbum) {
-    score += 36;
-  }
-
-  // 5. Official Original Album Bonus
-  if (!isCompilation) {
-    if (albNorm.includes(aNorm) || aNorm.includes(albNorm)) {
-      score += 20;
-    } else if (albNorm === tNorm || albNorm.includes(tNorm)) {
-      score += 14;
-    }
-  }
-
-  // 6. Anti-compilation penalty
-  if (isCompilation) {
-    score -= 42;
-  }
-
-  // 7. Karaoke / Cover penalties
-  if (isKaraoke) {
-    score += userWantsKaraoke ? 50 : -85;
-  }
-  if (isCover) {
-    score += userWantsCover ? 45 : -70;
-  }
-
-  // 8. Remix / Mashup matching
-  if (isRemix) {
-    score += userWantsRemix ? 58 : -48;
-  } else if (userWantsRemix && qTags.has('mashup')) {
-    score -= 22;
-  }
-
-  // 9. Slowed / Reverb / Sped-up matching
-  if (isSlowed) {
-    score += userWantsSlowed ? 62 : -48;
-  } else if (userWantsSlowed) {
-    score -= 26;
-  }
-  if (isSpedUp) {
-    score += userWantsSpedUp ? 55 : -45;
-  }
-
-  // 10. Known iconic original artist bonus / cover suppression (only when track title actually matches the query!)
-  const matchedOriginalArtist =
-    !userWantsRemix && !userWantsSlowed && (titleInQuery || bestTitleScore >= 0.45)
-      ? KNOWN_ORIGINALS[tNorm]
-      : undefined;
-  if (matchedOriginalArtist) {
-    const origNorm = normalizeText(matchedOriginalArtist);
-    const origWords = origNorm.split(' ').filter((w) => w.length > 2);
-    const matchesOriginal = aNorm.includes(origNorm) || origWords.some((w) => aNorm.includes(w));
-    if (matchesOriginal) {
-      score += 88;
-    } else if (!userWantsCover && !userWantsRemix) {
-      score -= 90;
-    }
-  }
-
-  // 11. Penalize unrequested multi-artist uploads vs exact solo artist match
-  // e.g. "The Weeknd, Magik Luuk" or "Arctic Monkeys, Lexz" when user searched "The Weeknd" / "Arctic Monkeys"
-  const artistListCount = track.artist.split(/[,&]/).filter((s) => s.trim().length > 0).length;
-  const queryRequestsCollab = /[,&]|\b(feat|ft|featuring|with|x)\b/i.test(cleanQuery);
-  if (!queryRequestsCollab && !userWantsRemix && queryMatchesArtist) {
-    if (artistListCount === 1 && !qNorm.includes(',')) {
-      score += 18;
-    } else if (artistListCount === 2 && !qNorm.includes(aNorm)) {
-      score -= 18;
-    } else if (artistListCount >= 3 && !qNorm.includes(aNorm)) {
-      score -= 48;
-    }
-  }
-
-  // 12. Full-audio stream bonus (mild tie-breaker so regional providers don't override exact global matches)
+  if (track.duration >= 45) tieBreaker += 5;
+  if (track.isrc) tieBreaker += 4;
   if (!track.capabilities.isPreviewOnly && track.playbackStatus === 'full-audio') {
-    score += 6;
+    tieBreaker += 4;
   }
 
-  // 13. Real duration & ISRC quality bonus
-  if (track.duration > 60) score += 6;
-  if (track.isrc) score += 8;
+  return tierBase + tieBreaker;
+}
 
-  return score;
+/**
+ * Deduplicates identical uploads across providers while strictly preserving genuinely different versions
+ * (remixes, slowed+reverb, mashups, sped-up, nightcore, covers, dubbed, extended, or uploads by different creators).
+ */
+function deduplicateSearchTracks(tracks: Track[]): Track[] {
+  const byVideoId = new Set<string>();
+  const map = new Map<string, Track>();
+
+  for (const t of tracks) {
+    const vid = (t.videoId || (t.provider === 'youtube' ? t.playbackRef : '') || '').trim();
+    if (vid && byVideoId.has(vid)) {
+      continue;
+    }
+    if (vid) {
+      byVideoId.add(vid);
+    }
+
+    const normFullTitle = normalizeSearchText(t.title);
+    const primaryArtist = normalizeSearchText(t.artist.split(/[,&]/)[0] || t.artist);
+    const versionSig =
+      Array.from(extractSearchVersionTags(`${t.title} ${t.album}`))
+        .sort()
+        .join('|') || 'orig';
+
+    const key = `${normFullTitle}__${primaryArtist}__${versionSig}`;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, t);
+      continue;
+    }
+
+    const durDiff =
+      existing.duration > 35 && t.duration > 35 ? Math.abs(existing.duration - t.duration) : 0;
+
+    // If two tracks have the same title/artist/version tag but significantly different durations (> 12s),
+    // treat them as distinct versions (e.g. radio edit vs extended version or different remix arrangement).
+    if (durDiff > 12) {
+      const distinctKey = `${key}__dur_${Math.round(t.duration / 10)}`;
+      if (!map.has(distinctKey)) {
+        map.set(distinctKey, t);
+      }
+      continue;
+    }
+
+    const mergedMeta = {
+      artwork: existing.artwork || t.artwork,
+      isrc: existing.isrc || t.isrc,
+      videoId: existing.videoId || t.videoId,
+      duration:
+        existing.duration > 40
+          ? existing.duration
+          : t.duration > 40
+          ? t.duration
+          : existing.duration || t.duration,
+      releaseYear: existing.releaseYear || t.releaseYear,
+    };
+
+    const existingFull = !existing.capabilities.isPreviewOnly && existing.playbackStatus === 'full-audio';
+    const nextFull = !t.capabilities.isPreviewOnly && t.playbackStatus === 'full-audio';
+
+    if (!existingFull && nextFull && durDiff <= 12) {
+      map.set(key, { ...t, ...mergedMeta, artwork: t.artwork || existing.artwork });
+    } else {
+      map.set(key, { ...existing, ...mergedMeta });
+    }
+  }
+
+  return Array.from(map.values());
 }
 
 export async function searchAllProviders(options: {
@@ -1768,22 +2048,39 @@ export async function searchAllProviders(options: {
   filter?: string;
   language?: string;
   explicitFilter?: boolean;
+  limit?: number;
+  page?: number;
 }): Promise<SearchResponsePayload> {
   const cleanQuery = options.query.trim().slice(0, 120);
   const normalizedQuery = cleanQuery.replace(/[—–]+/g, ' ').replace(/\s+/g, ' ').trim();
   const filter = options.filter || 'all';
+  const page = Math.max(1, Number(options.page) || 1);
+  const perPage = Math.min(60, Math.max(12, Number(options.limit) || 24));
+  const targetCount = page * perPage;
+
+  const cacheKey = `search:v5:${filter}:${options.language || 'all'}:${Boolean(
+    options.explicitFilter
+  )}:${page}:${perPage}:${cleanQuery.toLowerCase()}`;
+  const cached = apiCache.get<SearchResponsePayload>(cacheKey);
+  if (cached) return cached;
 
   // Detect soundtrack intent including "Devara original soundtrack", "Animal original soundtrack"
   const soundtrackIntent = detectSoundtrackIntent(normalizedQuery);
-  const queryTags = extractRecordingVersions(cleanQuery);
-  const isRemixOrMashup =
-    queryTags.has('remix') ||
-    queryTags.has('mashup') ||
-    queryTags.has('slowed') ||
-    queryTags.has('reverb') ||
-    queryTags.has('sped_up');
-
+  const queryVersionTags = extractSearchVersionTags(cleanQuery);
   const searchTerm = soundtrackIntent.isSoundtrack ? soundtrackIntent.movieTitle : normalizedQuery;
+
+  // When the user selects the "Remixes" filter chip without typing a remix keyword in the query,
+  // run an additional remix/slowed/mashup query so real alternate versions are retrieved.
+  const needsSupplementalRemixQuery =
+    filter === 'remixes' && queryVersionTags.size === 0;
+  const remixSearchQuery = needsSupplementalRemixQuery
+    ? `${normalizedQuery} remix slowed reverb mashup`
+    : normalizedQuery;
+
+  const ytmSongLimit = page > 1 ? 24 : 16;
+  const ytmVideoLimit = filter === 'videos' || filter === 'remixes' || page > 1 ? 18 : 12;
+  const ytCatalogLimit =
+    filter === 'remixes' || queryVersionTags.size > 0 || page > 1 ? 20 : 14;
 
   const [
     deezerRes,
@@ -1794,42 +2091,64 @@ export async function searchAllProviders(options: {
     ytmOstRes,
     ytmAlbumsRes,
     ytmArtistsRes,
+    ytmPlaylistsRes,
     audiusRes,
     jamendoRes,
     ytmVideosRes,
+    ytCatalogRes,
+    remixSuppYtmRes,
+    remixSuppYtCatRes,
   ] = await Promise.allSettled([
-    filter === 'videos'
+    filter === 'videos' || filter === 'playlists'
       ? Promise.resolve({ tracks: [], albums: [], artists: [] })
-      : searchDeezerCatalog(searchTerm, 18, { explicitFilter: options.explicitFilter }),
-    filter === 'videos'
+      : searchDeezerCatalog(searchTerm, page > 1 ? 25 : 18, { explicitFilter: options.explicitFilter }),
+    filter === 'videos' || filter === 'playlists'
       ? Promise.resolve({ tracks: [], albums: [], artists: [] })
-      : searchItunes(searchTerm, 16, { explicitFilter: options.explicitFilter }),
-    filter === 'videos'
+      : searchItunes(searchTerm, page > 1 ? 24 : 16, { explicitFilter: options.explicitFilter }),
+    filter === 'videos' || filter === 'playlists'
       ? Promise.resolve([])
-      : searchYouTubeMusic(normalizedQuery, 12, { mode: 'songs', gl: 'US' }),
-    filter === 'videos'
+      : searchYouTubeMusic(normalizedQuery, ytmSongLimit, { mode: 'songs', gl: 'US' }),
+    filter === 'videos' || filter === 'playlists'
       ? Promise.resolve({ tracks: [], albums: [], artists: [] })
-      : searchSaavn(searchTerm, 20, {
+      : searchSaavn(searchTerm, page > 1 ? 28 : 20, {
           languageHint: options.language && options.language !== 'All' ? options.language : undefined,
           explicitFilter: options.explicitFilter,
         }),
-    soundtrackIntent.isSoundtrack
+    soundtrackIntent.isSoundtrack && filter !== 'videos' && filter !== 'playlists'
       ? searchSaavnSoundtrack(soundtrackIntent.movieTitle, options.explicitFilter)
       : Promise.resolve([]),
-    soundtrackIntent.isSoundtrack
+    soundtrackIntent.isSoundtrack && filter !== 'videos' && filter !== 'playlists'
       ? searchInnertubeSoundtrackTracks(soundtrackIntent.movieTitle, 14)
       : Promise.resolve({ tracks: [], albums: [] }),
-    filter === 'videos'
+    filter === 'videos' || filter === 'playlists' || filter === 'remixes'
       ? Promise.resolve([])
-      : searchInnertubeAlbums(searchTerm, 6),
-    filter === 'videos'
+      : searchInnertubeAlbums(searchTerm, filter === 'albums' ? 16 : 8),
+    filter === 'videos' || filter === 'playlists' || filter === 'remixes'
       ? Promise.resolve([])
-      : searchInnertubeArtists(searchTerm, 6),
-    filter === 'videos' ? Promise.resolve([]) : searchAudius(normalizedQuery, 10),
-    filter === 'videos' ? Promise.resolve([]) : searchJamendo(normalizedQuery, 8),
-    filter === 'videos'
-      ? searchYouTubeMusic(normalizedQuery, 12, { mode: 'videos', gl: 'US' })
-      : searchYouTubeMusic(normalizedQuery, 6, { mode: 'videos', gl: 'US' }),
+      : searchInnertubeArtists(searchTerm, filter === 'artists' ? 16 : 8),
+    filter === 'videos' || filter === 'songs' || filter === 'remixes' || filter === 'artists' || filter === 'albums'
+      ? Promise.resolve([])
+      : searchInnertubePlaylists(searchTerm, filter === 'playlists' ? 18 : 8),
+    filter === 'videos' || filter === 'playlists'
+      ? Promise.resolve([])
+      : searchAudius(normalizedQuery, page > 1 ? 16 : 10),
+    filter === 'videos' || filter === 'playlists'
+      ? Promise.resolve([])
+      : searchJamendo(normalizedQuery, 8),
+    filter === 'playlists'
+      ? Promise.resolve([])
+      : searchYouTubeMusic(remixSearchQuery, ytmVideoLimit, { mode: 'videos', gl: 'US' }),
+    filter === 'playlists'
+      ? Promise.resolve([])
+      : searchInnertubeYouTubeCatalog(remixSearchQuery, ytCatalogLimit, {
+          languageHint: options.language && options.language !== 'All' ? options.language : undefined,
+        }),
+    needsSupplementalRemixQuery
+      ? searchYouTubeMusic(`${normalizedQuery} slowed remix`, 14, { mode: 'songs', gl: 'US' })
+      : Promise.resolve([]),
+    needsSupplementalRemixQuery
+      ? searchAudius(`${normalizedQuery} remix`, 10)
+      : Promise.resolve([]),
   ]);
 
   const deezerData = deezerRes.status === 'fulfilled' ? deezerRes.value : { tracks: [], albums: [], artists: [] };
@@ -1840,13 +2159,17 @@ export async function searchAllProviders(options: {
   const ytmOstData = ytmOstRes.status === 'fulfilled' ? ytmOstRes.value : { tracks: [], albums: [] };
   const ytmAlbums = ytmAlbumsRes.status === 'fulfilled' ? ytmAlbumsRes.value : [];
   const ytmArtists = ytmArtistsRes.status === 'fulfilled' ? ytmArtistsRes.value : [];
+  const ytmPlaylists = ytmPlaylistsRes.status === 'fulfilled' ? ytmPlaylistsRes.value : [];
   const audiusTracks = audiusRes.status === 'fulfilled' ? audiusRes.value : [];
   const jamendoTracks = jamendoRes.status === 'fulfilled' ? jamendoRes.value : [];
   const ytmVideos = ytmVideosRes.status === 'fulfilled' ? ytmVideosRes.value : [];
+  const ytCatalogVideos = ytCatalogRes.status === 'fulfilled' ? ytCatalogRes.value : [];
+  const remixSuppYtm = remixSuppYtmRes.status === 'fulfilled' ? remixSuppYtmRes.value : [];
+  const remixSuppAudius = remixSuppYtCatRes.status === 'fulfilled' ? remixSuppYtCatRes.value : [];
 
   const toGlobalCatalogTrack = (yt: Track): Track => ({
     ...yt,
-    videoId: yt.playbackRef,
+    videoId: yt.videoId || yt.playbackRef,
     playbackStatus: 'preview-only',
     capabilities: {
       ...yt.capabilities,
@@ -1857,11 +2180,15 @@ export async function searchAllProviders(options: {
     },
   });
 
-  // Convert YouTube Music song search entries into global catalog tracks (audio-first resolution, optional videoId kept)
+  // Convert YouTube Music songs, YouTube Music video uploads, and YouTube general catalog music uploads
+  // into playable catalog tracks so unofficial remixes, slowed+reverb, mashups, fan uploads, covers,
+  // and regional songs categorized as videos by YouTube are included in Songs, Remixes, and All.
   const ytmCatalogTracks: Track[] = ytmRawSongs.map(toGlobalCatalogTrack);
   const ytmOstTracks: Track[] = ytmOstData.tracks.map(toGlobalCatalogTrack);
+  const ytmVideoCatalogTracks: Track[] = ytmVideos.map(toGlobalCatalogTrack);
+  const ytGeneralCatalogTracks: Track[] = ytCatalogVideos.map(toGlobalCatalogTrack);
+  const remixSuppCatalogTracks: Track[] = remixSuppYtm.map(toGlobalCatalogTrack);
 
-  // Global Music Catalog candidate pool (discovery remains strictly decoupled from playback resolution)
   const candidatePool: { track: Track; isSoundtrack: boolean }[] = [];
 
   for (const t of ostTracks) {
@@ -1870,16 +2197,28 @@ export async function searchAllProviders(options: {
   for (const t of ytmOstTracks) {
     candidatePool.push({ track: t, isSoundtrack: true });
   }
+  for (const t of ytmCatalogTracks) {
+    candidatePool.push({ track: t, isSoundtrack: false });
+  }
+  for (const t of ytGeneralCatalogTracks) {
+    candidatePool.push({ track: t, isSoundtrack: false });
+  }
+  for (const t of ytmVideoCatalogTracks) {
+    candidatePool.push({ track: t, isSoundtrack: false });
+  }
+  for (const t of remixSuppCatalogTracks) {
+    candidatePool.push({ track: t, isSoundtrack: false });
+  }
+  for (const t of remixSuppAudius) {
+    candidatePool.push({ track: t, isSoundtrack: false });
+  }
+  for (const t of saavnData.tracks) {
+    candidatePool.push({ track: t, isSoundtrack: false });
+  }
   for (const t of deezerData.tracks) {
     candidatePool.push({ track: t, isSoundtrack: false });
   }
   for (const t of itunesData.tracks) {
-    candidatePool.push({ track: t, isSoundtrack: false });
-  }
-  for (const t of ytmCatalogTracks) {
-    candidatePool.push({ track: t, isSoundtrack: false });
-  }
-  for (const t of saavnData.tracks) {
     candidatePool.push({ track: t, isSoundtrack: false });
   }
   for (const t of audiusTracks) {
@@ -1889,52 +2228,96 @@ export async function searchAllProviders(options: {
     candidatePool.push({ track: t, isSoundtrack: false });
   }
 
-  // Score candidates
+  const effectiveScoringQuery = needsSupplementalRemixQuery
+    ? `${cleanQuery} remix slowed`
+    : cleanQuery;
+
   const scored = candidatePool
     .filter((entry) => !(options.explicitFilter && entry.track.isExplicit))
     .map((entry, idx) => {
-      const rank = scoreCandidateForSearch(entry.track, cleanQuery, entry.isSoundtrack) - idx * 0.2;
+      const rank =
+        scoreCandidateForSearch(entry.track, effectiveScoringQuery, entry.isSoundtrack) - idx * 0.08;
       return { track: entry.track, rank };
     })
     .filter((entry) => entry.rank > -100)
     .sort((a, b) => b.rank - a.rank)
     .map((entry) => entry.track);
 
-  const audioTracks = deduplicateAudioTracks(scored, isRemixOrMashup);
+  const deduplicatedTracks = deduplicateSearchTracks(scored);
+
+  // Filter for 'remixes' chip: include mashups, slowed, sped-up, reverb, nightcore, covers, lofi, 8D, and alternate versions
+  const filteredTracks =
+    filter === 'remixes'
+      ? deduplicatedTracks.filter((t) => isAlternateOrRemixVersion(t))
+      : deduplicatedTracks;
+
+  // Combine and deduplicate video results (YouTube Music videos + general YouTube catalog videos)
+  const videoSeen = new Set<string>();
+  const combinedVideos: Track[] = [];
+  for (const v of [...ytmVideos, ...ytCatalogVideos]) {
+    const vid = v.videoId || v.playbackRef;
+    if (!vid || videoSeen.has(vid)) continue;
+    videoSeen.add(vid);
+    combinedVideos.push(v);
+  }
 
   const albumMap = new Map<string, AlbumSummary>();
   for (const a of [
     ...ytmOstData.albums,
+    ...ytmAlbums,
     ...deezerData.albums,
     ...saavnData.albums,
     ...itunesData.albums,
-    ...ytmAlbums,
   ]) {
-    const key = normalizeText(`${a.title}_${a.artist}`);
+    const key = normalizeSearchText(`${a.title}_${a.artist}`);
     if (key && !albumMap.has(key)) albumMap.set(key, a);
   }
 
   const artistMap = new Map<string, ArtistSummary>();
-  for (const ar of [...deezerData.artists, ...saavnData.artists, ...itunesData.artists, ...ytmArtists]) {
-    const key = normalizeText(ar.name);
+  for (const ar of [...ytmArtists, ...deezerData.artists, ...saavnData.artists, ...itunesData.artists]) {
+    const key = normalizeSearchText(ar.name);
     if (key && !artistMap.has(key)) artistMap.set(key, ar);
   }
 
+  const playlists: SearchPlaylistSummary[] = ytmPlaylists.map((pl) => ({
+    id: pl.id,
+    playlistId: pl.playlistId,
+    title: pl.title,
+    subtitle: pl.subtitle,
+    artwork: pl.artwork,
+    provider: 'youtube',
+  }));
+
+  // Build rich autocomplete suggestions that preserve version modifiers
   const suggestionSet = new Set<string>();
-  for (const t of audioTracks.slice(0, 6)) {
+  for (const t of filteredTracks.slice(0, 8)) {
     suggestionSet.add(t.title);
-    suggestionSet.add(t.artist);
+    if (t.artist && t.artist !== 'YouTube Music') {
+      suggestionSet.add(`${t.title} — ${t.artist.split(',')[0].trim()}`);
+      suggestionSet.add(t.artist);
+    }
   }
 
-  return {
+  const allMatchingTracks = filter === 'videos' ? combinedVideos : filteredTracks;
+  const pagedTracks = allMatchingTracks.slice(0, targetCount);
+  const hasMore =
+    allMatchingTracks.length > pagedTracks.length ||
+    (page === 1 && allMatchingTracks.length >= 16);
+
+  const payload: SearchResponsePayload = {
     query: cleanQuery,
     filter,
-    tracks: filter === 'videos' ? ytmVideos : audioTracks,
-    artists: Array.from(artistMap.values()).slice(0, 10),
-    albums: Array.from(albumMap.values()).slice(0, 10),
-    videos: ytmVideos,
+    tracks: pagedTracks,
+    artists: Array.from(artistMap.values()).slice(0, filter === 'artists' ? 20 : 10),
+    albums: Array.from(albumMap.values()).slice(0, filter === 'albums' ? 20 : 10),
+    playlists: playlists.slice(0, filter === 'playlists' ? 20 : 10),
+    videos: combinedVideos.slice(0, filter === 'videos' ? targetCount : 12),
     suggestions: Array.from(suggestionSet).slice(0, 8),
+    hasMore,
   };
+
+  apiCache.set(cacheKey, payload, 5 * 60 * 1000);
+  return payload;
 }
 
 export async function getAlbumDetails(albumTitle: string, artistName?: string): Promise<{

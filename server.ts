@@ -26,6 +26,17 @@ import {
 import { resolveStreamTicket, safeFetch } from './server/netSecurity.ts';
 import { getInnertubeUpNextTracks } from './server/innertube.ts';
 import {
+  createYtmSessionFromGoogleToken,
+  createYouTubeOAuthUrl,
+  disconnectYouTubeMusic,
+  exchangeAndroidYouTubeCallback,
+  getYouTubeMusicAuthStatus,
+  handleYouTubeOAuthCallback,
+  renderYouTubeCallbackHtml,
+  switchYouTubeMusicProfile,
+  syncYouTubeMusicLibrary,
+} from './server/youtubeOAuth.ts';
+import {
   getExploreCategories,
   getExploreCategoryDetail,
   getExplorePlaylistDetail,
@@ -33,14 +44,33 @@ import {
 import {
   createSpotifyAuthUrl,
   disconnectSpotifySession,
+  exchangeAndroidSpotifyCallback,
   getSpotifyConnectionStatus,
   getSpotifyPlaylistTracks,
   getSpotifyPlaylists,
+  getSpotifySavedTracks,
   getSpotifySessionFromRequest,
   handleSpotifyCallback,
+  invalidateSpotifySessionById,
   renderSpotifyCallbackHtml,
   searchSpotifyTracks,
+  syncSpotifyLibrary,
 } from './server/spotify.ts';
+import {
+  connectListenBrainzSession,
+  createDiscordAuthUrl,
+  createLastFmAuthUrl,
+  disconnectDiscordSession,
+  disconnectLastFmSession,
+  disconnectListenBrainzSession,
+  getDiscordStatus,
+  getLastFmStatus,
+  getListenBrainzStatus,
+  handleDiscordCallback,
+  handleLastFmCallback,
+  submitLastFmScrobble,
+  submitListenBrainzScrobble,
+} from './server/integrations.ts';
 import type { AudioQualityPreference, CustomAddonConfig, WebDavSourceConfig } from './src/types/music.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -101,17 +131,31 @@ async function startServer() {
         return;
       }
 
-      const allowedFilters = new Set(['all', 'songs', 'artists', 'albums', 'videos', 'playlists', 'genres', 'languages']);
+      const allowedFilters = new Set([
+        'all',
+        'songs',
+        'remixes',
+        'artists',
+        'albums',
+        'videos',
+        'playlists',
+        'genres',
+        'languages',
+      ]);
       const rawFilter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
       const filter = allowedFilters.has(rawFilter) ? rawFilter : 'all';
       const language = typeof req.query.language === 'string' ? req.query.language.slice(0, 40) : undefined;
       const explicitFilter = req.query.explicitFilter === 'true';
+      const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+      const page = typeof req.query.page === 'string' ? Number(req.query.page) : undefined;
 
       const results = await searchAllProviders({
         query: q,
         filter,
         language,
         explicitFilter,
+        limit,
+        page,
       });
 
       const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
@@ -222,6 +266,58 @@ async function startServer() {
     }
   });
 
+  const setSessionCookie = (
+    req: express.Request,
+    res: express.Response,
+    name: string,
+    value: string,
+    maxAgeSeconds: number
+  ) => {
+    const isHttps =
+      req.secure || req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https';
+    const cookieParts = [
+      `${name}=${encodeURIComponent(value)}`,
+      'Path=/',
+      'HttpOnly',
+      `Max-Age=${maxAgeSeconds}`,
+    ];
+    if (isHttps) {
+      cookieParts.push('SameSite=None', 'Secure', 'Partitioned');
+    } else {
+      cookieParts.push('SameSite=Lax');
+    }
+    res.setHeader('Set-Cookie', cookieParts.join('; '));
+  };
+
+  const verifySameOriginMutation: express.RequestHandler = (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const originHeader = req.get('origin');
+    const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+    const hasCustomHeader = Boolean(
+      req.get('x-wc-account') || req.get('x-spotify-session') || req.get('x-ytmusic-session')
+    );
+    if (originHeader && expectedHost) {
+      try {
+        const parsedOrigin = new URL(originHeader);
+        if (parsedOrigin.host.toLowerCase() !== expectedHost && !hasCustomHeader) {
+          res.status(403).json({ error: 'Cross-origin mutation rejected.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ error: 'Invalid request origin.' });
+        return;
+      }
+    }
+    next();
+  };
+
+  app.use('/api/spotify', verifySameOriginMutation);
+  app.use('/api/ytmusic', verifySameOriginMutation);
+  app.use('/api/integrations', verifySameOriginMutation);
+
   // Optional Official Spotify OAuth & API Endpoints
   app.get('/api/spotify/status', async (req, res) => {
     try {
@@ -249,6 +345,29 @@ async function startServer() {
     res.json(authData);
   });
 
+  app.post('/api/spotify/auth/exchange', async (req, res) => {
+    try {
+      const result = await exchangeAndroidSpotifyCallback(req, {
+        code: typeof req.body?.code === 'string' ? req.body.code : undefined,
+        state: typeof req.body?.state === 'string' ? req.body.state : undefined,
+        codeVerifier: typeof req.body?.codeVerifier === 'string' ? req.body.codeVerifier : undefined,
+        redirectUri: typeof req.body?.redirectUri === 'string' ? req.body.redirectUri : undefined,
+      });
+      if (!result.ok || !result.sessionId) {
+        res.status(400).json({ ok: false, error: result.error || 'Spotify authorization failed.' });
+        return;
+      }
+      setSessionCookie(req, res, 'wc_spotify_session', result.sessionId, 2592000);
+      res.json({
+        ok: true,
+        sessionToken: result.sessionId,
+        profile: result.profile,
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Unable to exchange Spotify authorization code.' });
+    }
+  });
+
   const spotifyCallbackHandler = async (req: express.Request, res: express.Response) => {
     try {
       const result = await handleSpotifyCallback({
@@ -258,20 +377,7 @@ async function startServer() {
       });
 
       if (result.ok && result.sessionId) {
-        const isHttps =
-          req.secure || req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https';
-        const cookieParts = [
-          `wc_spotify_session=${encodeURIComponent(result.sessionId)}`,
-          'Path=/',
-          'HttpOnly',
-          'Max-Age=2592000',
-        ];
-        if (isHttps) {
-          cookieParts.push('SameSite=None', 'Secure', 'Partitioned');
-        } else {
-          cookieParts.push('SameSite=Lax');
-        }
-        res.setHeader('Set-Cookie', cookieParts.join('; '));
+        setSessionCookie(req, res, 'wc_spotify_session', result.sessionId, 2592000);
       }
 
       res.setHeader('Content-Type', 'text/html; charset=utf-8');
@@ -293,11 +399,7 @@ async function startServer() {
 
   app.post('/api/spotify/disconnect', (req, res) => {
     disconnectSpotifySession(req);
-    const isHttps =
-      req.secure || req.get('x-forwarded-proto')?.split(',')[0].trim() === 'https';
-    const cookieParts = ['wc_spotify_session=', 'Path=/', 'HttpOnly', 'Max-Age=0'];
-    if (isHttps) cookieParts.push('SameSite=None', 'Secure', 'Partitioned');
-    res.setHeader('Set-Cookie', cookieParts.join('; '));
+    setSessionCookie(req, res, 'wc_spotify_session', '', 0);
     res.json({ ok: true });
   });
 
@@ -336,6 +438,31 @@ async function startServer() {
     res.json({ tracks });
   });
 
+  app.post('/api/spotify/sync', async (req, res) => {
+    const session = await getSpotifySessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ expired: true, error: 'Spotify account is not connected.' });
+      return;
+    }
+    try {
+      const result = await syncSpotifyLibrary(session);
+      if (!result.ok || !result.library) {
+        if (result.expired) {
+          invalidateSpotifySessionById(session.sessionId);
+          setSessionCookie(req, res, 'wc_spotify_session', '', 0);
+        }
+        res.status(result.expired ? 401 : 502).json({
+          expired: Boolean(result.expired),
+          error: result.error || 'Unable to sync Spotify library.',
+        });
+        return;
+      }
+      res.json(result.library);
+    } catch {
+      res.status(502).json({ error: 'Unable to synchronize Spotify library right now.' });
+    }
+  });
+
   app.get('/api/spotify/playlists', async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
@@ -345,7 +472,13 @@ async function startServer() {
     try {
       const playlists = await getSpotifyPlaylists(session.accessToken, session.profile.isPremium);
       res.json({ playlists });
-    } catch {
+    } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSpotifySessionById(session.sessionId);
+        setSessionCookie(req, res, 'wc_spotify_session', '', 0);
+        res.status(401).json({ expired: true, error: 'Spotify session expired. Please reconnect.' });
+        return;
+      }
       res.status(502).json({ error: 'Unable to fetch Spotify playlists right now.' });
     }
   });
@@ -363,9 +496,322 @@ async function startServer() {
         session.profile.isPremium
       );
       res.json({ tracks });
-    } catch {
+    } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSpotifySessionById(session.sessionId);
+        setSessionCookie(req, res, 'wc_spotify_session', '', 0);
+        res.status(401).json({ expired: true, error: 'Spotify session expired. Please reconnect.' });
+        return;
+      }
       res.status(502).json({ error: 'Unable to fetch Spotify playlist tracks right now.' });
     }
+  });
+
+  app.get('/api/spotify/saved-tracks', async (req, res) => {
+    const session = await getSpotifySessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({ error: 'Spotify account is not connected.' });
+      return;
+    }
+    try {
+      const tracks = await getSpotifySavedTracks(session.accessToken, session.profile.isPremium, 50);
+      res.json({ tracks });
+    } catch (err: any) {
+      if (err?.status === 401) {
+        invalidateSpotifySessionById(session.sessionId);
+        setSessionCookie(req, res, 'wc_spotify_session', '', 0);
+        res.status(401).json({ expired: true, error: 'Spotify session expired. Please reconnect.' });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to fetch Spotify liked songs right now.' });
+    }
+  });
+
+  // One-Click YouTube Music Google OAuth & YouTube Data API v3 Library Sync
+  app.get('/api/ytmusic/status', async (req, res) => {
+    try {
+      const status = await getYouTubeMusicAuthStatus(req);
+      res.json(status);
+    } catch (err) {
+      console.error('[GET /api/ytmusic/status] Error:', err);
+      res.status(502).json({
+        connected: false,
+        authPending: false,
+        deviceCode: null,
+        activeProfile: null,
+        availableProfiles: [],
+        supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
+        error: 'Unable to check YouTube Music account status.',
+      });
+    }
+  });
+
+  app.get('/api/ytmusic/auth/url', (req, res) => {
+    const authData = createYouTubeOAuthUrl(req);
+    res.json(authData);
+  });
+
+  const youtubeCallbackHandler = async (req: express.Request, res: express.Response) => {
+    try {
+      const result = await handleYouTubeOAuthCallback({
+        code: typeof req.query.code === 'string' ? req.query.code : undefined,
+        state: typeof req.query.state === 'string' ? req.query.state : undefined,
+        error: typeof req.query.error === 'string' ? req.query.error : undefined,
+      });
+
+      if (result.ok && result.sessionId) {
+        setSessionCookie(req, res, 'wc_ytm_session', result.sessionId, 2592000);
+      }
+
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(result.ok ? 200 : 400).send(renderYouTubeCallbackHtml(result));
+    } catch (err) {
+      console.error('[GET /auth/youtube/callback] Error:', err);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(500).send(
+        renderYouTubeCallbackHtml({
+          ok: false,
+          error: 'Google authorization failed due to an unexpected server error.',
+        })
+      );
+    }
+  };
+
+  app.get('/auth/youtube/callback', youtubeCallbackHandler);
+  app.get('/auth/youtube/callback/', youtubeCallbackHandler);
+
+  app.post('/api/ytmusic/auth/exchange', async (req, res) => {
+    try {
+      const result = await exchangeAndroidYouTubeCallback(req, {
+        code: typeof req.body?.code === 'string' ? req.body.code : undefined,
+        state: typeof req.body?.state === 'string' ? req.body.state : undefined,
+        codeVerifier: typeof req.body?.codeVerifier === 'string' ? req.body.codeVerifier : undefined,
+        redirectUri: typeof req.body?.redirectUri === 'string' ? req.body.redirectUri : undefined,
+      });
+      if (!result.ok || !result.sessionId) {
+        res.status(400).json({ ok: false, error: result.error || 'Google authorization failed.' });
+        return;
+      }
+      setSessionCookie(req, res, 'wc_ytm_session', result.sessionId, 2592000);
+      res.json({
+        ok: true,
+        sessionToken: result.sessionId,
+        activeProfile: result.activeProfile,
+        availableProfiles: result.availableProfiles,
+        apiNotice: result.apiNotice,
+      });
+    } catch {
+      res.status(502).json({ ok: false, error: 'Unable to complete YouTube Music sign-in.' });
+    }
+  });
+
+  app.post('/api/ytmusic/auth/google-token', async (req, res) => {
+    try {
+      const accessToken =
+        typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim().slice(0, 2048) : '';
+      if (!accessToken) {
+        res.status(400).json({ error: 'Valid Google OAuth access token is required.' });
+        return;
+      }
+      const result = await createYtmSessionFromGoogleToken(req, {
+        accessToken,
+        displayName:
+          typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : undefined,
+        email: typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 200) : undefined,
+        photoURL:
+          typeof req.body?.photoURL === 'string' ? req.body.photoURL.trim().slice(0, 1000) : undefined,
+        expiresIn: typeof req.body?.expiresIn === 'number' ? req.body.expiresIn : undefined,
+      });
+      if (!result.ok || !result.sessionId) {
+        res.status(401).json(result.status);
+        return;
+      }
+      setSessionCookie(req, res, 'wc_ytm_session', result.sessionId, 2592000);
+      res.json({
+        sessionToken: result.sessionId,
+        status: result.status,
+      });
+    } catch (err) {
+      console.error('[POST /api/ytmusic/auth/google-token] Error:', err);
+      res.status(502).json({ error: 'Unable to authorize YouTube Music session right now.' });
+    }
+  });
+
+  app.post('/api/ytmusic/auth/profile', async (req, res) => {
+    try {
+      const profileId =
+        typeof req.body?.profileId === 'string' ? req.body.profileId.trim().slice(0, 120) : undefined;
+      const status = await switchYouTubeMusicProfile(req, profileId);
+      res.json(status);
+    } catch (err) {
+      console.error('[POST /api/ytmusic/auth/profile] Error:', err);
+      res.status(502).json({ error: 'Unable to switch YouTube Music profile.' });
+    }
+  });
+
+  app.post('/api/ytmusic/auth/disconnect', async (req, res) => {
+    try {
+      const status = await disconnectYouTubeMusic(req);
+      setSessionCookie(req, res, 'wc_ytm_session', '', 0);
+      res.json(status);
+    } catch (err) {
+      console.error('[POST /api/ytmusic/auth/disconnect] Error:', err);
+      res.status(502).json({ error: 'Unable to disconnect YouTube Music account.' });
+    }
+  });
+
+  app.post('/api/ytmusic/library', async (req, res) => {
+    try {
+      const result = await syncYouTubeMusicLibrary(req);
+      if (!result.ok || !result.library) {
+        if (result.expired) {
+          setSessionCookie(req, res, 'wc_ytm_session', '', 0);
+        }
+        res.status(401).json({
+          expired: Boolean(result.expired),
+          error: result.error || 'Sign in to YouTube Music to synchronize your library.',
+        });
+        return;
+      }
+      res.json(result.library);
+    } catch (err) {
+      console.error('[POST /api/ytmusic/library] Error:', err);
+      res.status(502).json({ error: 'Unable to synchronize YouTube Music library right now.' });
+    }
+  });
+
+  // ListenBrainz, Last.fm & Discord Integrations (Cookie-Backed Sessions, Zero Client Secrets)
+  app.get('/api/integrations/listenbrainz/status', (req, res) => {
+    res.json(getListenBrainzStatus(req));
+  });
+
+  app.post('/api/integrations/listenbrainz/validate', async (req, res) => {
+    try {
+      const token = typeof req.body?.token === 'string' ? req.body.token : '';
+      const result = await connectListenBrainzSession(req, res, token);
+      res.status(result.valid ? 200 : 400).json(result);
+    } catch {
+      res.status(502).json({
+        ok: false,
+        valid: false,
+        message: 'Unable to reach ListenBrainz API right now.',
+      });
+    }
+  });
+
+  app.post('/api/integrations/listenbrainz/disconnect', (req, res) => {
+    disconnectListenBrainzSession(req, res);
+    res.json({ ok: true, connected: false });
+  });
+
+  app.post('/api/integrations/listenbrainz/scrobble', async (req, res) => {
+    try {
+      const title = typeof req.body?.title === 'string' ? req.body.title : '';
+      const artist = typeof req.body?.artist === 'string' ? req.body.artist : '';
+      const album = typeof req.body?.album === 'string' ? req.body.album : undefined;
+      const duration = typeof req.body?.duration === 'number' ? req.body.duration : undefined;
+      const playSessionId =
+        typeof req.body?.playSessionId === 'string' ? req.body.playSessionId.slice(0, 80) : undefined;
+      const listenType = req.body?.listenType === 'single' ? 'single' : 'playing_now';
+      const result = await submitListenBrainzScrobble(req, res, {
+        title,
+        artist,
+        album,
+        duration,
+        listenType,
+        playSessionId,
+      });
+      res.status(result.expired ? 401 : 200).json(result);
+    } catch {
+      res.status(502).json({ ok: false });
+    }
+  });
+
+  // Last.fm Official Web Authentication & Scrobbling
+  app.get('/api/integrations/lastfm/status', (req, res) => {
+    res.json(getLastFmStatus(req));
+  });
+
+  app.get('/api/integrations/lastfm/auth/url', (req, res) => {
+    const authData = createLastFmAuthUrl(req, res);
+    if (!authData.ok) {
+      res.status(400).json(authData);
+      return;
+    }
+    res.json(authData);
+  });
+
+  const lastFmCallbackHandler = async (req: express.Request, res: express.Response) => {
+    try {
+      const result = await handleLastFmCallback(req, res);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(result.statusCode).send(result.html);
+    } catch (err) {
+      console.error('[GET /auth/lastfm/callback] Error:', err);
+      res.status(500).send('Last.fm authorization error.');
+    }
+  };
+  app.get('/auth/lastfm/callback', lastFmCallbackHandler);
+  app.get('/auth/lastfm/callback/', lastFmCallbackHandler);
+
+  app.post('/api/integrations/lastfm/disconnect', (req, res) => {
+    disconnectLastFmSession(req, res);
+    res.json({ ok: true, connected: false });
+  });
+
+  app.post('/api/integrations/lastfm/scrobble', async (req, res) => {
+    try {
+      const title = typeof req.body?.title === 'string' ? req.body.title : '';
+      const artist = typeof req.body?.artist === 'string' ? req.body.artist : '';
+      const album = typeof req.body?.album === 'string' ? req.body.album : undefined;
+      const duration = typeof req.body?.duration === 'number' ? req.body.duration : undefined;
+      const playSessionId =
+        typeof req.body?.playSessionId === 'string' ? req.body.playSessionId.slice(0, 80) : undefined;
+      const listenType = req.body?.listenType === 'single' ? 'single' : 'playing_now';
+      const result = await submitLastFmScrobble(req, res, {
+        title,
+        artist,
+        album,
+        duration,
+        listenType,
+        playSessionId,
+      });
+      res.status(result.expired ? 401 : 200).json(result);
+    } catch {
+      res.status(502).json({ ok: false });
+    }
+  });
+
+  // Discord Official OAuth2
+  app.get('/api/integrations/discord/status', (req, res) => {
+    res.json(getDiscordStatus(req));
+  });
+
+  app.get('/api/integrations/discord/auth/url', (req, res) => {
+    const authData = createDiscordAuthUrl(req, res);
+    if (!authData.ok) {
+      res.status(400).json(authData);
+      return;
+    }
+    res.json(authData);
+  });
+
+  const discordCallbackHandler = async (req: express.Request, res: express.Response) => {
+    try {
+      const result = await handleDiscordCallback(req, res);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.status(result.statusCode).send(result.html);
+    } catch (err) {
+      console.error('[GET /auth/discord/callback] Error:', err);
+      res.status(500).send('Discord authorization error.');
+    }
+  };
+  app.get('/auth/discord/callback', discordCallbackHandler);
+  app.get('/auth/discord/callback/', discordCallbackHandler);
+
+  app.post('/api/integrations/discord/disconnect', (req, res) => {
+    disconnectDiscordSession(req, res);
+    res.json({ ok: true, connected: false });
   });
 
   // Audio Source Registry & Live Health Checks (BitChord Multi-Source Architecture)
@@ -828,6 +1274,60 @@ async function startServer() {
 
   // Mount Vite Dev Middleware in Development or Serve Static Dist in Production
   if (!isProduction) {
+    // Prevent vite-plugin-pwa dev entry point from calling import.meta.hot.send() when HMR is disabled
+    app.get('/@vite-plugin-pwa/pwa-entry-point-loaded', (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(
+        `export default function registerDevSW() {\n` +
+          `  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {\n` +
+          `    navigator.serviceWorker.getRegistrations().then((regs) => {\n` +
+          `      for (const reg of regs) { reg.unregister().catch(() => {}); }\n` +
+          `    }).catch(() => {});\n` +
+          `  }\n` +
+          `}\n`
+      );
+    });
+
+    app.get(['/dev-sw.js', '/sw.js'], (_req, res) => {
+      res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.send(
+        `self.addEventListener('install', () => { self.skipWaiting(); });\n` +
+          `self.addEventListener('activate', () => {\n` +
+          `  self.registration.unregister().then(() => self.clients.matchAll()).then((clients) => {\n` +
+          `    clients.forEach((client) => { if (client.url && 'navigate' in client) client.navigate(client.url); });\n` +
+          `  });\n` +
+          `});\n`
+      );
+    });
+
+    app.get('/manifest.webmanifest', (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.json({
+        id: '/',
+        name: 'WaveChord Music',
+        short_name: 'WaveChord',
+        description:
+          'High-fidelity multi-provider music streaming, local audio library, synced lyrics, and intelligent discovery.',
+        theme_color: '#050507',
+        background_color: '#050507',
+        display: 'standalone',
+        start_url: '/',
+        scope: '/',
+        icons: [
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          {
+            src: '/pwa-maskable-512x512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable',
+          },
+        ],
+      });
+    });
+
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {

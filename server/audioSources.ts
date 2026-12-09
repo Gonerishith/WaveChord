@@ -28,7 +28,7 @@ import {
   evaluateTrackMatch,
   extractCoreTrackTitle,
   extractRecordingVersions,
-  MatchTarget,
+  type MatchTarget,
   normalizeMatchText,
   verifyRecordingWithMusicBrainz,
 } from './trackMatcher.ts';
@@ -38,7 +38,7 @@ import {
   searchSaavn,
   searchYouTubeMusic,
 } from './providers.ts';
-import { checkInnertubeHealth } from './innertube.ts';
+import { checkInnertubeHealth, resolveInnertubeAudioStream } from './innertube.ts';
 import {
   isSpotifyConfigured,
   searchSpotifyTracks,
@@ -418,8 +418,17 @@ class AudiusAudioSource implements AudioSource {
         matchReason: best.evalRes.matchedBy.join(', '),
       };
 
+      const streamTicket = registerStreamTicket({
+        targetUrl: best.track.playbackRef,
+        allowDownload: Boolean(best.track.downloadUrl),
+        sourceId: this.id,
+      });
+      const proxiedPlaybackRef = `/api/sources/stream-proxy?ticket=${encodeURIComponent(streamTicket)}`;
+
       const resolvedTrack: Track = {
         ...best.track,
+        playbackRef: proxiedPlaybackRef,
+        downloadUrl: best.track.downloadUrl ? proxiedPlaybackRef : undefined,
         sourceId: this.id,
         sourceName: this.name,
         audioInfo,
@@ -660,6 +669,67 @@ class YouTubeMusicAudioSource implements AudioSource {
       }
 
       const videoId = best.track.videoId || best.track.playbackRef;
+
+      // Attempt authenticated Innertube adaptive audio stream extraction when signed in to YouTube Music
+      const directStream = await resolveInnertubeAudioStream(videoId);
+      if (directStream) {
+        const directAudioInfo: AudioStreamInfo = {
+          codec: directStream.codec,
+          container: directStream.container,
+          bitrateKbps: directStream.bitrateKbps,
+          sampleRateHz: directStream.sampleRateHz,
+          channels: directStream.channels,
+          isLossless: false,
+          sourceId: this.id,
+          sourceName: this.name,
+          matchConfidence: best.evalRes.confidence,
+          matchReason: best.evalRes.matchedBy.join(', '),
+        };
+
+        const ticket = registerStreamTicket({
+          targetUrl: directStream.url,
+          allowDownload: false,
+          sourceId: this.id,
+        });
+        const proxiedStreamUrl = `/api/sources/stream-proxy?ticket=${encodeURIComponent(ticket)}`;
+
+        const directTrack: Track = {
+          ...best.track,
+          videoId,
+          playbackRef: proxiedStreamUrl,
+          sourceId: this.id,
+          sourceName: this.name,
+          audioInfo: directAudioInfo,
+          playbackStatus: 'full-audio',
+          capabilities: {
+            ...best.track.capabilities,
+            audioOnly: true,
+            requiresVisibleVideo: false,
+            supportsEqualizer: true,
+            supportsVisualizer: true,
+            supportsCrossfade: true,
+            supportsPlaybackSpeed: true,
+            isPreviewOnly: false,
+            qualityLabel: `${directStream.bitrateKbps} kbps · ${directStream.codec}`,
+          },
+        };
+
+        return {
+          status: 'connected',
+          message: `Matched direct stream (${directStream.bitrateKbps} kbps ${directStream.codec})`,
+          latencyMs: Date.now() - start,
+          candidate: {
+            sourceId: this.id,
+            sourceName: this.name,
+            provider: 'youtube',
+            track: directTrack,
+            audioInfo: directAudioInfo,
+            confidence: best.evalRes.confidence,
+            qualityScore: computeQualityScore(directAudioInfo, options.preferredQuality),
+          },
+        };
+      }
+
       const audioInfo: AudioStreamInfo = {
         codec: 'AAC',
         container: 'MP4',
@@ -2387,19 +2457,21 @@ export async function resolvePlaybackAcrossSources(
           const candTitleLower = cand.title.toLowerCase();
 
           // Reject unrequested variants
-          const badVariants = ['extended', 'slowed', 'sped_up', 'remix', 'mashup', 'lofi', 'karaoke', 'cover', 'instrumental'] as const;
+          const badVariants = ['slowed', 'sped_up', 'remix', 'mashup', 'lofi', 'karaoke', 'cover', 'instrumental'] as const;
           for (const b of badVariants) {
-            if (
-              !targetTags.has(b) &&
-              (candTags.has(b) ||
-                candTitleLower.includes('extended') ||
-                candTitleLower.includes('1 hour') ||
-                candTitleLower.includes('1h') ||
-                candTitleLower.includes('loop') ||
-                candTitleLower.includes('bass boosted'))
-            ) {
+            if (!targetTags.has(b) && candTags.has(b)) {
               return { cand, score: -500 };
             }
+          }
+          if (
+            !target.title.toLowerCase().includes('extended') &&
+            (candTitleLower.includes('extended') ||
+              candTitleLower.includes('1 hour') ||
+              candTitleLower.includes('1h') ||
+              candTitleLower.includes('loop') ||
+              candTitleLower.includes('bass boosted'))
+          ) {
+            return { cand, score: -500 };
           }
 
           let score = 0;
@@ -2495,7 +2567,7 @@ export async function resolvePlaybackAcrossSources(
       title: officialVideoCandidate.title || title,
       artist: officialVideoCandidate.artist || artist,
       album: target.album || '',
-      artwork: officialVideoCandidate.artwork || target.artwork || '',
+      artwork: officialVideoCandidate.artwork || '',
       duration: officialVideoCandidate.duration || target.duration || 0,
       provider: 'youtube',
       playbackRef: officialVideoCandidate.videoId,
@@ -2504,21 +2576,25 @@ export async function resolvePlaybackAcrossSources(
       capabilities: {
         audioOnly: false,
         requiresVisibleVideo: true,
-        canFavorite: true,
-        canDownload: false,
-        qualityLabel: 'YouTube Official Video',
+        supportsEqualizer: false,
+        supportsVisualizer: false,
+        supportsCrossfade: false,
+        supportsPlaybackSpeed: true,
+        supportsOfflineDownload: false,
+        isPreviewOnly: false,
+        qualityLabel: 'YouTube Official · High',
       },
     };
 
     const fallbackAudioInfo: AudioStreamInfo = {
-      codec: 'AAC/Opus',
+      codec: 'AAC',
       container: 'YouTube IFrame',
       bitrateKbps: 256,
       sampleRateHz: 48000,
       channels: 2,
       isLossless: false,
-      sourceId: 'youtube',
-      sourceName: 'YouTube IFrame Player',
+      sourceId: 'youtube_music',
+      sourceName: 'YouTube Music',
     };
 
     return {
@@ -2526,8 +2602,8 @@ export async function resolvePlaybackAcrossSources(
       sourceType: 'official-video',
       track: fallbackTrack,
       audioInfo: fallbackAudioInfo,
-      sourceId: 'youtube',
-      sourceName: 'YouTube Player API',
+      sourceId: 'youtube_music',
+      sourceName: 'YouTube Music',
       candidates: [],
       attempts,
       officialVideoCandidate,

@@ -1,113 +1,238 @@
-import React from 'react';
-import { CheckCircle2, LogIn, LogOut, Settings, UserPlus, X, User as UserIcon } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { Check, Plus, Settings, User, UserCog } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
 
 export const AccountMenuModal: React.FC = () => {
-  const { user, accountMenuOpen, setAccountMenuOpen, loginGoogle, logout, setActiveSection, setAuthModalOpen } = useWaveChord();
+  const {
+    user,
+    accountMenuOpen,
+    setAccountMenuOpen,
+    setActiveSection,
+    setSettingsSubView,
+    setAuthModalOpen,
+    ytMusicStatus,
+    startYtMusicSignIn,
+    selectYtMusicProfile,
+    preferences,
+  } = useWaveChord();
 
-  if (!accountMenuOpen) return null;
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setAccountMenuOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [accountMenuOpen, setAccountMenuOpen]);
+
+  const activeProfile = ytMusicStatus?.activeProfile;
+  const fallbackEmailPrefix = user?.email ? user.email.split('@')[0] : 'guest';
+
+  const accountName =
+    activeProfile?.name ||
+    preferences.activeAccountName ||
+    user?.displayName ||
+    'Guest Listener';
+
+  const rawHandle =
+    activeProfile?.handle ||
+    preferences.activeAccountHandle ||
+    (user ? `@${fallbackEmailPrefix}` : '@local');
+
+  const accountHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
+  const avatarUrl = activeProfile?.avatarUrl || user?.photoURL || '';
+
+  const availableProfiles = ytMusicStatus?.availableProfiles || [];
+  const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
-      <div
-        className="w-full max-w-sm bg-zinc-950 border border-white/15 rounded-3xl p-5 space-y-5 shadow-2xl text-white relative"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold tracking-tight">Switch account</h2>
-          <button
-            type="button"
+    <AnimatePresence>
+      {accountMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center px-5"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Switch account"
+        >
+          {/* Dimmed & blurred backdrop keeping underlying screen subtly visible */}
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: reduceMotion ? 0.08 : 0.18, ease: 'easeOut' }}
             onClick={() => setAccountMenuOpen(false)}
-            className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center text-zinc-400 hover:text-white transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+            className="fixed inset-0 bg-black/34 dark:bg-black/62 backdrop-blur-[8px]"
+          />
 
-        {/* Current Active Account Card */}
-        <div className="space-y-3">
-          <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Active Account</p>
-          <div className="flex items-center justify-between p-3.5 rounded-2xl bg-white/[0.08] border border-white/12">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="w-12 h-12 rounded-full overflow-hidden bg-zinc-800 shrink-0 border border-white/20">
-                {user?.photoURL ? (
-                  <img src={user.photoURL} alt={user.displayName || 'User'} className="w-full h-full object-cover" />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-zinc-400">
-                    <UserIcon className="w-5 h-5" />
-                  </div>
-                )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-bold text-white truncate">
-                  {user?.displayName || user?.email || 'Guest User'}
-                </p>
-                <p className="text-xs text-zinc-400 truncate">
-                  {user?.email || 'Local IndexedDB Session'}
-                </p>
-              </div>
+          {/* Floating rounded Liquid Glass / Frosted panel matching Switch account reference */}
+          <motion.div
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.94, y: 10 }}
+            transition={
+              reduceMotion
+                ? { duration: 0.1 }
+                : { type: 'spring', stiffness: 420, damping: 32, mass: 0.78 }
+            }
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 w-full max-w-[356px] rounded-[28px] bg-white/95 dark:bg-[#1c1c1e]/94 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.1] shadow-2xl overflow-hidden text-zinc-950 dark:text-white select-none"
+          >
+            {/* Header matching reference: bold "Switch account" + muted handle */}
+            <div className="px-5 pt-5 pb-3">
+              <h2 className="text-[20px] font-bold tracking-[-0.015em] text-zinc-950 dark:text-white leading-tight">
+                Switch account
+              </h2>
+              <p className="mt-1.5 text-[13px] font-medium text-zinc-500 dark:text-zinc-400 tracking-tight truncate">
+                {accountHandle}
+              </p>
             </div>
-            <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
-          </div>
+
+            {/* Available profiles (or current account row) */}
+            <div className="px-2.5 pb-1.5 space-y-1 max-h-[38vh] overflow-y-auto">
+              {availableProfiles.length > 0 ? (
+                availableProfiles.map((prof) => {
+                  const profHandle = prof.handle
+                    ? prof.handle.startsWith('@')
+                      ? prof.handle
+                      : `@${prof.handle}`
+                    : accountHandle;
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('selection');
+                        if (!prof.isSelected) {
+                          selectYtMusicProfile(prof.id);
+                        }
+                        setAccountMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-3.5 px-3 py-2.5 rounded-2xl transition-colors text-left ${
+                        prof.isSelected
+                          ? 'bg-black/[0.04] dark:bg-white/[0.06]'
+                          : 'hover:bg-black/[0.04] dark:hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <div className="w-11 h-11 rounded-full bg-black/[0.07] dark:bg-zinc-800 border border-black/[0.08] dark:border-white/[0.1] flex items-center justify-center overflow-hidden shrink-0">
+                        {prof.avatarUrl ? (
+                          <img
+                            src={prof.avatarUrl}
+                            alt={prof.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <User className="w-5 h-5 text-zinc-600 dark:text-zinc-300" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15.5px] font-semibold text-zinc-950 dark:text-white truncate leading-snug">
+                          {prof.name}
+                        </p>
+                        <p className="text-[13px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+                          {prof.isBrandAccount && prof.byline
+                            ? `${profHandle} · ${prof.byline}`
+                            : profHandle}
+                        </p>
+                      </div>
+                      {prof.isSelected && (
+                        <Check className="w-5 h-5 text-zinc-950 dark:text-white shrink-0 mr-1" strokeWidth={2} />
+                      )}
+                    </button>
+                  );
+                })
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setAccountMenuOpen(false)}
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-2xl hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors text-left"
+                >
+                  <div className="w-11 h-11 rounded-full bg-black/[0.07] dark:bg-zinc-800/90 border border-black/[0.08] dark:border-white/[0.1] flex items-center justify-center overflow-hidden shrink-0">
+                    {avatarUrl ? (
+                      <img
+                        src={avatarUrl}
+                        alt={accountName}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <User className="w-5 h-5 text-zinc-600 dark:text-zinc-300" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15.5px] font-semibold text-zinc-950 dark:text-white truncate leading-snug">
+                      {accountName}
+                    </p>
+                    <p className="text-[13px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
+                      {accountHandle}
+                    </p>
+                  </div>
+                  <Check className="w-5 h-5 text-zinc-950 dark:text-white shrink-0 mr-1" strokeWidth={2} />
+                </button>
+              )}
+            </div>
+
+            {/* Action rows matching reference */}
+            <div className="px-2.5 pt-1 pb-3 space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setAccountMenuOpen(false);
+                  if (!user) {
+                    setAuthModalOpen(true);
+                  } else {
+                    startYtMusicSignIn();
+                  }
+                }}
+                className="w-full flex items-center gap-4 px-3.5 py-3 rounded-2xl text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 hover:bg-black/[0.045] active:bg-black/[0.08] dark:hover:bg-white/[0.06] dark:active:bg-white/[0.1] transition-colors text-left"
+              >
+                <span className="w-7 flex items-center justify-center shrink-0">
+                  <Plus className="w-[21px] h-[21px] text-zinc-950 dark:text-zinc-100" strokeWidth={1.85} />
+                </span>
+                <span>Add account</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setAccountMenuOpen(false);
+                  setSettingsSubView('accountIntegrations');
+                  setActiveSection('settings');
+                }}
+                className="w-full flex items-center gap-4 px-3.5 py-3 rounded-2xl text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 hover:bg-black/[0.045] active:bg-black/[0.08] dark:hover:bg-white/[0.06] dark:active:bg-white/[0.1] transition-colors text-left"
+              >
+                <span className="w-7 flex items-center justify-center shrink-0">
+                  <UserCog className="w-[20px] h-[20px] text-zinc-950 dark:text-zinc-100" strokeWidth={1.85} />
+                </span>
+                <span>Manage accounts</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setAccountMenuOpen(false);
+                  setSettingsSubView('main');
+                  setActiveSection('settings');
+                }}
+                className="w-full flex items-center gap-4 px-3.5 py-3 rounded-2xl text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 hover:bg-black/[0.045] active:bg-black/[0.08] dark:hover:bg-white/[0.06] dark:active:bg-white/[0.1] transition-colors text-left"
+              >
+                <span className="w-7 flex items-center justify-center shrink-0">
+                  <Settings className="w-[20px] h-[20px] text-zinc-950 dark:text-zinc-100" strokeWidth={1.85} />
+                </span>
+                <span>Settings</span>
+              </button>
+            </div>
+          </motion.div>
         </div>
-
-        {/* Actions list */}
-        <div className="space-y-2 pt-1 border-t border-white/10">
-          <button
-            type="button"
-            onClick={async () => {
-              setAccountMenuOpen(false);
-              try {
-                await loginGoogle();
-              } catch {
-                setAuthModalOpen(true);
-              }
-            }}
-            className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-white/10 text-left text-sm font-medium transition-colors"
-          >
-            <UserPlus className="w-4 h-4 text-zinc-400" />
-            <span>Add another Google account</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setAccountMenuOpen(false);
-              setActiveSection('settings');
-            }}
-            className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-white/10 text-left text-sm font-medium transition-colors"
-          >
-            <Settings className="w-4 h-4 text-zinc-400" />
-            <span>Settings &amp; Audio Sources</span>
-          </button>
-
-          {user ? (
-            <button
-              type="button"
-              onClick={async () => {
-                setAccountMenuOpen(false);
-                await logout();
-              }}
-              className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-rose-500/20 text-left text-sm font-medium text-rose-400 transition-colors"
-            >
-              <LogOut className="w-4 h-4" />
-              <span>Sign out</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setAccountMenuOpen(false);
-                setAuthModalOpen(true);
-              }}
-              className="w-full flex items-center gap-3 p-3 rounded-xl hover:bg-white/10 text-left text-sm font-medium text-emerald-400 transition-colors"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Sign in with Google or Email</span>
-            </button>
-          )}
-        </div>
-      </div>
-    </div>
+      )}
+    </AnimatePresence>
   );
 };

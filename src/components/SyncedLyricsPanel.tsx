@@ -176,7 +176,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
   // Smooth 60 FPS progressive letter-by-letter animation while music is playing (freezes immediately on pause)
   useEffect(() => {
     if (!isPlaying || activeLineIdx < 0 || activeWordTokens.length === 0) {
-      syncWordGradients(Math.max(0, currentTime + offsetSec));
+      syncWordGradients(getLiveEffectiveTime());
       return;
     }
 
@@ -189,7 +189,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [isPlaying, activeLineIdx, activeWordTokens, syncWordGradients, getLiveEffectiveTime, currentTime, offsetSec]);
+  }, [isPlaying, activeLineIdx, activeWordTokens, syncWordGradients, getLiveEffectiveTime, offsetSec]);
 
   const scrollActiveLineIntoPosition = useCallback(
     (smooth = true) => {

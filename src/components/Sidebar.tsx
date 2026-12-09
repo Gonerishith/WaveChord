@@ -1,46 +1,37 @@
 import React from 'react';
 import {
-  Compass,
-  FileAudio,
-  Heart,
-  History,
-  Home,
-  Library,
-  ListMusic,
   LogIn,
-  Radio,
-  Search,
-  Settings,
   Sparkles,
-  User as UserIcon,
 } from 'lucide-react';
 import { useWaveChord, type NavSection } from '../context/WaveChordContext';
+import { AppIcon, type AppIconName } from './AppIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavItem {
   id: NavSection;
   label: string;
-  icon: React.FC<{ className?: string }>;
+  iconName?: AppIconName;
+  icon?: React.FC<{ className?: string }>;
 }
 
 const PRIMARY_NAV: NavItem[] = [
-  { id: 'home', label: 'Home', icon: Home },
-  { id: 'discover', label: 'Explore', icon: Compass },
-  { id: 'radio', label: 'Radio', icon: Radio },
-  { id: 'search', label: 'Search', icon: Search },
+  { id: 'home', label: 'Home', iconName: 'home' },
+  { id: 'discover', label: 'Explore', iconName: 'explore' },
+  { id: 'radio', label: 'Radio', iconName: 'radio' },
+  { id: 'search', label: 'Search', iconName: 'search' },
   { id: 'ai', label: 'WaveChord AI', icon: Sparkles },
 ];
 
 const LIBRARY_NAV: NavItem[] = [
-  { id: 'library', label: 'Your Library', icon: Library },
-  { id: 'liked', label: 'Liked Songs', icon: Heart },
-  { id: 'playlists', label: 'Playlists', icon: ListMusic },
-  { id: 'recent', label: 'Recently Played', icon: History },
-  { id: 'local', label: 'Local Music', icon: FileAudio },
+  { id: 'library', label: 'Your Library', iconName: 'library' },
+  { id: 'liked', label: 'Favorites', iconName: 'favorite' },
+  { id: 'playlists', label: 'Playlists', iconName: 'playlist' },
+  { id: 'recent', label: 'Recently Played', iconName: 'history' },
+  { id: 'local', label: 'Local Music', iconName: 'download' },
 ];
 
 export const Sidebar: React.FC = () => {
-  const { activeSection, setActiveSection, user, setAuthModalOpen, currentTrack } = useWaveChord();
+  const { activeSection, setActiveSection, user, setAuthModalOpen, setAccountMenuOpen, currentTrack } = useWaveChord();
 
   const renderLink = (item: NavItem) => {
     const Icon = item.icon;
@@ -56,7 +47,11 @@ export const Sidebar: React.FC = () => {
             : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.07]'
         }`}
       >
-        <Icon className="w-4 h-4 shrink-0" />
+        {item.iconName ? (
+          <AppIcon name={item.iconName} filled={active} className="w-4 h-4 shrink-0" />
+        ) : Icon ? (
+          <Icon className="w-4 h-4 shrink-0" />
+        ) : null}
         <span className="truncate">{item.label}</span>
       </button>
     );
@@ -92,7 +87,7 @@ export const Sidebar: React.FC = () => {
         </div>
 
         <div className="space-y-1 pt-2 border-t border-zinc-900/[0.06] dark:border-white/[0.06]">
-          {renderLink({ id: 'settings', label: 'Settings', icon: Settings })}
+          {renderLink({ id: 'settings', label: 'Settings', iconName: 'settings' })}
         </div>
       </nav>
 
@@ -103,7 +98,7 @@ export const Sidebar: React.FC = () => {
         {user ? (
           <button
             type="button"
-            onClick={() => setActiveSection('settings')}
+            onClick={() => setAccountMenuOpen(true)}
             className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.07] transition-colors text-left"
           >
             {user.photoURL ? (
@@ -115,7 +110,7 @@ export const Sidebar: React.FC = () => {
               />
             ) : (
               <div className="w-8 h-8 rounded-full bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                <UserIcon className="w-4 h-4 text-zinc-500" />
+                <AppIcon name="account" className="w-4 h-4 text-zinc-500" />
               </div>
             )}
             <div className="min-w-0 flex-1">

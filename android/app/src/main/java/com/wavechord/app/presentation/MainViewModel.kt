@@ -509,6 +509,15 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    fun startYouTubeAuth(context: Context) = authRepository.startYouTubeAuth(context)
+
+    fun handleYouTubeRedirect(uri: Uri) {
+        viewModelScope.launch {
+            val res = authRepository.completeYouTubeRedirect(uri)
+            if (res.isSuccess) syncManager.syncAuthorizedServices()
+        }
+    }
+
     fun disconnectSpotify() = authRepository.disconnectSpotify()
 
     fun signOutGoogle(activity: Activity, accountId: String) {

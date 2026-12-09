@@ -41,6 +41,10 @@
                     android:host="oauth"
                     android:pathPrefix="/spotify"
                     android:scheme="wavechord" />
+                <data
+                    android:host="oauth"
+                    android:pathPrefix="/youtube"
+                    android:scheme="wavechord" />
             </intent-filter>
         </activity>
 

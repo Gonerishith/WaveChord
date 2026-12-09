@@ -276,7 +276,7 @@ class WaveChordAudioEngine {
         this.fadingAudio = null;
       }
       this.primaryAudio.pause();
-      if (options.isBlob && this.graphDisabledForCors) {
+      if ((options.isBlob || src.startsWith('/')) && this.graphDisabledForCors) {
         this.graphDisabledForCors = false;
         this.teardownWebAudio();
         this.primaryAudio = this.createAudioElement(true);
@@ -310,7 +310,28 @@ class WaveChordAudioEngine {
     }
 
     if (options.autoplay !== false) {
-      await this.primaryAudio.play();
+      try {
+        await this.primaryAudio.play();
+      } catch (err) {
+        // If CORS mode failed on a remote redirect (e.g. direct Audius storage node), retry immediately without crossOrigin
+        if (
+          this.primaryAudio.crossOrigin === 'anonymous' &&
+          !src.startsWith('blob:') &&
+          !src.startsWith('/')
+        ) {
+          this.graphDisabledForCors = true;
+          this.teardownWebAudio();
+          const fallbackEl = this.createAudioElement(false);
+          this.attachEvents(fallbackEl);
+          this.primaryAudio = fallbackEl;
+          this.primaryAudio.volume = this.targetVolume;
+          this.primaryAudio.playbackRate = this.playbackRate;
+          this.primaryAudio.src = src;
+          await this.primaryAudio.play();
+          return;
+        }
+        throw err;
+      }
     }
   }
 
@@ -385,6 +406,39 @@ class WaveChordAudioEngine {
 
   getAccurateCurrentTime(): number {
     return Number.isFinite(this.primaryAudio.currentTime) ? this.primaryAudio.currentTime : 0;
+  }
+
+  getAudioElement(): HTMLAudioElement {
+    return this.primaryAudio;
+  }
+
+  getSampleRateHz(): number {
+    return this.audioCtx?.sampleRate || 44100;
+  }
+
+  async setSinkId(sinkId: string): Promise<boolean> {
+    let applied = false;
+    try {
+      const el = this.primaryAudio as HTMLAudioElement & {
+        setSinkId?: (id: string) => Promise<void>;
+      };
+      if (typeof el.setSinkId === 'function') {
+        await el.setSinkId(sinkId);
+        applied = true;
+      }
+    } catch {
+      // Browser declined or sink unavailable
+    }
+    try {
+      const ctx = this.audioCtx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null;
+      if (ctx && typeof ctx.setSinkId === 'function') {
+        await ctx.setSinkId(sinkId);
+        applied = true;
+      }
+    } catch {
+      // Ignore AudioContext sink error
+    }
+    return applied;
   }
 }
 

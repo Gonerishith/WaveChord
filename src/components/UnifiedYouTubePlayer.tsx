@@ -205,7 +205,7 @@ export const UnifiedYouTubePlayer: React.FC = () => {
           </div>
 
           <div className="flex items-center justify-between text-[11px] text-white/80">
-            <span className="truncate max-w-[140px] font-medium">{currentTrack.title}</span>
+            <span className="truncate max-w-[140px] font-medium">{currentTrack?.title}</span>
             <span className="text-[10px] text-white/60">Tap to expand</span>
           </div>
         </div>

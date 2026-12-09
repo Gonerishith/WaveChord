@@ -2,18 +2,11 @@ import React from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
-  Download,
-  Heart,
-  ListPlus,
-  Pause,
-  Play,
-  Plus,
-  Trash2,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import type { Track } from '../types/music';
 import { Artwork } from './Artwork';
+import { AppIcon } from './AppIcon';
 
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
@@ -45,7 +38,7 @@ interface TrackRowProps {
   compact?: boolean;
 }
 
-export const TrackRow: React.FC<TrackRowProps> = ({
+export const TrackRow: React.FC<TrackRowProps> = React.memo(({
   track,
   index,
   contextQueue,
@@ -113,9 +106,9 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           }`}
         >
           {isCurrent && isPlaying ? (
-            <Pause className="w-4 h-4 fill-current" />
+            <AppIcon name="pause" className="w-4 h-4" />
           ) : (
-            <Play className="w-4 h-4 fill-current translate-x-0.5" />
+            <AppIcon name="play" className="w-4 h-4 translate-x-0.5" />
           )}
         </div>
       </button>
@@ -145,14 +138,14 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           {track.isExplicit && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="shrink-0 font-mono text-[11px] text-zinc-400">E</span>
+              <AppIcon name="explicit" className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
             </>
           )}
           {isOfflineSaved && (
             <>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 shrink-0">
-                <CheckCircle2 className="w-3 h-3" />
+                <AppIcon name="downloaded" className="w-3.5 h-3.5" />
                 Offline
               </span>
             </>
@@ -196,7 +189,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             {typeof dlPct === 'number' ? (
               <span className="text-[11px] font-mono tabular-nums text-amber-500">{dlPct}%</span>
             ) : (
-              <Download className="w-4 h-4" />
+              <AppIcon name="download" className="w-4 h-4" />
             )}
           </button>
         )}
@@ -208,11 +201,11 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           aria-label={liked ? `Unlike ${track.title}` : `Like ${track.title}`}
           className={`p-2 rounded-lg transition-colors ${
             liked
-              ? 'text-rose-500'
+              ? 'text-zinc-950 dark:text-white'
               : 'text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.07] dark:hover:bg-white/[0.09]'
           }`}
         >
-          <Heart className={`w-4 h-4 ${liked ? 'fill-current' : ''}`} />
+          <AppIcon name="favorite" active={liked} className="w-4 h-4" />
         </button>
 
         <button
@@ -222,7 +215,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           aria-label={`Add ${track.title} to queue`}
           className="p-2 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.07] dark:hover:bg-white/[0.09] transition-colors hidden sm:inline-flex"
         >
-          <ListPlus className="w-4 h-4" />
+          <AppIcon name="queue" className="w-4 h-4" />
         </button>
 
         <button
@@ -232,7 +225,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
           aria-label={`Add ${track.title} to playlist`}
           className="p-2 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.07] dark:hover:bg-white/[0.09] transition-colors"
         >
-          <Plus className="w-4 h-4" />
+          <AppIcon name="add" className="w-4 h-4" />
         </button>
 
         {onRemove && (
@@ -243,7 +236,7 @@ export const TrackRow: React.FC<TrackRowProps> = ({
             aria-label={`Remove ${track.title}`}
             className="p-2 rounded-lg text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors"
           >
-            <Trash2 className="w-4 h-4" />
+            <AppIcon name="remove" className="w-4 h-4" />
           </button>
         )}
 
@@ -253,4 +246,6 @@ export const TrackRow: React.FC<TrackRowProps> = ({
       </div>
     </div>
   );
-};
+});
+
+TrackRow.displayName = 'TrackRow';

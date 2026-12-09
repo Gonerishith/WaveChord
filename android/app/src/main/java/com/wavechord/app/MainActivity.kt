@@ -31,8 +31,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleOAuthIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "wavechord" && data.host == "oauth" && data.path?.startsWith("/spotify") == true) {
-            viewModel.handleSpotifyRedirect(data)
+        if (data.scheme == "wavechord" && data.host == "oauth") {
+            when {
+                data.path?.startsWith("/spotify") == true -> viewModel.handleSpotifyRedirect(data)
+                data.path?.startsWith("/youtube") == true -> viewModel.handleYouTubeRedirect(data)
+            }
         }
     }
 }

@@ -34,6 +34,7 @@ export interface PersistedQueueState {
   shuffle: boolean;
   repeatMode: 'off' | 'queue' | 'track';
   playbackSpeed: number;
+  autoplay?: boolean;
 }
 
 interface WaveChordDB extends DBSchema {
@@ -128,6 +129,10 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   customAudioAddons: [],
   webdavSources: [],
   sourceConfigs: {},
+  directSourceStream: true,
+  wifiAudioQuality: 'Lossless',
+  mobileAudioQuality: 'High',
+  dolbyAtmosEnabled: false,
 };
 
 export async function loadPreferences(): Promise<UserPreferences> {
@@ -137,6 +142,9 @@ export async function loadPreferences(): Promise<UserPreferences> {
     return DEFAULT_PREFERENCES;
   }
   const merged = { ...DEFAULT_PREFERENCES, ...(row.data as Partial<UserPreferences>) };
+  if (!['light', 'dark', 'system', 'amoled'].includes(String(merged.theme))) {
+    merged.theme = DEFAULT_PREFERENCES.theme;
+  }
   merged.lyricsSourceOrder = normalizeLyricsProviderOrder(merged.lyricsSourceOrder);
   merged.disabledLyricsProviders = Array.isArray(merged.disabledLyricsProviders)
     ? merged.disabledLyricsProviders
@@ -172,12 +180,19 @@ export async function loadPreferences(): Promise<UserPreferences> {
     merged.sourceConfigs && typeof merged.sourceConfigs === 'object'
       ? merged.sourceConfigs
       : {};
+  // Strip any legacy plaintext third-party token if present in older IndexedDB data
+  if ('listenBrainzToken' in (merged as Record<string, unknown>)) {
+    delete (merged as Record<string, unknown>).listenBrainzToken;
+    await db.put('kv', { key: 'preferences', data: merged }).catch(() => {});
+  }
   return merged;
 }
 
 export async function savePreferences(prefs: UserPreferences): Promise<void> {
   const db = await getDb();
-  await db.put('kv', { key: 'preferences', data: prefs });
+  const clean = { ...prefs } as Record<string, unknown>;
+  delete clean.listenBrainzToken;
+  await db.put('kv', { key: 'preferences', data: clean });
 }
 
 export async function loadQueueState(): Promise<PersistedQueueState | null> {
@@ -416,4 +431,94 @@ export async function recordActivePlaybackDelta(
 export async function resetListeningStatsLocal(): Promise<void> {
   const db = await getDb();
   await db.put('kv', { key: 'listeningStats', data: EMPTY_LISTENING_STATS });
+}
+
+export interface AccountIntegrationCache {
+  ytMusicSessionId?: string | null;
+  ytMusicLibrary?: unknown;
+  spotifySessionId?: string | null;
+  spotifyLibrary?: unknown;
+  updatedAt?: number;
+}
+
+function sanitizeAccountOwnerKey(ownerKey?: string | null): string {
+  const clean = String(ownerKey || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return clean || 'guest';
+}
+
+export async function loadAccountIntegrationCache(
+  ownerKey?: string | null
+): Promise<AccountIntegrationCache> {
+  const db = await getDb();
+  const safeOwner = sanitizeAccountOwnerKey(ownerKey);
+  const row = await db.get('kv', `integrations:${safeOwner}`);
+  if (!row || typeof row.data !== 'object' || !row.data) {
+    return {};
+  }
+  return row.data as AccountIntegrationCache;
+}
+
+export async function saveAccountIntegrationCache(
+  ownerKey: string | null | undefined,
+  patch: Partial<AccountIntegrationCache>
+): Promise<void> {
+  const db = await getDb();
+  const safeOwner = sanitizeAccountOwnerKey(ownerKey);
+  const current = await loadAccountIntegrationCache(safeOwner);
+  await db.put('kv', {
+    key: `integrations:${safeOwner}`,
+    data: {
+      ...current,
+      ...patch,
+      updatedAt: Date.now(),
+    },
+  });
+}
+
+export interface ProfileLibrarySnapshot {
+  playlists: Playlist[];
+  likedTracks: Track[];
+  savedAlbums: AlbumSummary[];
+  favoriteArtists: ArtistSummary[];
+  history: { track: Track; playedAt: number }[];
+  updatedAt: number;
+}
+
+export async function loadProfileLibrarySnapshot(
+  scopeKey: string
+): Promise<ProfileLibrarySnapshot | null> {
+  const db = await getDb();
+  const safeScope = sanitizeAccountOwnerKey(scopeKey);
+  const row = await db.get('kv', `profile_library:${safeScope}`);
+  if (!row || typeof row.data !== 'object' || !row.data) {
+    return null;
+  }
+  const d = row.data as Partial<ProfileLibrarySnapshot>;
+  return {
+    playlists: Array.isArray(d.playlists) ? d.playlists : [],
+    likedTracks: Array.isArray(d.likedTracks) ? d.likedTracks : [],
+    savedAlbums: Array.isArray(d.savedAlbums) ? d.savedAlbums : [],
+    favoriteArtists: Array.isArray(d.favoriteArtists) ? d.favoriteArtists : [],
+    history: Array.isArray(d.history) ? d.history : [],
+    updatedAt: typeof d.updatedAt === 'number' ? d.updatedAt : Date.now(),
+  };
+}
+
+export async function saveProfileLibrarySnapshot(
+  scopeKey: string,
+  snapshot: Omit<ProfileLibrarySnapshot, 'updatedAt'>
+): Promise<void> {
+  const db = await getDb();
+  const safeScope = sanitizeAccountOwnerKey(scopeKey);
+  await db.put('kv', {
+    key: `profile_library:${safeScope}`,
+    data: {
+      playlists: snapshot.playlists.slice(0, 120),
+      likedTracks: snapshot.likedTracks.slice(0, 500),
+      savedAlbums: snapshot.savedAlbums.slice(0, 200),
+      favoriteArtists: snapshot.favoriteArtists.slice(0, 200),
+      history: snapshot.history.slice(0, 200),
+      updatedAt: Date.now(),
+    },
+  });
 }

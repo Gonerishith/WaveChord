@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { AlertCircle, ArrowRight, BookmarkPlus, Loader2, Play, Sparkles } from 'lucide-react';
+import { Loader2, Sparkles } from 'lucide-react';
+import { AppIcon } from '../components/AppIcon';
 import { useWaveChord } from '../context/WaveChordContext';
 import type { AiDiscoveryResponse } from '../types/music';
 import { TrackRow } from '../components/TrackRow';
@@ -71,8 +72,8 @@ export const WaveChordAiView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-8 pb-12 max-w-4xl">
-      <div>
+    <div className="space-y-8 pb-12 max-w-4xl pt-[calc(env(safe-area-inset-top,0px)+16px)] sm:pt-0">
+      <div className="pr-12 sm:pr-0">
         <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
           Natural-Language Music Curation
         </p>
@@ -117,7 +118,7 @@ export const WaveChordAiView: React.FC = () => {
           ) : (
             <>
               Discover
-              <ArrowRight className="w-4 h-4" />
+              <AppIcon name="forward" className="w-4 h-4" />
             </>
           )}
         </button>
@@ -144,7 +145,7 @@ export const WaveChordAiView: React.FC = () => {
       {/* Error State */}
       {error && (
         <div className="flex items-start gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-700 dark:text-rose-200">
-          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+          <AppIcon name="unavailable" className="w-5 h-5 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p className="font-medium">WaveChord AI unavailable</p>
             <p className="text-xs opacity-90">{error}</p>
@@ -190,7 +191,7 @@ export const WaveChordAiView: React.FC = () => {
                     style={{ backgroundColor: 'var(--wc-accent)', color: 'var(--wc-accent-fg)' }}
                     className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-semibold whitespace-nowrap shrink-0"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <AppIcon name="play" className="w-3.5 h-3.5" />
                     Play Session
                   </button>
                   <button
@@ -198,7 +199,7 @@ export const WaveChordAiView: React.FC = () => {
                     onClick={handleSavePlaylist}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-900/12 dark:border-white/12 px-3.5 py-2.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0"
                   >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <AppIcon name="playlist" className="w-3.5 h-3.5" />
                     Save Playlist
                   </button>
                 </div>

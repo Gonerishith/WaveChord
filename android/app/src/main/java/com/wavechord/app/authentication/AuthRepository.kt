@@ -125,6 +125,32 @@ class AuthRepository @Inject constructor(
         return res
     }
 
+    fun startYouTubeAuth(context: Context): Boolean {
+        val launched = googleAuthManager.launchYouTubeAuthorization(context)
+        if (!launched) {
+            _state.value = _state.value.copy(
+                statusMessage = "Google OAuth is not configured in this build (missing build-time GOOGLE_WEB_CLIENT_ID)."
+            )
+        }
+        return launched
+    }
+
+    suspend fun completeYouTubeRedirect(uri: Uri): Result<UserAccount> {
+        val res = googleAuthManager.handleYouTubeRedirect(uri)
+        res.onSuccess { ytAcc ->
+            val updated = credentialStore.getAccounts().filterNot { it.id == ytAcc.id } + ytAcc
+            credentialStore.saveAccounts(updated, ytAcc.id)
+            _state.value = _state.value.copy(
+                activeProfile = ytAcc,
+                linkedAccounts = updated,
+                statusMessage = "YouTube Music connected: ${ytAcc.displayName}",
+            )
+        }.onFailure { err ->
+            _state.value = _state.value.copy(statusMessage = err.message ?: "YouTube Music sign-in failed.")
+        }
+        return res
+    }
+
     fun disconnectSpotify() {
         credentialStore.clearSpotifyTokens()
         val updated = credentialStore.getAccounts().filterNot { it.type == AccountType.SPOTIFY }

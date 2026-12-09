@@ -1,16 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ChevronLeft,
   Disc3,
-  ListMusic,
   Loader2,
-  Play,
-  Shuffle,
-  User as UserIcon,
-  X,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
+import { toFastBackdropUrl } from '../lib/colorExtract';
 import { TrackRow } from '../components/TrackRow';
 import {
   loadCachedCategoryDetail,
@@ -37,6 +33,7 @@ export const CategoryDetailView: React.FC = () => {
     user,
     setActiveSection,
     setAuthModalOpen,
+    setAccountMenuOpen,
     preferences,
   } = useWaveChord();
 
@@ -50,12 +47,22 @@ export const CategoryDetailView: React.FC = () => {
   const [playlistLoading, setPlaylistLoading] = useState(false);
 
   useEffect(() => {
-    const onScroll = () => {
-      setIsScrolled((window.scrollY || window.pageYOffset || 0) > 10);
+    let rafId = 0;
+    const readScroll = () => {
+      rafId = 0;
+      const next = (window.scrollY || window.pageYOffset || 0) > 10;
+      setIsScrolled((prev) => (prev === next ? prev : next));
     };
-    onScroll();
+    const onScroll = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(readScroll);
+    };
+    readScroll();
     window.addEventListener('scroll', onScroll, { passive: true });
-    return () => window.removeEventListener('scroll', onScroll);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
   }, []);
 
   useEffect(() => {
@@ -200,27 +207,28 @@ export const CategoryDetailView: React.FC = () => {
   };
 
   return (
-    <div className="dark relative bg-black text-white min-h-screen overflow-x-hidden">
-      {/* Subtle category-tinted hero backdrop dissolving smoothly into pure #000000 */}
+    <div className="relative bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen overflow-x-hidden">
+      {/* Subtle category-tinted hero backdrop dissolving smoothly into theme canvas */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute top-0 inset-x-0 h-[340px] overflow-hidden"
       >
         {heroArt && (
           <img
-            src={heroArt}
+            src={toFastBackdropUrl(heroArt)}
             alt=""
+            decoding="async"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover scale-125 blur-[58px] opacity-40 saturate-150 wc-backdrop-feather-bottom"
+            className="w-full h-full object-cover scale-125 blur-[46px] opacity-28 dark:opacity-40 saturate-150 wc-backdrop-feather-bottom transform-gpu"
           />
         )}
         <div
-          className="absolute inset-0 wc-backdrop-feather-bottom"
+          className="absolute inset-0 wc-backdrop-feather-bottom opacity-60 dark:opacity-100"
           style={{
             background: `radial-gradient(110% 90% at 22% 10%, ${accentColor}88 0%, ${accentColor}30 48%, transparent 100%)`,
           }}
         />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/25 via-black/45 to-black" />
+        <div className="absolute inset-0 bg-gradient-to-b from-white/10 via-white/55 to-white dark:from-black/25 dark:via-black/45 dark:to-black" />
       </div>
 
       {/* Progressive transparent top blur surface when scrolling */}
@@ -237,18 +245,18 @@ export const CategoryDetailView: React.FC = () => {
         type="button"
         onClick={navigateBackFromCategory}
         aria-label="Back to Explore"
-        className="fixed z-40 left-4 md:left-[calc(16rem+1.75rem)] w-10 h-10 rounded-full bg-zinc-900/65 backdrop-blur-xl border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center text-white transition-transform hover:scale-105 active:scale-95"
+        className="fixed z-40 left-4 md:left-[calc(16rem+1.75rem)] w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white"
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
-        <ChevronLeft className="w-5 h-5 -translate-x-[1px]" />
+        <AppIcon name="back" className="w-5 h-5 -translate-x-[1px]" />
       </button>
 
       {/* Floating Circular User Profile Button (top-right) */}
       <button
         type="button"
-        onClick={() => (user ? setActiveSection('settings') : setAuthModalOpen(true))}
-        aria-label={user ? 'Account settings' : 'Sign in'}
-        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-10 h-10 rounded-full bg-zinc-900/65 backdrop-blur-xl border border-white/18 shadow-[0_8px_24px_rgba(0,0,0,0.55)] flex items-center justify-center text-white overflow-hidden transition-transform hover:scale-105 active:scale-95"
+        onClick={() => setAccountMenuOpen(true)}
+        aria-label="Account menu"
+        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
         {user?.photoURL ? (
@@ -259,7 +267,7 @@ export const CategoryDetailView: React.FC = () => {
             className="w-full h-full object-cover"
           />
         ) : (
-          <UserIcon className="w-4 h-4 text-white/90" />
+          <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
         )}
       </button>
 
@@ -275,7 +283,7 @@ export const CategoryDetailView: React.FC = () => {
                 className="inline-block w-8 h-1 rounded-full"
                 style={{ backgroundColor: accentColor }}
               />
-              <h1 className="font-display text-[34px] sm:text-[42px] font-extrabold tracking-[-0.025em] leading-[1.06] text-white">
+              <h1 className="font-display text-[34px] sm:text-[42px] font-extrabold tracking-[-0.025em] leading-[1.06] text-zinc-950 dark:text-white">
                 {selectedCategory.title}
               </h1>
             </div>
@@ -286,18 +294,18 @@ export const CategoryDetailView: React.FC = () => {
               type="button"
               onClick={handlePlayAll}
               disabled={loading && tracks.length === 0}
-              className="inline-flex items-center gap-2 rounded-full bg-white text-black px-5 py-2.5 text-sm font-bold shadow-lg hover:bg-zinc-200 active:scale-95 transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-5 py-2.5 text-sm font-bold shadow-lg active:scale-95 transition-all disabled:opacity-50"
             >
-              <Play className="w-4 h-4 fill-current" />
+              <AppIcon name="play" className="w-4 h-4" />
               Play
             </button>
             <button
               type="button"
               onClick={handleShufflePlay}
               disabled={loading && tracks.length === 0}
-              className="inline-flex items-center gap-2 rounded-full bg-white/12 border border-white/14 backdrop-blur-md text-white px-5 py-2.5 text-sm font-semibold hover:bg-white/20 active:scale-95 transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-full bg-black/[0.06] border border-black/[0.1] text-zinc-950 hover:bg-black/[0.12] dark:bg-white/12 dark:border-white/14 backdrop-blur-md dark:text-white px-5 py-2.5 text-sm font-semibold dark:hover:bg-white/20 active:scale-95 transition-all disabled:opacity-50"
             >
-              <Shuffle className="w-4 h-4" />
+              <AppIcon name="shuffle" className="w-4 h-4" />
               Shuffle
             </button>
           </div>
@@ -305,7 +313,7 @@ export const CategoryDetailView: React.FC = () => {
 
         {/* Inline Expanded Playlist Tracklist when a playlist card is selected */}
         {activePlaylist && (
-          <section className="rounded-2xl bg-zinc-950/90 border border-white/12 p-4 space-y-4">
+          <section className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/12 p-4 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <Artwork
@@ -315,14 +323,14 @@ export const CategoryDetailView: React.FC = () => {
                   rounded="rounded-xl"
                 />
                 <div className="min-w-0">
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
                     Playlist
                   </p>
-                  <h2 className="font-display text-base sm:text-lg font-bold text-white truncate">
+                  <h2 className="font-display text-base sm:text-lg font-bold text-zinc-950 dark:text-white truncate">
                     {activePlaylist.title}
                   </h2>
                   {activePlaylist.subtitle && (
-                    <p className="text-xs text-zinc-400 truncate">{activePlaylist.subtitle}</p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate">{activePlaylist.subtitle}</p>
                   )}
                 </div>
               </div>
@@ -331,9 +339,9 @@ export const CategoryDetailView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => void playTrack(playlistTracks[0], playlistTracks)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white text-black px-3.5 py-2 text-xs font-bold hover:bg-zinc-200 transition-colors"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-3.5 py-2 text-xs font-bold transition-colors"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <AppIcon name="play" className="w-3.5 h-3.5" />
                     Play All
                   </button>
                 )}
@@ -341,20 +349,20 @@ export const CategoryDetailView: React.FC = () => {
                   type="button"
                   onClick={() => setActivePlaylist(null)}
                   aria-label="Close playlist"
-                  className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-white/80 hover:bg-white/20 transition-colors"
+                  className="w-9 h-9 rounded-full bg-black/[0.07] text-zinc-700 hover:bg-black/[0.14] dark:bg-white/10 flex items-center justify-center dark:text-white/80 dark:hover:bg-white/20 transition-colors"
                 >
-                  <X className="w-4 h-4" />
+                  <AppIcon name="close" className="w-4 h-4" />
                 </button>
               </div>
             </div>
 
             {playlistLoading ? (
-              <div className="py-10 flex items-center justify-center gap-2 text-sm text-zinc-400">
+              <div className="py-10 flex items-center justify-center gap-2 text-sm text-zinc-600 dark:text-zinc-400">
                 <Loader2 className="w-4 h-4 animate-spin" />
                 Loading playlist tracks...
               </div>
             ) : playlistTracks.length > 0 ? (
-              <div className="divide-y divide-white/[0.06]">
+              <div className="divide-y divide-black/[0.06] dark:divide-white/[0.06]">
                 {playlistTracks.slice(0, 25).map((t, idx) => (
                   <TrackRow
                     key={`${t.id}_${idx}`}
@@ -366,7 +374,7 @@ export const CategoryDetailView: React.FC = () => {
                 ))}
               </div>
             ) : (
-              <p className="py-6 text-center text-xs text-zinc-400">
+              <p className="py-6 text-center text-xs text-zinc-600 dark:text-zinc-400">
                 No playable tracks found in this playlist.
               </p>
             )}
@@ -378,14 +386,14 @@ export const CategoryDetailView: React.FC = () => {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
               {Array.from({ length: 5 }).map((_, i) => (
                 <div key={i} className="space-y-2">
-                  <div className="aspect-square rounded-2xl bg-zinc-900/80 animate-pulse" />
-                  <div className="h-3.5 w-3/4 rounded bg-zinc-900/80 animate-pulse" />
+                  <div className="aspect-square rounded-2xl bg-zinc-200 dark:bg-zinc-900/80 animate-pulse" />
+                  <div className="h-3.5 w-3/4 rounded bg-zinc-200 dark:bg-zinc-900/80 animate-pulse" />
                 </div>
               ))}
             </div>
             <div className="space-y-2">
               {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="h-14 rounded-xl bg-zinc-900/70 animate-pulse" />
+                <div key={i} className="h-14 rounded-xl bg-zinc-200 dark:bg-zinc-900/70 animate-pulse" />
               ))}
             </div>
           </div>
@@ -395,8 +403,8 @@ export const CategoryDetailView: React.FC = () => {
             {sections.map((section) => (
               <section key={section.title} className="space-y-3.5">
                 <div className="flex items-center gap-2">
-                  <ListMusic className="w-4 h-4 text-zinc-400" />
-                  <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+                  <AppIcon name="playlist" className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
+                  <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-zinc-950 dark:text-white">
                     {section.title}
                   </h2>
                 </div>
@@ -406,7 +414,7 @@ export const CategoryDetailView: React.FC = () => {
                       key={pl.id}
                       className="w-[156px] sm:w-[176px] shrink-0 group cursor-pointer"
                     >
-                      <div className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-900">
+                      <div className="relative aspect-square rounded-2xl overflow-hidden bg-zinc-200 dark:bg-zinc-900">
                         <button
                           type="button"
                           onClick={() => void openPlaylist(pl, false)}
@@ -428,7 +436,7 @@ export const CategoryDetailView: React.FC = () => {
                           aria-label={`Play ${pl.title}`}
                           className="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-black/70 backdrop-blur-md border border-white/20 flex items-center justify-center text-white opacity-95 hover:scale-105 active:scale-95 transition-transform"
                         >
-                          <Play className="w-4 h-4 fill-current translate-x-[1px]" />
+                          <AppIcon name="play" className="w-4 h-4 translate-x-[1px]" />
                         </button>
                       </div>
                       <button
@@ -436,11 +444,11 @@ export const CategoryDetailView: React.FC = () => {
                         onClick={() => void openPlaylist(pl, false)}
                         className="mt-2 text-left w-full"
                       >
-                        <p className="text-[13.5px] font-semibold text-white truncate">
+                        <p className="text-[13.5px] font-semibold text-zinc-950 dark:text-white truncate">
                           {pl.title}
                         </p>
                         {pl.subtitle && (
-                          <p className="text-xs text-zinc-400 truncate mt-0.5">{pl.subtitle}</p>
+                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">{pl.subtitle}</p>
                         )}
                       </button>
                     </div>
@@ -452,10 +460,10 @@ export const CategoryDetailView: React.FC = () => {
             {/* Top Songs in Category */}
             {tracks.length > 0 && (
               <section className="space-y-3">
-                <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+                <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-zinc-950 dark:text-white">
                   Songs
                 </h2>
-                <div className="rounded-2xl bg-zinc-950/90 border border-white/[0.08] p-2 divide-y divide-white/[0.06]">
+                <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.06] dark:border-white/[0.08] p-2 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
                   {tracks.slice(0, 24).map((track, idx) => (
                     <TrackRow
                       key={`${track.id}_${idx}`}
@@ -472,8 +480,8 @@ export const CategoryDetailView: React.FC = () => {
             {albums.length > 0 && (
               <section className="space-y-3.5">
                 <div className="flex items-center gap-2">
-                  <Disc3 className="w-4 h-4 text-zinc-400" />
-                  <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-white">
+                  <Disc3 className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
+                  <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-zinc-950 dark:text-white">
                     Albums
                   </h2>
                 </div>
@@ -497,10 +505,10 @@ export const CategoryDetailView: React.FC = () => {
                         className="w-full aspect-square group-hover:scale-[1.03] transition-transform duration-300"
                         rounded="rounded-2xl"
                       />
-                      <p className="mt-2 text-[13px] font-semibold text-white truncate">
+                      <p className="mt-2 text-[13px] font-semibold text-zinc-950 dark:text-white truncate">
                         {alb.title}
                       </p>
-                      <p className="text-xs text-zinc-400 truncate mt-0.5">{alb.artist}</p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">{alb.artist}</p>
                     </button>
                   ))}
                 </div>

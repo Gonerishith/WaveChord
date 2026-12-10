@@ -207,7 +207,7 @@ export const CategoryDetailView: React.FC = () => {
   };
 
   return (
-    <div className="relative bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen overflow-x-hidden">
+    <div className="relative wc-canvas-bg text-zinc-950 dark:text-white min-h-screen overflow-x-hidden">
       {/* Subtle category-tinted hero backdrop dissolving smoothly into theme canvas */}
       <div
         aria-hidden="true"
@@ -303,7 +303,7 @@ export const CategoryDetailView: React.FC = () => {
               type="button"
               onClick={handleShufflePlay}
               disabled={loading && tracks.length === 0}
-              className="inline-flex items-center gap-2 rounded-full bg-black/[0.06] border border-black/[0.1] text-zinc-950 hover:bg-black/[0.12] dark:bg-white/12 dark:border-white/14 backdrop-blur-md dark:text-white px-5 py-2.5 text-sm font-semibold dark:hover:bg-white/20 active:scale-95 transition-all disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-full wc-glass-control text-zinc-950 dark:text-white px-5 py-2.5 text-sm font-semibold active:scale-95 transition-all disabled:opacity-50"
             >
               <AppIcon name="shuffle" className="w-4 h-4" />
               Shuffle
@@ -313,7 +313,7 @@ export const CategoryDetailView: React.FC = () => {
 
         {/* Inline Expanded Playlist Tracklist when a playlist card is selected */}
         {activePlaylist && (
-          <section className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/12 p-4 space-y-4">
+          <section className="rounded-[22px] wc-glass-group p-4 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <Artwork
@@ -386,14 +386,14 @@ export const CategoryDetailView: React.FC = () => {
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3.5">
               {Array.from({ length: 5 }).map((_, i) => (
                 <div key={i} className="space-y-2">
-                  <div className="aspect-square rounded-2xl bg-zinc-200 dark:bg-zinc-900/80 animate-pulse" />
-                  <div className="h-3.5 w-3/4 rounded bg-zinc-200 dark:bg-zinc-900/80 animate-pulse" />
+                  <div className="aspect-square rounded-2xl wc-glass-skeleton" />
+                  <div className="h-3.5 w-3/4 rounded-full wc-glass-skeleton" />
                 </div>
               ))}
             </div>
             <div className="space-y-2">
               {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="h-14 rounded-xl bg-zinc-200 dark:bg-zinc-900/70 animate-pulse" />
+                <div key={i} className="h-14 rounded-2xl wc-glass-skeleton" />
               ))}
             </div>
           </div>
@@ -463,7 +463,7 @@ export const CategoryDetailView: React.FC = () => {
                 <h2 className="font-display text-lg sm:text-xl font-bold tracking-tight text-zinc-950 dark:text-white">
                   Songs
                 </h2>
-                <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.06] dark:border-white/[0.08] p-2 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+                <div className="rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
                   {tracks.slice(0, 24).map((track, idx) => (
                     <TrackRow
                       key={`${track.id}_${idx}`}

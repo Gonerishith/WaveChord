@@ -127,7 +127,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
     typeof window !== 'undefined' ? window.location.origin : '/';
 
   return (
-    <div className="min-h-screen bg-white dark:bg-black text-zinc-950 dark:text-white select-none">
+    <div className="min-h-screen wc-canvas-bg text-zinc-950 dark:text-white select-none">
       {/* Progressive Frozen Glass Header Overlay */}
       <div
         aria-hidden="true"
@@ -164,7 +164,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
 
         {/* Connection Card (Official OAuth2 only — never raw tokens) */}
         <div>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+          <div className="rounded-[22px] wc-glass-group overflow-hidden">
             {isConnected ? (
               <>
                 <div className="flex items-center gap-3.5 px-4 py-3.5">
@@ -231,7 +231,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
 
         {/* Dismissible Info Card Explaining Browser RPC Scope */}
         {!noticeDismissed && (
-          <div className="rounded-[20px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] p-4">
+          <div className="rounded-[20px] wc-glass-group p-4">
             <p className="text-[13.5px] leading-[1.45] text-zinc-700 dark:text-zinc-300">
               Web browsers cannot connect directly to the Discord desktop app&apos;s local RPC socket to broadcast live listening status. Connect your Discord account with official OAuth and customize &amp; preview your Rich Presence card below.
             </p>
@@ -250,7 +250,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
         {/* RICH PRESENCE Controls */}
         <div>
           <SettingsSectionTitle>RICH PRESENCE</SettingsSectionTitle>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+          <div className="rounded-[22px] wc-glass-group overflow-hidden">
             {/* Row 1: Show what I am playing (disabled honestly for web browser RPC limitation) */}
             <div className="flex items-center gap-3.5 px-4 py-3.5 opacity-60">
               <span className="w-7 flex items-center justify-center shrink-0 text-zinc-500 dark:text-zinc-400">
@@ -355,7 +355,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
                         updatePreferences({ discordCustomActivityPrefix: e.target.value.slice(0, 48) })
                       }
                       placeholder="LISTENING TO WAVECHORD"
-                      className="w-full rounded-xl bg-white dark:bg-black/50 border border-black/[0.08] dark:border-white/[0.08] px-3 py-2 text-[13.5px] text-zinc-950 dark:text-white placeholder:text-zinc-400 focus:outline-none"
+                      className="w-full rounded-xl wc-glass-input px-3 py-2 text-[13.5px] text-zinc-950 dark:text-white placeholder:text-zinc-400"
                     />
                   </div>
                   <div>
@@ -369,7 +369,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
                         updatePreferences({ discordCustomStatusText: e.target.value.slice(0, 64) })
                       }
                       placeholder="e.g. Late night mix"
-                      className="w-full rounded-xl bg-white dark:bg-black/50 border border-black/[0.08] dark:border-white/[0.08] px-3 py-2 text-[13.5px] text-zinc-950 dark:text-white placeholder:text-zinc-400 focus:outline-none"
+                      className="w-full rounded-xl wc-glass-input px-3 py-2 text-[13.5px] text-zinc-950 dark:text-white placeholder:text-zinc-400"
                     />
                   </div>
                   <div className="flex items-center justify-between pt-1">
@@ -404,7 +404,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
         {/* PREVIEW Card */}
         <div>
           <SettingsSectionTitle>PREVIEW</SettingsSectionTitle>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] p-4">
+          <div className="rounded-[22px] wc-glass-group p-4">
             <div className="flex items-center justify-between gap-2">
               <p className="text-[11px] font-bold uppercase tracking-[0.04em] text-zinc-950 dark:text-white truncate">
                 {activityHeader}
@@ -463,7 +463,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
                     href={externalListenUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="block w-full py-2.5 rounded-[12px] bg-black/[0.06] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] transition-colors text-center text-[13.5px] font-semibold text-zinc-950 dark:text-white"
+                    className="block w-full py-2.5 rounded-[12px] wc-glass-control transition-all text-center text-[13.5px] font-semibold text-zinc-950 dark:text-white"
                   >
                     {listenButtonLabel}
                   </a>
@@ -473,7 +473,7 @@ export const DiscordIntegrationSubpage: React.FC<DiscordIntegrationSubpageProps>
                     href={waveChordOrigin}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="block w-full py-2.5 rounded-[12px] bg-black/[0.06] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] transition-colors text-center text-[13.5px] font-semibold text-zinc-950 dark:text-white"
+                    className="block w-full py-2.5 rounded-[12px] wc-glass-control transition-all text-center text-[13.5px] font-semibold text-zinc-950 dark:text-white"
                   >
                     Visit WaveChord
                   </a>

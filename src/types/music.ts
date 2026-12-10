@@ -598,6 +598,7 @@ export interface UserPreferences {
   theme: ThemeMode;
   accentColor: AccentKey;
   glassIntensity: GlassIntensity;
+  glassIntensityLevel?: number; // 0 - 100 continuous iOS 26 Liquid Glass intensity
   blurIntensity: number; // 0 - 28 px
   dynamicArtworkColors: boolean;
   audioQuality: AudioQualityPreference;

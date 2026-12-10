@@ -27,6 +27,8 @@
           if (meta) meta.setAttribute('content', isDark ? '#000000' : '#ffffff');
           var accent = localStorage.getItem('wc_accent');
           if (accent) root.setAttribute('data-accent', accent);
+          var glass = localStorage.getItem('wc_glass');
+          root.setAttribute('data-glass', (glass === 'subtle' || glass === 'balanced' || glass === 'rich') ? glass : 'rich');
         } catch (e) {}
       })();
     </script>

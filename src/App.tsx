@@ -5,6 +5,7 @@ import { AppIcon } from './components/AppIcon';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
 import { AuthModal, YouTubeMusicSignInScreen } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { LiquidGlassOpticalDefs } from './components/LiquidGlassOpticalDefs';
 import { MobileFloatingDock } from './components/MobileFloatingDock';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { OfficialVideoModal } from './components/OfficialVideoModal';
@@ -14,7 +15,7 @@ import { Sidebar } from './components/Sidebar';
 import { useWaveChord, WaveChordProvider } from './context/WaveChordContext';
 import { useKeyboardOpen } from './hooks/useKeyboardOpen';
 import { useScrollDirection } from './hooks/useScrollDirection';
-import { prefersSystemReducedMotion } from './lib/haptics';
+import { prefersSystemReducedMotion, triggerHaptic } from './lib/haptics';
 import { DiscoverView } from './views/DiscoverView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
@@ -33,6 +34,7 @@ const WaveChordShell: React.FC = () => {
     user,
     authReady,
     ytMusicStatus,
+    spotifyStatus,
     setAccountMenuOpen,
     toasts,
     preferences,
@@ -74,8 +76,10 @@ const WaveChordShell: React.FC = () => {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen w-full bg-white dark:bg-black text-zinc-950 dark:text-white flex items-center justify-center">
-        <div className="w-8 h-8 rounded-full border-2 border-zinc-400/30 border-t-zinc-900 dark:border-t-white animate-spin" />
+      <div className="min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white flex items-center justify-center">
+        <div className="w-14 h-14 rounded-full wc-liquid-glass wc-liquid-rim flex items-center justify-center">
+          <div className="w-6 h-6 rounded-full border-2 border-zinc-400/35 border-t-zinc-900 dark:border-t-white animate-spin" />
+        </div>
       </div>
     );
   }
@@ -136,10 +140,10 @@ const WaveChordShell: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen flex overflow-x-clip transition-colors duration-200 ${
+      className={`min-h-screen flex overflow-x-clip transition-colors duration-300 wc-canvas-bg ${
         isExplorePureBlack
-          ? 'bg-white dark:bg-black text-zinc-950 dark:text-white'
-          : 'bg-white dark:bg-black text-zinc-950 dark:text-zinc-100'
+          ? 'text-zinc-950 dark:text-white'
+          : 'text-zinc-950 dark:text-zinc-100'
       }`}
     >
       <Sidebar />
@@ -148,10 +152,10 @@ const WaveChordShell: React.FC = () => {
         className={`flex-1 flex flex-col min-w-0 min-h-screen ${
           activeSection === 'artist' || activeSection === 'album'
             ? ''
-            : 'bg-white dark:bg-black text-zinc-950 dark:text-white'
+            : 'text-zinc-950 dark:text-white'
         }`}
       >
-        {/* Mobile Progressive Top Frozen Glass + Single Floating Profile Button (Home & AI views) */}
+        {/* Persistent Floating Top-Right Circular Liquid Glass Profile Picture (Home & mobile AI) */}
         {usesShellFrozenGlass && (
           <>
             <div
@@ -164,20 +168,31 @@ const WaveChordShell: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setAccountMenuOpen(true)}
+              onClick={() => {
+                triggerHaptic('selection');
+                setAccountMenuOpen(true);
+              }}
               aria-label="Account menu"
-              className="md:hidden fixed z-40 right-4 sm:right-7 w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
+              className={`${
+                activeSection === 'ai' ? 'md:hidden ' : ''
+              }fixed z-40 right-4 sm:right-7 lg:right-10 w-11 h-11 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim p-[3px] flex items-center justify-center text-zinc-900 dark:text-white active:scale-95 transition-transform`}
               style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
             >
-              {user?.photoURL ? (
+              {user?.photoURL || ytMusicStatus?.activeProfile?.avatarUrl || spotifyStatus?.profile?.avatarUrl ? (
                 <img
-                  src={user.photoURL}
-                  alt={user.displayName || 'Profile'}
+                  src={
+                    user?.photoURL ||
+                    ytMusicStatus?.activeProfile?.avatarUrl ||
+                    spotifyStatus?.profile?.avatarUrl
+                  }
+                  alt={user?.displayName || ytMusicStatus?.activeProfile?.name || 'Profile'}
                   referrerPolicy="no-referrer"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full rounded-full object-cover block"
                 />
               ) : (
-                <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
+                <span className="w-full h-full rounded-full flex items-center justify-center bg-black/[0.06] dark:bg-white/[0.1]">
+                  <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
+                </span>
               )}
             </button>
           </>
@@ -190,13 +205,13 @@ const WaveChordShell: React.FC = () => {
               ? `flex-1 w-full min-h-screen ${
                   isExplorePureBlack
                     ? currentTrack
-                      ? 'wc-dock-clearance pb-[calc(168px+env(safe-area-inset-bottom,0px))] md:pb-28'
+                      ? 'wc-dock-clearance pb-[calc(168px+env(safe-area-inset-bottom,0px))] md:pb-32'
                       : 'wc-dock-clearance pb-[calc(96px+env(safe-area-inset-bottom,0px))] md:pb-12'
                     : ''
                 }`
               : `flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 pt-0 sm:pt-7 ${
                   currentTrack
-                    ? 'wc-dock-clearance pb-[calc(172px+env(safe-area-inset-bottom,0px))] md:pb-28'
+                    ? 'wc-dock-clearance pb-[calc(172px+env(safe-area-inset-bottom,0px))] md:pb-32'
                     : 'wc-dock-clearance pb-[calc(100px+env(safe-area-inset-bottom,0px))] md:pb-12'
                 }`
           }
@@ -208,7 +223,7 @@ const WaveChordShell: React.FC = () => {
               initial={reduceMotion ? { opacity: 1 } : isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? { opacity: 1 } : isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: -4 }}
-              transition={{ duration: reduceMotion ? 0 : 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: reduceMotion ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
             >
               {renderView()}
             </motion.div>
@@ -226,29 +241,33 @@ const WaveChordShell: React.FC = () => {
       <AddToPlaylistModal />
       <OfflineIndicator />
 
-      {/* Toast Feedback Stack */}
+      {/* Liquid Glass Toast Feedback Stack */}
       <div
         aria-live="polite"
         className={`fixed ${
           keyboardOpen
             ? 'bottom-4'
             : 'bottom-[calc(154px+env(safe-area-inset-bottom,0px))]'
-        } md:bottom-24 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none transition-[bottom] duration-200`}
+        } md:bottom-28 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none transition-[bottom] duration-200`}
       >
         <AnimatePresence initial={false}>
           {toasts.map((t) => (
             <motion.div
               key={t.id}
-              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.96 }}
+              initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.94 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.96 }}
-              transition={{ duration: reduceMotion ? 0.08 : 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className={`rounded-2xl border px-4 py-2.5 text-[12.5px] font-medium wc-glass-dialog ${
+              transition={
+                reduceMotion
+                  ? { duration: 0.08 }
+                  : { type: 'spring', stiffness: 420, damping: 32, mass: 0.8 }
+              }
+              className={`relative rounded-[20px] px-4 py-2.5 text-[12.5px] font-medium wc-glass-toast wc-liquid-refract-pill wc-liquid-rim ${
                 t.tone === 'error'
-                  ? 'border-rose-500/35 text-rose-700 dark:text-rose-100'
+                  ? 'text-rose-700 dark:text-rose-200 ring-1 ring-inset ring-rose-500/25'
                   : t.tone === 'success'
-                  ? 'border-emerald-600/30 dark:border-[#1ed760]/30 text-emerald-700 dark:text-emerald-100'
-                  : 'border-black/10 dark:border-white/14 text-zinc-900 dark:text-white'
+                  ? 'text-emerald-700 dark:text-emerald-200 ring-1 ring-inset ring-emerald-500/25'
+                  : 'text-zinc-900 dark:text-white'
               }`}
             >
               {t.text}
@@ -264,6 +283,7 @@ export default function App() {
   return (
     <ErrorBoundary>
       <WaveChordProvider>
+        <LiquidGlassOpticalDefs />
         <WaveChordShell />
       </WaveChordProvider>
     </ErrorBoundary>

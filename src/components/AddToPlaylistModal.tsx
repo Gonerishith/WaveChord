@@ -90,12 +90,12 @@ export const AddToPlaylistModal: React.FC = () => {
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="New playlist name..."
                 maxLength={120}
-                className="flex-1 rounded-xl border border-black/10 dark:border-white/12 bg-black/[0.04] dark:bg-white/[0.06] px-3.5 py-2.5 text-sm text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-white/40 focus:outline-none focus:border-black/30 dark:focus:border-white/30"
+                className="flex-1 rounded-2xl wc-glass-input px-3.5 py-2.5 text-sm text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-white/40 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={!newName.trim()}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 dark:bg-white text-white dark:text-black px-4 py-2.5 text-sm font-semibold disabled:opacity-40 whitespace-nowrap shrink-0 transition-opacity hover:bg-zinc-800 dark:hover:bg-zinc-200"
+                className="inline-flex items-center gap-1.5 rounded-2xl bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 px-4 py-2.5 text-sm font-semibold disabled:opacity-40 whitespace-nowrap shrink-0 active:scale-[0.97] transition-all hover:opacity-90"
               >
                 <AppIcon name="add" className="w-4 h-4" />
                 Create

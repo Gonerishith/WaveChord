@@ -21,19 +21,19 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({ track, contextQ
   };
 
   return (
-    <div className="group flex flex-col gap-2.5 p-3 rounded-2xl wc-card-surface hover:bg-zinc-900/[0.03] dark:hover:bg-white/[0.07] transition-all duration-200">
-      <div className="relative aspect-square w-full overflow-hidden rounded-xl">
+    <div className="group flex flex-col gap-2.5 transition-transform duration-300 hover:-translate-y-0.5">
+      <div className="relative aspect-square w-full overflow-hidden rounded-[16px] shadow-[0_8px_22px_-8px_rgba(9,9,11,0.18)] dark:shadow-[0_14px_30px_-12px_rgba(0,0,0,0.68)] ring-1 ring-black/[0.06] dark:ring-white/[0.08]">
         <button
           type="button"
           onClick={handleClick}
-          className="block w-full h-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-xl"
+          className="block w-full h-full text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-[16px]"
           aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
         >
           <Artwork
             src={track.artwork}
             alt={track.title}
-            className="w-full h-full group-hover:scale-[1.03] transition-transform duration-300"
-            rounded="rounded-xl"
+            className="w-full h-full group-hover:scale-[1.035] transition-transform duration-300"
+            rounded="rounded-[16px]"
             iconSize={32}
           />
         </button>
@@ -42,11 +42,10 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({ track, contextQ
           type="button"
           onClick={handleClick}
           aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
-          style={{ backgroundColor: 'var(--wc-accent)', color: 'var(--wc-accent-fg)' }}
-          className={`absolute bottom-2.5 right-2.5 w-10 h-10 rounded-full flex items-center justify-center shadow-lg transition-all duration-200 ${
+          className={`absolute bottom-2.5 right-2.5 w-10 h-10 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center transition-all duration-200 active:scale-90 ${
             isCurrent
-              ? 'opacity-100 translate-y-0'
-              : 'opacity-0 translate-y-1.5 group-hover:opacity-100 group-hover:translate-y-0'
+              ? 'opacity-100 translate-y-0 wc-accent-text'
+              : 'opacity-0 translate-y-1.5 group-hover:opacity-100 group-hover:translate-y-0 text-zinc-950 dark:text-white'
           }`}
         >
           {isCurrent && isPlaying ? (

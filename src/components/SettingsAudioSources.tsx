@@ -131,7 +131,7 @@ const SortableSourceRow: React.FC<SortableSourceRowProps> = ({
       dragListener={false}
       dragControls={dragControls}
       as="div"
-      className="relative bg-[#f1f0f5] dark:bg-[#141417]"
+      className="relative bg-transparent"
     >
       <div className="px-4 py-3.5 flex items-center gap-3">
         {/* Priority Index */}
@@ -369,7 +369,7 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
       <div>
         <SettingsSectionTitle>Sources, tried in this order</SettingsSectionTitle>
 
-        <div className="rounded-[20px] bg-[#f1f0f5] dark:bg-[#141417] border border-black/[0.06] dark:border-white/[0.06] overflow-hidden">
+        <div className="rounded-[22px] wc-glass-group overflow-hidden">
           <Reorder.Group
             axis="y"
             values={localOrderIds}
@@ -443,7 +443,7 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
       {/* WEBDAV Section */}
       <div>
         <SettingsSectionTitle>WebDAV</SettingsSectionTitle>
-        <SettingsGroup className="bg-[#f1f0f5] dark:bg-[#141417]">
+        <SettingsGroup>
           <button
             type="button"
             onClick={() => openModal('webdav', { webdav: webdavSaved[0] || null })}
@@ -474,7 +474,7 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
       {/* SMB Section */}
       <div>
         <SettingsSectionTitle>SMB</SettingsSectionTitle>
-        <SettingsGroup className="bg-[#f1f0f5] dark:bg-[#141417]">
+        <SettingsGroup>
           <button
             type="button"
             onClick={() => openModal('smb', { smb: smbSaved[0] || null })}
@@ -504,7 +504,7 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
       {/* SOURCE MATCHING Section */}
       <div>
         <SettingsSectionTitle>Source matching</SettingsSectionTitle>
-        <div className="rounded-[20px] bg-[#f1f0f5] dark:bg-[#141417] border border-black/[0.06] dark:border-white/[0.06] p-4 space-y-4">
+        <div className="rounded-[22px] wc-glass-group p-4 space-y-4">
           <div className="flex items-start gap-3.5">
             <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100 mt-0.5">
               <SlidersHorizontal className="w-5 h-5 stroke-[1.9]" />

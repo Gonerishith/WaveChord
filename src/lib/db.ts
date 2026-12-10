@@ -339,8 +339,9 @@ const ACCOUNT_SCOPED_PREF_SET = new Set<string>(ACCOUNT_SCOPED_PREF_KEYS);
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'dark',
   accentColor: 'amber',
-  glassIntensity: 'balanced',
-  blurIntensity: 20,
+  glassIntensity: 'rich',
+  glassIntensityLevel: 88,
+  blurIntensity: 16,
   dynamicArtworkColors: true,
   audioQuality: 'high',
   crossfadeSeconds: 3,
@@ -396,6 +397,19 @@ function normalizePreferencesShape(raw: Partial<UserPreferences>): UserPreferenc
   const merged = { ...DEFAULT_PREFERENCES, ...raw };
   if (!['light', 'dark', 'system', 'amoled'].includes(String(merged.theme))) {
     merged.theme = DEFAULT_PREFERENCES.theme;
+  }
+  if (!['subtle', 'balanced', 'rich'].includes(String(merged.glassIntensity))) {
+    merged.glassIntensity = DEFAULT_PREFERENCES.glassIntensity;
+  }
+  if (typeof raw.glassIntensityLevel === 'number' && Number.isFinite(raw.glassIntensityLevel)) {
+    merged.glassIntensityLevel = Math.max(0, Math.min(100, Math.round(raw.glassIntensityLevel)));
+  } else {
+    merged.glassIntensityLevel =
+      merged.glassIntensity === 'subtle'
+        ? 25
+        : merged.glassIntensity === 'balanced'
+        ? 58
+        : 88;
   }
   merged.lyricsSourceOrder = normalizeLyricsProviderOrder(merged.lyricsSourceOrder);
   merged.disabledLyricsProviders = Array.isArray(merged.disabledLyricsProviders)

@@ -276,7 +276,7 @@ export const SearchView: React.FC = () => {
   const isSearching = query.trim().length > 0;
 
   return (
-    <div className="space-y-4 wc-dock-clearance pb-28 pt-2 px-4 max-w-4xl mx-auto w-full bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
+    <div className="space-y-4 wc-dock-clearance pb-28 pt-2 px-4 max-w-4xl mx-auto w-full wc-canvas-bg text-zinc-950 dark:text-white min-h-screen">
       {/* Top Search Bar + Profile Ring */}
       <div className="flex items-center gap-3">
         <div className="relative flex-1">
@@ -298,7 +298,7 @@ export const SearchView: React.FC = () => {
             }}
             placeholder="Artists, Songs, Lyrics and More"
             aria-label="Artists, Songs, Lyrics and More"
-            className="w-full h-12 rounded-full bg-[#f4f4f7] dark:bg-zinc-900/90 border border-black/[0.08] dark:border-white/10 backdrop-blur-2xl pl-11 pr-11 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none focus:border-black/25 dark:focus:border-white/30 transition-all shadow-sm dark:shadow-lg"
+            className="w-full h-12 rounded-full wc-glass-input pl-11 pr-11 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
             autoFocus
           />
           {loading ? (
@@ -345,7 +345,7 @@ export const SearchView: React.FC = () => {
         <div
           role="tablist"
           aria-label="Search scope"
-          className="grid grid-cols-3 rounded-full bg-[#f4f4f7] dark:bg-zinc-900/90 border border-black/[0.07] dark:border-white/10 backdrop-blur-2xl p-1"
+          className="relative grid grid-cols-3 rounded-full wc-liquid-glass wc-liquid-rim p-1"
         >
           {(
             [
@@ -364,7 +364,7 @@ export const SearchView: React.FC = () => {
                 onClick={() => setScope(seg.id)}
                 className={`py-2.5 rounded-full text-xs font-bold tracking-wide transition-all whitespace-nowrap ${
                   active
-                    ? 'bg-white text-zinc-950 shadow-sm dark:bg-white/15 dark:text-white dark:shadow-md'
+                    ? 'wc-liquid-resting-bubble text-zinc-950 dark:text-white'
                     : 'text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white'
                 }`}
               >
@@ -390,10 +390,10 @@ export const SearchView: React.FC = () => {
                       setFilter(f.id);
                       setPage(1);
                     }}
-                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
                       filter === f.id
-                        ? 'bg-zinc-900 text-white dark:bg-white dark:text-black font-bold'
-                        : 'bg-black/[0.05] text-zinc-700 hover:bg-black/[0.09] hover:text-zinc-950 dark:bg-white/[0.08] dark:text-zinc-300 dark:hover:bg-white/[0.12] dark:hover:text-white'
+                        ? 'wc-glass-chip-active font-bold'
+                        : 'wc-glass-chip'
                     }`}
                   >
                     {f.label}
@@ -500,7 +500,7 @@ export const SearchView: React.FC = () => {
                       key={genre}
                       type="button"
                       onClick={() => submitSearchQuery(genre)}
-                      className="rounded-xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 px-4 py-3.5 text-left text-sm font-semibold text-zinc-900 dark:text-zinc-100 hover:border-black/20 dark:hover:border-white/30 hover:bg-[#eaecef] dark:hover:bg-zinc-900 transition-all shadow-sm"
+                      className="rounded-2xl wc-card-surface px-4 py-3.5 text-left text-sm font-semibold text-zinc-900 dark:text-zinc-100 active:scale-[0.98] transition-all"
                     >
                       {genre}
                     </button>
@@ -558,7 +558,7 @@ export const SearchView: React.FC = () => {
                 <section className="space-y-3">
                   {results?.tracks && results.tracks.length > 0 && (
                     <>
-                      <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950 border border-black/[0.05] dark:border-transparent p-1 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+                      <div className="rounded-[22px] wc-glass-group p-1.5 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
                         {results.tracks.map((track, idx) => (
                           <TrackRow
                             key={track.id}
@@ -574,7 +574,7 @@ export const SearchView: React.FC = () => {
                             type="button"
                             disabled={loadingMore}
                             onClick={() => setPage((p) => p + 1)}
-                            className="inline-flex items-center gap-2 rounded-full bg-black/[0.05] hover:bg-black/[0.09] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] border border-black/10 dark:border-white/10 px-5 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 transition-colors disabled:opacity-50"
+                            className="inline-flex items-center gap-2 rounded-full wc-glass-control px-5 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 transition-all disabled:opacity-50"
                           >
                             {loadingMore ? (
                               <>
@@ -606,7 +606,7 @@ export const SearchView: React.FC = () => {
                         key={vid.id}
                         type="button"
                         onClick={() => playTrack(vid, results.videos)}
-                        className="group rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 overflow-hidden text-left hover:border-black/20 dark:hover:border-white/30 transition-all"
+                        className="group rounded-[20px] wc-card-surface overflow-hidden text-left transition-all"
                       >
                         <div className="aspect-video w-full overflow-hidden">
                           <Artwork src={vid.artwork} alt={vid.title} className="w-full h-full" rounded="rounded-none" />
@@ -634,7 +634,7 @@ export const SearchView: React.FC = () => {
                       return (
                         <div
                           key={artist.id}
-                          className="flex flex-col items-center text-center gap-2.5 p-3.5 rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10"
+                          className="flex flex-col items-center text-center gap-2.5 p-3.5 rounded-[22px] wc-card-surface"
                         >
                           <button
                             type="button"
@@ -679,7 +679,7 @@ export const SearchView: React.FC = () => {
                       return (
                         <div
                           key={album.id}
-                          className="flex flex-col gap-2 p-3 rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10"
+                          className="flex flex-col gap-2 p-3 rounded-[22px] wc-card-surface"
                         >
                           <button
                             type="button"
@@ -735,7 +735,7 @@ export const SearchView: React.FC = () => {
                               type="button"
                               disabled={isOpening}
                               onClick={() => void handleOpenCatalogPlaylist(pl)}
-                              className="flex flex-col gap-2 p-3 rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 text-left hover:border-black/20 dark:hover:border-white/30 transition-all disabled:opacity-60"
+                              className="flex flex-col gap-2 p-3 rounded-[22px] wc-card-surface text-left transition-all disabled:opacity-60"
                             >
                               <div className="relative aspect-square w-full overflow-hidden rounded-xl">
                                 <Artwork src={pl.artwork} alt={pl.title} className="w-full h-full" />
@@ -767,7 +767,7 @@ export const SearchView: React.FC = () => {
                 results.albums.length === 0 &&
                 (!results.playlists || results.playlists.length === 0) &&
                 results.videos.length === 0 && (
-                  <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-12 text-center text-zinc-600 dark:text-zinc-400">
+                  <div className="rounded-[22px] wc-glass-group p-12 text-center text-zinc-600 dark:text-zinc-400">
                     <p className="text-base font-medium text-zinc-950 dark:text-white">No results found for &ldquo;{query}&rdquo;</p>
                     <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1">Check spelling or try searching for another track, artist, remix, or album.</p>
                   </div>
@@ -794,7 +794,7 @@ export const SearchView: React.FC = () => {
                       setSelectedPlaylistId(pl.id);
                       setActiveSection('playlists');
                     }}
-                    className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3 text-left space-y-2 hover:border-black/20 dark:hover:border-white/30 transition-all"
+                    className="rounded-[22px] wc-card-surface p-3 text-left space-y-2 transition-all"
                   >
                     <Artwork
                       src={pl.artwork || pl.tracks[0]?.artwork}
@@ -815,11 +815,11 @@ export const SearchView: React.FC = () => {
               Saved &amp; Offline Tracks
             </h2>
             {libraryMatches.tracks.length === 0 ? (
-              <p className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
+              <p className="rounded-[22px] wc-glass-group p-10 text-center text-sm text-zinc-600 dark:text-zinc-400">
                 No matching tracks in your liked songs, local audio, or history.
               </p>
             ) : (
-              <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+              <div className="rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
                 {libraryMatches.tracks.map((track, idx) => (
                   <TrackRow
                     key={track.id}
@@ -853,7 +853,7 @@ export const SearchView: React.FC = () => {
             {providerStatuses.map((p) => (
               <div
                 key={p.id}
-                className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-4 flex items-start gap-3"
+                className="rounded-[22px] wc-card-surface p-4 flex items-start gap-3"
               >
                 <div className="w-10 h-10 rounded-xl bg-black/[0.05] dark:bg-white/[0.06] flex items-center justify-center shrink-0">
                   {p.configured ? (

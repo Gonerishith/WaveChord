@@ -387,7 +387,7 @@ export const AlbumDetailView: React.FC = () => {
           >
             <AppIcon name="back" className="w-6 h-6 -ml-0.5" />
           </button>
-          <div className="relative z-10 w-24 h-11 rounded-full bg-white/10 animate-pulse" />
+          <div className="relative z-10 w-24 h-11 rounded-full wc-glass-skeleton" />
         </div>
 
         <div className="relative h-[430px] sm:h-[470px] w-full overflow-hidden">
@@ -424,19 +424,19 @@ export const AlbumDetailView: React.FC = () => {
 
         <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 pt-4 space-y-6">
           <div className="flex items-center justify-center gap-6">
-            <div className="w-12 h-12 rounded-full bg-white/15 animate-pulse" />
-            <div className="w-[68px] h-[68px] rounded-full bg-white/80 animate-pulse" />
-            <div className="w-12 h-12 rounded-full bg-white/15 animate-pulse" />
+            <div className="w-12 h-12 rounded-full wc-glass-skeleton" />
+            <div className="w-[68px] h-[68px] rounded-full wc-glass-skeleton opacity-90" />
+            <div className="w-12 h-12 rounded-full wc-glass-skeleton" />
           </div>
           <div className="space-y-3 pt-2">
             {[0, 1, 2, 3, 4, 5].map((i) => (
               <div key={i} className="flex items-center gap-3.5 py-2">
-                <div className="w-7 h-4 rounded bg-white/12 animate-pulse shrink-0" />
+                <div className="w-7 h-4 rounded wc-glass-skeleton shrink-0" />
                 <div className="flex-1 space-y-2">
-                  <div className="h-3.5 w-48 rounded bg-white/15 animate-pulse" />
-                  <div className="h-3 w-32 rounded bg-white/10 animate-pulse" />
+                  <div className="h-3.5 w-48 rounded wc-glass-skeleton" />
+                  <div className="h-3 w-32 rounded wc-glass-skeleton opacity-70" />
                 </div>
-                <div className="w-10 h-3 rounded bg-white/10 animate-pulse shrink-0" />
+                <div className="w-10 h-3 rounded wc-glass-skeleton opacity-70 shrink-0" />
               </div>
             ))}
           </div>
@@ -812,7 +812,7 @@ export const AlbumDetailView: React.FC = () => {
               exit={{ opacity: 0, y: 36 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="dark relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-6 text-white pb-[calc(24px+env(safe-area-inset-bottom,0px))]"
+              className="dark relative z-10 overflow-hidden w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] wc-glass-sheet wc-liquid-rim shadow-[0_24px_60px_-14px_rgba(0,0,0,0.6)] p-6 text-white pb-[calc(24px+env(safe-area-inset-bottom,0px))]"
             >
               <div className="flex items-start justify-between gap-4 mb-5">
                 <div className="flex items-center gap-3.5 min-w-0">
@@ -884,7 +884,7 @@ export const AlbumDetailView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => toggleSaveAlbum(albumData)}
-                  className="flex-1 h-12 rounded-full bg-white/14 hover:bg-white/22 border border-white/15 font-semibold text-sm inline-flex items-center justify-center gap-2 transition-colors"
+                  className="flex-1 h-12 rounded-full wc-glass-control font-semibold text-sm inline-flex items-center justify-center gap-2 text-white transition-all active:scale-[0.98]"
                 >
                   {isSaved ? <AppIcon name="check" className="w-4 h-4" /> : <AppIcon name="favorite" className="w-4 h-4" />}
                   <span>{isSaved ? 'In Library' : 'Add to Library'}</span>
@@ -912,7 +912,7 @@ export const AlbumDetailView: React.FC = () => {
               exit={{ opacity: 0, y: 36 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="dark relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
+              className="dark relative z-10 overflow-hidden w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] wc-glass-sheet wc-liquid-rim shadow-[0_24px_60px_-14px_rgba(0,0,0,0.6)] p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
             >
               <div className="flex items-center justify-between gap-3 px-2 pb-3 mb-2 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">
@@ -1058,7 +1058,7 @@ export const AlbumDetailView: React.FC = () => {
               exit={{ opacity: 0, y: 36 }}
               transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
               style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="dark relative z-10 w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] border border-white/14 wc-glass-sheet p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
+              className="dark relative z-10 overflow-hidden w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] wc-glass-sheet wc-liquid-rim shadow-[0_24px_60px_-14px_rgba(0,0,0,0.6)] p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
             >
               <div className="flex items-center justify-between gap-3 px-2 pb-3 mb-2 border-b border-white/10">
                 <div className="flex items-center gap-3 min-w-0">

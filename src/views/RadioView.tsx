@@ -297,7 +297,7 @@ export const RadioView: React.FC = () => {
   }, [homeFeed, likedTracks]);
 
   return (
-    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
+    <div className="wc-canvas-bg text-zinc-950 dark:text-white min-h-screen">
       {/* Progressive transparent top blur surface (masked fade, zero hard border) */}
       <div
         aria-hidden="true"
@@ -344,7 +344,7 @@ export const RadioView: React.FC = () => {
           <button
             type="button"
             onClick={handlePlaySupermix}
-            className="group relative aspect-square rounded-[18px] sm:rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_10px_24px_rgba(0,0,0,0.18)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.6)] border border-black/[0.08] dark:border-white/14 overflow-hidden transition-transform active:scale-[0.98]"
+            className="group relative aspect-square rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_12px_28px_-10px_rgba(0,0,0,0.28)] dark:shadow-[0_14px_32px_-10px_rgba(0,0,0,0.68)] ring-1 ring-inset ring-white/22 overflow-hidden transition-transform active:scale-[0.98]"
             style={{
               backgroundImage: 'linear-gradient(155deg, #A8A8B3 0%, #6E6E78 50%, #454550 100%)',
             }}
@@ -359,7 +359,7 @@ export const RadioView: React.FC = () => {
           <button
             type="button"
             onClick={handlePlayLikedRadio}
-            className="group relative aspect-square rounded-[18px] sm:rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_10px_24px_rgba(0,0,0,0.18)] dark:shadow-[0_10px_30px_rgba(0,0,0,0.6)] border border-black/[0.08] dark:border-white/14 overflow-hidden transition-transform active:scale-[0.98]"
+            className="group relative aspect-square rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_12px_28px_-10px_rgba(0,0,0,0.28)] dark:shadow-[0_14px_32px_-10px_rgba(0,0,0,0.68)] ring-1 ring-inset ring-white/22 overflow-hidden transition-transform active:scale-[0.98]"
             style={{
               backgroundImage: 'linear-gradient(155deg, #8A64E8 0%, #B85AD4 50%, #D44198 100%)',
             }}
@@ -522,7 +522,7 @@ export const RadioView: React.FC = () => {
             <h2 className="font-display text-lg font-bold text-zinc-950 dark:text-white">
               Up Next on {activeStationTitle}
             </h2>
-            <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-950/90 border border-black/[0.06] dark:border-white/[0.08] p-2 divide-y divide-black/[0.06] dark:divide-white/[0.06]">
+            <div className="rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
               {stationTracks.slice(0, 15).map((t, idx) => (
                 <TrackRow key={`${t.id}_${idx}`} track={t} index={idx} contextQueue={stationTracks} compact />
               ))}

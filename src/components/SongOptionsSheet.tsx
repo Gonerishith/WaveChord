@@ -308,7 +308,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                 type="button"
                 onClick={onClose}
                 aria-label="Close options"
-                className="w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-white"
+                className="w-11 h-11 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white"
               >
                 <AppIcon name="close" className="w-[18px] h-[18px]" />
               </button>
@@ -406,7 +406,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     }}
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
                   >
-                    <div className={`w-[56px] h-[56px] rounded-[18px] flex items-center justify-center transition-all ${liked ? 'text-white bg-white/22 border border-white/35 backdrop-blur-xl shadow-md' : 'wc-glass-control text-white'}`}>
+                    <div className={`relative w-[56px] h-[56px] rounded-[20px] flex items-center justify-center transition-all ${liked ? 'text-white bg-white/24 shadow-[inset_0_1px_0_rgba(255,255,255,0.48),0_8px_22px_rgba(0,0,0,0.28)] wc-liquid-rim' : 'wc-glass-control text-white'}`}>
                       <AppIcon name="favorite" filled={liked} className="w-6 h-6" />
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">
@@ -426,7 +426,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     aria-label={!canDownloadTrack(currentTrack) ? 'Offline download isn\'t available for this source.' : 'Download track'}
                     className={`flex flex-col items-center justify-center group active:scale-95 transition-transform ${!canDownloadTrack(currentTrack) ? 'opacity-40 cursor-not-allowed' : ''}`}
                   >
-                    <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
+                    <div className="relative w-[56px] h-[56px] rounded-[20px] flex items-center justify-center wc-glass-control wc-liquid-rim text-white transition-all">
                       {downloading ? (
                         <Loader2 className="w-6 h-6 animate-spin" />
                       ) : isOfflineSaved ? (
@@ -448,7 +448,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     }}
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
                   >
-                    <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
+                    <div className="relative w-[56px] h-[56px] rounded-[20px] flex items-center justify-center wc-glass-control wc-liquid-rim text-white transition-all">
                       <AppIcon name="playlist" className="w-6 h-6" />
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">Playlist</span>
@@ -459,7 +459,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     onClick={handleShare}
                     className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
                   >
-                    <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
+                    <div className="relative w-[56px] h-[56px] rounded-[20px] flex items-center justify-center wc-glass-control wc-liquid-rim text-white transition-all">
                       <AppIcon name="share" className="w-6 h-6" />
                     </div>
                     <span className="text-xs font-semibold text-white/90 mt-2">Share</span>
@@ -542,7 +542,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     </div>
                   </button>
 
-                  <div className="py-2"><div className="h-px bg-white/20 w-full" /></div>
+                  <div className="py-2"><div className="h-px bg-gradient-to-r from-transparent via-white/18 to-transparent w-full" /></div>
 
                   <button
                     type="button"
@@ -687,13 +687,12 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                       <span>Show romanized lyrics</span>
                     </div>
                     <span
-                      className={`relative inline-flex h-[26px] w-[44px] items-center rounded-full transition-colors shrink-0 ${
-                        preferences.romanizedLyrics ? 'bg-[#1ed760]' : 'bg-white/22'
-                      }`}
+                      data-checked={preferences.romanizedLyrics ? 'true' : 'false'}
+                      className="wc-glass-switch shrink-0"
                     >
                       <span
-                        className={`inline-block h-[20px] w-[20px] rounded-full bg-white shadow transition-transform ${
-                          preferences.romanizedLyrics ? 'translate-x-[21px]' : 'translate-x-[3px]'
+                        className={`wc-glass-switch-thumb ${
+                          preferences.romanizedLyrics ? 'translate-x-[23px]' : 'translate-x-[3px]'
                         }`}
                       />
                     </span>
@@ -723,7 +722,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     <span className="text-xs font-mono text-white/70">{playbackSpeed}x</span>
                   </button>
 
-                  <div className="py-2"><div className="h-px bg-white/20 w-full" /></div>
+                  <div className="py-2"><div className="h-px bg-gradient-to-r from-transparent via-white/18 to-transparent w-full" /></div>
 
                   <button
                     type="button"
@@ -1248,7 +1247,7 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
             ) : subModal === 'lyricsSource' ? (
               <div className="min-h-[calc(100vh-4rem)] flex items-center justify-center py-4">
                 <div
-                  className="w-full max-w-md max-h-[84vh] rounded-[28px] border border-white/14 wc-glass-sheet flex flex-col overflow-hidden"
+                  className="relative w-full max-w-md max-h-[84vh] rounded-[28px] wc-glass-sheet wc-liquid-rim flex flex-col overflow-hidden"
                   style={{
                     backgroundImage: atmosphere.sheetGradient,
                   }}
@@ -1373,14 +1372,13 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                     type="button"
                     role="switch"
                     aria-checked={preferences.eqEnabled}
+                    data-checked={preferences.eqEnabled ? 'true' : 'false'}
                     onClick={() => updatePreferences({ eqEnabled: !preferences.eqEnabled })}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                      preferences.eqEnabled ? 'bg-amber-500' : 'bg-white/20'
-                    }`}
+                    className="wc-glass-switch"
                   >
                     <span
-                      className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                        preferences.eqEnabled ? 'translate-x-6' : 'translate-x-1'
+                      className={`wc-glass-switch-thumb ${
+                        preferences.eqEnabled ? 'translate-x-[23px]' : 'translate-x-[3px]'
                       }`}
                     />
                   </button>
@@ -1391,8 +1389,10 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                       key={preset}
                       type="button"
                       onClick={() => applyEqPreset(preset)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-medium backdrop-blur-xl border border-white/15 ${
-                        preferences.eqPreset === preset ? 'bg-white text-zinc-950 font-bold shadow-lg' : 'bg-white/10 text-white/90 hover:bg-white/18'
+                      className={`px-3.5 py-2 rounded-full text-xs font-semibold transition-all active:scale-95 ${
+                        preferences.eqPreset === preset
+                          ? 'bg-white/26 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                          : 'wc-glass-control text-white/85 hover:text-white'
                       }`}
                     >
                       {preset}
@@ -1412,8 +1412,10 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                       key={s}
                       type="button"
                       onClick={() => setPlaybackSpeed(s)}
-                      className={`py-3 rounded-xl text-xs font-mono font-bold backdrop-blur-xl border border-white/15 ${
-                        playbackSpeed === s ? 'bg-amber-500 text-zinc-950 shadow-lg' : 'bg-white/15 text-white hover:bg-white/22'
+                      className={`py-3 rounded-2xl text-xs font-mono font-bold transition-all active:scale-95 ${
+                        playbackSpeed === s
+                          ? 'bg-white/26 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                          : 'wc-glass-control text-white/90'
                       }`}
                     >
                       {s}x

@@ -231,21 +231,19 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
             onClick={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
             onTouchEnd={(e) => e.stopPropagation()}
-            className="w-full max-w-[480px] max-h-[82vh] flex flex-col rounded-t-[28px] sm:rounded-[28px] border-t sm:border border-black/[0.08] dark:border-white/[0.13] backdrop-blur-2xl saturate-150 overflow-hidden wc-liquid-rim shadow-[0_-18px_48px_rgba(9,9,11,0.16),inset_0_1px_0.5px_rgba(255,255,255,0.9)] dark:shadow-[0_-18px_48px_rgba(0,0,0,0.56),inset_0_1px_0.5px_rgba(255,255,255,0.22)] will-change-transform text-zinc-950 dark:text-white"
+            className="relative w-full max-w-[480px] max-h-[82vh] flex flex-col rounded-t-[28px] sm:rounded-[28px] wc-glass-sheet wc-liquid-rim overflow-hidden will-change-transform text-zinc-950 dark:text-white"
             style={
               isDarkTheme
                 ? {
-                    backgroundColor: 'rgba(10, 10, 11, 0.66)',
                     backgroundImage: [
-                      'radial-gradient(125% 110% at 12% 0%, rgba(255, 255, 255, 0.08) 0%, transparent 56%)',
-                      `linear-gradient(180deg, ${atmosphere.midRgba(0.3)} 0%, ${atmosphere.deepRgba(0.54)} 48%, rgba(6, 6, 7, 0.84) 100%)`,
+                      'radial-gradient(125% 110% at 14% 0%, rgba(255, 255, 255, calc(var(--wc-lg-specular, 0.85) * 0.14)) 0%, transparent 56%)',
+                      `linear-gradient(180deg, ${atmosphere.midRgba(0.24)} 0%, ${atmosphere.deepRgba(0.32)} 52%, transparent 100%)`,
                     ].join(', '),
                   }
                 : {
-                    backgroundColor: 'rgba(250, 250, 252, 0.86)',
                     backgroundImage: [
-                      `radial-gradient(125% 105% at 14% 0%, ${atmosphere.midRgba(0.1)} 0%, transparent 58%)`,
-                      'linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(244, 244, 248, 0.88) 100%)',
+                      `radial-gradient(125% 105% at 14% 0%, ${atmosphere.midRgba(0.14)} 0%, transparent 58%)`,
+                      'linear-gradient(180deg, rgba(255, 255, 255, calc(var(--wc-lg-specular, 0.85) * 0.36)) 0%, transparent 64%)',
                     ].join(', '),
                   }
             }
@@ -290,14 +288,14 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                           key={route.id}
                           type="button"
                           onClick={() => handleSelectRoute(route)}
-                          className={`w-full rounded-[18px] px-4 py-3.5 flex items-center justify-between gap-3.5 text-left border transition-colors ${
+                          className={`w-full rounded-[20px] px-4 py-3.5 flex items-center justify-between gap-3.5 text-left active:scale-[0.985] transition-all ${
                             route.isActive
-                              ? 'bg-black/[0.06] border-black/[0.1] dark:bg-white/[0.11] dark:border-white/[0.13]'
-                              : 'bg-black/[0.035] hover:bg-black/[0.06] border-black/[0.06] dark:bg-white/[0.07] dark:hover:bg-white/[0.1] dark:border-white/[0.08]'
+                              ? 'wc-glass-row-active'
+                              : 'wc-glass-group hover:brightness-[1.03] dark:hover:brightness-[1.12]'
                           }`}
                         >
                           <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                            <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.11] flex items-center justify-center text-zinc-900 dark:text-white shrink-0">
+                            <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] flex items-center justify-center text-zinc-900 dark:text-white shrink-0">
                               <AppIcon name={rowIcon} className="w-[19px] h-[19px]" />
                             </div>
                             <div className="min-w-0 flex-1">
@@ -322,14 +320,14 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                     <button
                       type="button"
                       onClick={handleCastClick}
-                      className={`w-full rounded-[18px] px-4 py-3.5 flex items-center justify-between gap-3.5 text-left border transition-colors ${
+                      className={`w-full rounded-[20px] px-4 py-3.5 flex items-center justify-between gap-3.5 text-left active:scale-[0.985] transition-all ${
                         isCastActive
-                          ? 'bg-black/[0.06] border-black/[0.1] dark:bg-white/[0.11] dark:border-white/[0.13]'
-                          : 'bg-black/[0.035] hover:bg-black/[0.06] border-black/[0.06] dark:bg-white/[0.075] dark:hover:bg-white/[0.11] dark:border-white/[0.085]'
+                          ? 'wc-glass-row-active'
+                          : 'wc-glass-group hover:brightness-[1.03] dark:hover:brightness-[1.12]'
                       }`}
                     >
                       <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                        <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.11] flex items-center justify-center text-zinc-900 dark:text-white shrink-0">
+                        <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] flex items-center justify-center text-zinc-900 dark:text-white shrink-0">
                           <AppIcon name="cast" className="w-[19px] h-[19px]" />
                         </div>
                         <div className="min-w-0 flex-1">
@@ -359,7 +357,7 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                   {/* 3. Volume Control Card Row */}
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="w-full rounded-[18px] bg-black/[0.035] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.085] px-4 py-3 flex items-center gap-3.5"
+                    className="w-full rounded-[20px] wc-glass-group px-4 py-3 flex items-center gap-3.5"
                   >
                     <button
                       type="button"
@@ -368,12 +366,12 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                         toggleMute();
                       }}
                       aria-label={muted ? 'Unmute' : 'Mute'}
-                      className="w-9 h-9 flex items-center justify-center text-zinc-700 hover:text-zinc-950 dark:text-white/85 dark:hover:text-white transition-colors shrink-0"
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-700 hover:text-zinc-950 dark:text-white/85 dark:hover:text-white transition-colors shrink-0"
                     >
                       <AppIcon name={volumeIconName} className="w-5 h-5" />
                     </button>
                     <div className="relative flex-1 h-9 flex items-center touch-none">
-                      <div className="w-full h-[7px] rounded-full bg-black/15 dark:bg-white/22 overflow-hidden pointer-events-none">
+                      <div className="w-full h-[7px] rounded-full bg-black/14 dark:bg-white/22 overflow-hidden pointer-events-none">
                         <div
                           className="h-full rounded-full bg-zinc-900 dark:bg-white transition-[width] duration-75 ease-out"
                           style={{ width: `${volumePct}%` }}
@@ -396,10 +394,10 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                   <button
                     type="button"
                     onClick={() => setView('pipeline')}
-                    className="w-full rounded-[18px] bg-black/[0.035] hover:bg-black/[0.06] dark:bg-white/[0.075] dark:hover:bg-white/[0.11] border border-black/[0.06] dark:border-white/[0.085] px-4 py-3.5 flex items-center justify-between gap-3.5 text-left transition-colors"
+                    className="w-full rounded-[20px] wc-glass-group hover:brightness-[1.03] dark:hover:brightness-[1.12] active:scale-[0.985] px-4 py-3.5 flex items-center justify-between gap-3.5 text-left transition-all"
                   >
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.11] flex items-center justify-center text-zinc-900 dark:text-white shrink-0">
+                      <div className="w-10 h-10 rounded-full bg-black/[0.06] dark:bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.16)] flex items-center justify-center text-zinc-900 dark:text-white shrink-0">
                         <AppIcon name="audio-pipeline" className="w-[19px] h-[19px]" />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -434,7 +432,7 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                   </div>
 
                   {/* Pipeline Technical Telemetry Card */}
-                  <div className="rounded-[18px] bg-black/[0.035] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.085] divide-y divide-black/[0.06] dark:divide-white/[0.07] px-4">
+                  <div className="rounded-[20px] wc-glass-group divide-y divide-black/[0.06] dark:divide-white/[0.07] px-4">
                     <div className="py-3 flex items-center justify-between gap-3">
                       <span className="text-[13px] text-zinc-600 dark:text-white/60">Output Route</span>
                       <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-zinc-950 dark:text-white truncate max-w-[60%]">
@@ -474,7 +472,7 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                   {/* Speed & Sleep Timer Row */}
                   <div className="grid grid-cols-2 gap-2.5">
                     {currentTrack.capabilities.supportsPlaybackSpeed && (
-                      <label className="rounded-[16px] bg-black/[0.035] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.085] px-3.5 py-2.5 flex items-center justify-between text-[13px] text-zinc-700 dark:text-white/80">
+                      <label className="rounded-[18px] wc-glass-group px-3.5 py-2.5 flex items-center justify-between text-[13px] text-zinc-700 dark:text-white/80">
                         <span>Speed</span>
                         <select
                           value={playbackSpeed}
@@ -491,7 +489,7 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                       </label>
                     )}
                     <label
-                      className={`rounded-[16px] bg-black/[0.035] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.085] px-3.5 py-2.5 flex items-center justify-between text-[13px] text-zinc-700 dark:text-white/80 ${
+                      className={`rounded-[18px] wc-glass-group px-3.5 py-2.5 flex items-center justify-between text-[13px] text-zinc-700 dark:text-white/80 ${
                         !currentTrack.capabilities.supportsPlaybackSpeed ? 'col-span-2' : ''
                       }`}
                     >
@@ -515,7 +513,7 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                   {currentTrack.capabilities.supportsEqualizer ? (
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
-                      className="rounded-[18px] bg-black/[0.035] dark:bg-white/[0.075] border border-black/[0.06] dark:border-white/[0.085] p-4 space-y-3.5"
+                      className="rounded-[20px] wc-glass-group p-4 space-y-3.5"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-[14px] font-semibold text-zinc-950 dark:text-white">5-Band Equalizer</span>
@@ -524,16 +522,15 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                           role="switch"
                           aria-checked={preferences.eqEnabled}
                           aria-label="Toggle 5-Band Equalizer"
+                          data-checked={preferences.eqEnabled ? 'true' : 'false'}
                           onClick={() => {
                             triggerHaptic('selection');
                             updatePreferences({ eqEnabled: !preferences.eqEnabled });
                           }}
-                          className={`relative inline-flex h-[28px] w-[48px] items-center rounded-full transition-colors ${
-                            preferences.eqEnabled ? 'bg-[#1ed760]' : 'bg-zinc-300 dark:bg-white/22'
-                          }`}
+                          className="wc-glass-switch"
                         >
                           <span
-                            className={`inline-block h-[22px] w-[22px] rounded-full bg-white shadow transition-transform ${
+                            className={`wc-glass-switch-thumb ${
                               preferences.eqEnabled ? 'translate-x-[23px]' : 'translate-x-[3px]'
                             }`}
                           />
@@ -546,10 +543,10 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                             key={preset}
                             type="button"
                             onClick={() => applyEqPreset(preset)}
-                            className={`px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
+                            className={`px-3.5 py-1.5 rounded-full text-[12px] font-semibold transition-all active:scale-95 ${
                               preferences.eqPreset === preset
-                                ? 'bg-zinc-900 text-white dark:bg-white dark:text-zinc-950'
-                                : 'bg-black/[0.06] text-zinc-700 hover:text-zinc-950 dark:bg-white/10 dark:text-white/75 dark:hover:text-white'
+                                ? 'wc-glass-chip-active text-zinc-950 dark:text-white'
+                                : 'wc-glass-chip text-zinc-700 hover:text-zinc-950 dark:text-white/75 dark:hover:text-white'
                             }`}
                           >
                             {preset}

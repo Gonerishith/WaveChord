@@ -45,7 +45,7 @@ export const SettingsPageShell: React.FC<SettingsPageShellProps> = ({
   }, []);
 
   return (
-    <div className="min-h-screen bg-white dark:bg-black text-zinc-950 dark:text-white select-none">
+    <div className="min-h-screen wc-canvas-bg text-zinc-950 dark:text-white select-none">
       {/* Lightweight progressive Frozen Glass header overlay */}
       {(onBack || rightSlot) && (
         <div
@@ -69,7 +69,7 @@ export const SettingsPageShell: React.FC<SettingsPageShellProps> = ({
                 type="button"
                 onClick={onBack}
                 aria-label="Back to Settings"
-                className="pointer-events-auto w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white"
+                className="pointer-events-auto relative w-11 h-11 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-zinc-900 dark:text-white"
               >
                 <AppIcon name="back" className="w-5 h-5" />
               </button>
@@ -118,7 +118,7 @@ export const SettingsGroup: React.FC<{
   className?: string;
 }> = ({ children, className = '' }) => (
   <div
-    className={`rounded-[18px] bg-[#f4f4f7] dark:bg-[#141417] border border-black/[0.06] dark:border-white/[0.06] divide-y divide-black/[0.06] dark:divide-white/[0.06] overflow-hidden ${className}`}
+    className={`rounded-[22px] wc-glass-group divide-y divide-black/[0.055] dark:divide-white/[0.065] overflow-hidden ${className}`}
   >
     {children}
   </div>
@@ -211,17 +211,18 @@ export const SettingsSwitch: React.FC<SettingsSwitchProps> = ({
     role="switch"
     aria-checked={checked}
     aria-label={label}
+    data-checked={checked ? 'true' : 'false'}
     disabled={disabled}
     onClick={() => {
       triggerHaptic('selection');
       onChange(!checked);
     }}
-    className={`relative inline-flex h-[28px] w-[48px] shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none ${
+    className={`wc-glass-switch focus:outline-none ${
       disabled ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'
-    } ${checked ? 'bg-[#1ed760]' : 'bg-zinc-300 dark:bg-[#393940]'}`}
+    }`}
   >
     <span
-      className={`inline-block h-[22px] w-[22px] transform rounded-full bg-white shadow-sm transition-transform duration-200 ${
+      className={`wc-glass-switch-thumb ${
         checked ? 'translate-x-[23px]' : 'translate-x-[3px]'
       }`}
     />
@@ -353,14 +354,14 @@ export function SettingsPickerSheet<T extends string | number>({
                     className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-black/[0.05] active:bg-black/[0.08] dark:hover:bg-white/[0.06] dark:active:bg-white/[0.1] transition-colors"
                   >
                     <div className="min-w-0">
-                      <p className={`text-[15px] font-medium ${active ? 'text-emerald-600 dark:text-[#1ed760]' : 'text-zinc-950 dark:text-white'}`}>
+                      <p className={`text-[15px] font-medium ${active ? 'wc-accent-text font-semibold' : 'text-zinc-950 dark:text-white'}`}>
                         {opt.label}
                       </p>
                       {opt.subtitle && (
                         <p className="text-[12.5px] text-zinc-500 dark:text-white/55 mt-0.5">{opt.subtitle}</p>
                       )}
                     </div>
-                    {active && <Check className="w-4 h-4 text-emerald-600 dark:text-[#1ed760] shrink-0" />}
+                    {active && <Check className="w-4 h-4 wc-accent-text shrink-0" />}
                   </button>
                 );
               })}

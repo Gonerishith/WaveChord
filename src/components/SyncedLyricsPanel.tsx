@@ -298,7 +298,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
       {/* Desktop split column subtle header only */}
       {!minimalSplit && (
         <div
-          className="flex items-center justify-between gap-2 pb-3 border-b border-white/10 shrink-0 px-2"
+          className="flex items-center justify-between gap-2 pb-3 shrink-0 px-2"
           style={{ background: 'transparent' }}
         >
           <div className="text-xs text-white/70 truncate">{sourceCaption}</div>
@@ -309,7 +309,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
                 e.stopPropagation();
                 fileInputRef.current?.click();
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg wc-glass-control px-2.5 py-1.5 text-[11px] font-medium text-white transition-all whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-full wc-glass-control px-3 py-1.5 text-[11px] font-semibold text-white active:scale-95 transition-all whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5" />
               Import .LRC
@@ -322,7 +322,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
                   onToggleFullscreen();
                 }}
                 aria-label="Full-screen lyrics"
-                className="p-1.5 rounded-lg wc-glass-control text-white transition-all"
+                className="w-8 h-8 rounded-full wc-glass-control flex items-center justify-center text-white active:scale-95 transition-all"
               >
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
@@ -450,7 +450,7 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
                 e.stopPropagation();
                 fileInputRef.current?.click();
               }}
-              className="mt-2 inline-flex items-center gap-2 rounded-xl wc-glass-control px-4 py-2 text-xs font-semibold text-white transition-all"
+              className="mt-2 inline-flex items-center gap-2 rounded-full wc-glass-control px-4 py-2 text-xs font-semibold text-white active:scale-95 transition-all"
             >
               <FileText className="w-4 h-4" />
               Attach .LRC File

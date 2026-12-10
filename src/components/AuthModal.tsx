@@ -193,7 +193,7 @@ export const YouTubeMusicDeviceFlowPanel: React.FC<DeviceFlowPanelProps> = ({ on
           )}
         </button>
       ) : (
-        <div className="rounded-2xl border border-black/[0.08] dark:border-white/[0.1] bg-black/[0.03] dark:bg-white/[0.04] p-4 space-y-4 text-center">
+        <div className="rounded-[22px] wc-glass-group p-4 space-y-4 text-center">
           <div className="space-y-1">
             <p className="text-[12px] font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
               Enter this code at google.com/device
@@ -306,9 +306,9 @@ const GoogleSignInPanel: React.FC<GoogleSignInPanelProps> = ({ onSignedIn }) => 
 
 export const YouTubeMusicSignInScreen: React.FC = () => {
   return (
-    <div className="min-h-screen w-full bg-white dark:bg-black text-zinc-950 dark:text-white flex items-center justify-center px-5 py-10 select-none">
-      <div className="w-full max-w-[400px] rounded-[28px] wc-glass-dialog wc-liquid-rim p-7 space-y-6 text-center shadow-2xl border border-black/[0.07] dark:border-white/[0.1]">
-        <div className="mx-auto w-14 h-14 rounded-2xl bg-black/[0.05] dark:bg-white/[0.07] flex items-center justify-center">
+    <div className="min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white flex items-center justify-center px-5 py-10 select-none">
+      <div className="relative w-full max-w-[400px] rounded-[30px] wc-glass-dialog wc-liquid-rim p-7 space-y-6 text-center">
+        <div className="mx-auto w-14 h-14 rounded-2xl wc-card-surface flex items-center justify-center">
           <img src="/icon.svg" alt="WaveChord" className="w-9 h-9 rounded-xl" />
         </div>
 

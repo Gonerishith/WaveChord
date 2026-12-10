@@ -101,7 +101,7 @@ export const WaveChordAiView: React.FC = () => {
             onChange={(e) => setPrompt(e.target.value)}
             maxLength={400}
             placeholder="Ask for a mood, language, or playlist..."
-            className="w-full rounded-2xl wc-card-surface backdrop-blur-xl pl-11 pr-4 py-3.5 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-500"
+            className="w-full rounded-2xl wc-glass-input pl-11 pr-4 py-3.5 text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-500"
           />
         </div>
         <button
@@ -155,12 +155,12 @@ export const WaveChordAiView: React.FC = () => {
 
       {/* Loading Skeleton */}
       {loading && (
-        <div className="rounded-2xl wc-card-surface p-6 space-y-4">
-          <div className="h-5 w-48 rounded bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
-          <div className="h-4 w-3/4 rounded bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
+        <div className="rounded-[22px] wc-glass-group p-6 space-y-4">
+          <div className="h-5 w-48 rounded-full wc-glass-skeleton" />
+          <div className="h-4 w-3/4 rounded-full wc-glass-skeleton" />
           <div className="space-y-2.5 pt-2">
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className="h-14 rounded-xl bg-zinc-100 dark:bg-zinc-900/70 animate-pulse" />
+              <div key={i} className="h-14 rounded-2xl wc-glass-skeleton" />
             ))}
           </div>
         </div>
@@ -197,7 +197,7 @@ export const WaveChordAiView: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleSavePlaylist}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-900/12 dark:border-white/12 px-3.5 py-2.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.08] whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 rounded-xl wc-glass-control px-3.5 py-2.5 text-xs font-medium text-zinc-800 dark:text-zinc-200 whitespace-nowrap shrink-0"
                   >
                     <AppIcon name="playlist" className="w-3.5 h-3.5" />
                     Save Playlist

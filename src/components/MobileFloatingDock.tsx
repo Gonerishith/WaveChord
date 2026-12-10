@@ -308,10 +308,10 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
     resetGestureState();
   };
 
-  // Calculate wide horizontal Liquid Glass bubble geometry (1.4:1 to 1.6:1 ratio)
+  // Calculate fitted convex Liquid Glass bubble geometry inside the 62px dock capsule
   const slotWidth = navWidthPx / 5;
-  const restingHeight = 46;
-  const restingWidth = Math.max(66, Math.min(Math.round(restingHeight * 1.5), slotWidth - 2));
+  const restingHeight = 48;
+  const restingWidth = Math.max(64, Math.min(Math.round(restingHeight * 1.48), slotWidth - 4));
 
   const expandedHeight = 64;
   const expandedWidth = Math.max(88, Math.round(expandedHeight * 1.5));
@@ -390,7 +390,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
               window.dispatchEvent(new CustomEvent('wc-dock-expand'));
             }}
             aria-label={`Current section: ${currentTabObj.label}. Tap to expand navigation.`}
-            className="relative overflow-hidden h-12 rounded-full wc-liquid-glass wc-liquid-rim flex items-center justify-center text-zinc-950 dark:text-white shrink-0 active:scale-95 transition-transform"
+            className="relative overflow-hidden h-12 rounded-full wc-liquid-glass wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-zinc-950 dark:text-white shrink-0 active:scale-95 transition-transform"
           >
             <span className="shrink-0 flex items-center justify-center">
               {currentTabObj.renderIcon(true)}
@@ -408,15 +408,24 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                 opacity: 1,
               }}
               transition={morphTransition}
-              className="flex-1 min-w-0 rounded-full wc-liquid-glass wc-liquid-rim flex items-center relative overflow-hidden"
+              className="flex-1 min-w-0 rounded-full wc-liquid-glass wc-liquid-refract-pill wc-liquid-rim flex items-center relative overflow-hidden"
             >
+              {/* Artwork-derived subtle ambient wash inside glass capsule */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 rounded-full opacity-90"
+                style={{
+                  backgroundImage:
+                    'radial-gradient(62% 155% at 14% 50%, rgba(var(--wc-dynamic-r), var(--wc-dynamic-g), var(--wc-dynamic-b), calc(var(--wc-lg-tint, 0.22) * 0.9)) 0%, transparent 72%)',
+                }}
+              />
               <button
                 type="button"
                 onClick={() => {
                   setNowPlayingTab('artwork');
                   setNowPlayingOpen(true);
                 }}
-                className="flex items-center flex-1 min-w-0 text-left py-1"
+                className="relative z-10 flex items-center flex-1 min-w-0 text-left py-1"
               >
                 <motion.div
                   initial={false}
@@ -438,7 +447,13 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                   />
                 </motion.div>
 
-                <div className="min-w-0 flex-1 overflow-hidden">
+                <motion.div
+                  key={currentTrack.id}
+                  initial={reduceMotion ? false : { opacity: 0.35, y: 3 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+                  className="min-w-0 flex-1 overflow-hidden"
+                >
                   <MarqueeTitle
                     title={currentTrack.title}
                     trackKey={currentTrack.id}
@@ -449,7 +464,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                     reduceMotion={reduceMotion}
                   />
                   <p
-                    className={`text-zinc-600 dark:text-white/70 truncate leading-tight mt-0.5 transition-[font-size] duration-200 ${
+                    className={`text-zinc-700/85 dark:text-white/75 truncate leading-tight mt-0.5 transition-[font-size] duration-200 ${
                       compact ? 'text-[11px]' : 'text-[12px]'
                     }`}
                   >
@@ -461,7 +476,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                       ? 'Buffering...'
                       : currentTrack.artist}
                   </p>
-                </div>
+                </motion.div>
               </button>
 
               <div className="flex items-center shrink-0">
@@ -533,7 +548,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
               }}
               transition={morphTransition}
               style={{ pointerEvents: compact ? 'auto' : 'none', borderWidth: compact ? undefined : 0 }}
-              className="relative overflow-hidden flex-1 min-w-0 rounded-full wc-liquid-glass wc-liquid-rim flex items-center justify-center px-4 text-xs font-medium text-zinc-600 dark:text-white/70"
+              className="relative overflow-hidden flex-1 min-w-0 rounded-full wc-liquid-glass wc-liquid-refract-pill wc-liquid-rim flex items-center justify-center px-4 text-xs font-medium text-zinc-700 dark:text-white/75"
             >
               <span className="truncate">No audio playing</span>
             </motion.div>
@@ -555,7 +570,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
             style={{ pointerEvents: compact ? 'auto' : 'none', borderWidth: compact ? undefined : 0 }}
             onClick={() => setActiveSection('search')}
             aria-label="Open Search"
-            className="relative overflow-hidden h-12 rounded-full wc-liquid-glass wc-liquid-rim flex items-center justify-center text-zinc-950 dark:text-white shrink-0 active:scale-95 transition-transform"
+            className="relative overflow-hidden h-12 rounded-full wc-liquid-glass wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-zinc-950 dark:text-white shrink-0 active:scale-95 transition-transform"
           >
             <span className="shrink-0 flex items-center justify-center">
               <AppIcon name="search" className="w-5 h-5" />
@@ -590,7 +605,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
             pointerEvents: compact ? 'none' : 'auto',
             borderWidth: compact ? 0 : undefined,
           }}
-          className={`w-full rounded-full wc-liquid-nav-dock wc-liquid-rim relative select-none cursor-pointer ${
+          className={`w-full rounded-full wc-liquid-nav-dock wc-liquid-refract-pill wc-liquid-rim relative select-none cursor-pointer ${
             compact ? 'overflow-hidden' : 'overflow-visible'
           }`}
         >
@@ -637,8 +652,8 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                   key={tab.id}
                   className={`flex flex-col items-center justify-center h-full transition-all duration-200 ${
                     isSelected
-                      ? 'text-zinc-950 dark:text-white font-semibold scale-[1.06] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]'
-                      : 'text-zinc-700/80 dark:text-white/68 font-medium scale-100'
+                      ? 'wc-accent-text font-semibold scale-[1.05] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]'
+                      : 'text-zinc-900/80 dark:text-white/75 font-medium scale-100'
                   }`}
                 >
                   <span className="flex flex-col items-center justify-center">

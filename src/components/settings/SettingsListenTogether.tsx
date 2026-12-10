@@ -333,7 +333,7 @@ export const SettingsListenTogether: React.FC<{ onBack: () => void }> = ({ onBac
                         autoComplete="off"
                         autoCapitalize="characters"
                         spellCheck={false}
-                        className="w-full rounded-2xl bg-black/[0.045] dark:bg-white/[0.07] border border-black/[0.1] dark:border-white/[0.12] px-4 py-3.5 text-center text-[22px] font-bold font-mono tracking-[0.18em] text-zinc-950 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-white/30 focus:outline-none focus:border-black/30 dark:focus:border-white/35"
+                        className="w-full rounded-2xl wc-glass-input px-4 py-3.5 text-center text-[22px] font-bold font-mono tracking-[0.18em] text-zinc-950 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-white/30"
                       />
                     </div>
 
@@ -343,7 +343,7 @@ export const SettingsListenTogether: React.FC<{ onBack: () => void }> = ({ onBac
                         Cloud session sync is not configured in this build.
                       </p>
                     ) : !canSync ? (
-                      <div className="rounded-2xl bg-black/[0.04] dark:bg-white/[0.06] border border-black/[0.07] dark:border-white/[0.08] px-3.5 py-2.5 text-[12.5px] text-zinc-700 dark:text-white/75 text-center">
+                      <div className="rounded-2xl wc-glass-group px-3.5 py-2.5 text-[12.5px] text-zinc-700 dark:text-white/75 text-center">
                         {!user
                           ? 'Sign in when you tap Join to verify this party and enter right after login.'
                           : 'Verify your email address to validate and enter this party.'}
@@ -375,7 +375,7 @@ export const SettingsListenTogether: React.FC<{ onBack: () => void }> = ({ onBac
                       <button
                         type="button"
                         onClick={dismissJoinPartySheet}
-                        className="flex-1 h-11 rounded-2xl bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.13] text-[14px] font-semibold text-zinc-800 dark:text-white transition-colors"
+                        className="flex-1 h-11 rounded-2xl wc-glass-control text-[14px] font-semibold text-zinc-800 dark:text-white transition-all"
                       >
                         Cancel
                       </button>
@@ -474,7 +474,7 @@ export const SettingsListenTogether: React.FC<{ onBack: () => void }> = ({ onBac
                     placeholder="7K9P2M"
                     maxLength={16}
                     aria-label="Invitation code"
-                    className="flex-1 bg-white dark:bg-black/50 border border-black/[0.1] dark:border-white/[0.08] rounded-xl px-3.5 py-2.5 text-[14px] font-mono tracking-wider text-zinc-950 dark:text-white placeholder:text-zinc-500 focus:outline-none focus:border-black/30 dark:focus:border-white/25"
+                    className="flex-1 wc-glass-input rounded-xl px-3.5 py-2.5 text-[14px] font-mono tracking-wider text-zinc-950 dark:text-white placeholder:text-zinc-500"
                   />
                   <button
                     type="submit"
@@ -516,7 +516,7 @@ export const SettingsListenTogether: React.FC<{ onBack: () => void }> = ({ onBac
                     type="button"
                     onClick={handleCopyCode}
                     aria-label="Copy party code"
-                    className="h-9 px-3 rounded-xl bg-black/[0.05] hover:bg-black/[0.09] border border-black/[0.08] text-zinc-900 dark:bg-white/[0.07] dark:hover:bg-white/[0.12] dark:border-white/[0.08] text-[12.5px] font-medium dark:text-white flex items-center gap-1.5 transition-colors"
+                    className="h-9 px-3 rounded-xl wc-glass-control text-zinc-900 dark:text-white text-[12.5px] font-medium flex items-center gap-1.5 transition-all"
                   >
                     {copiedCode ? (
                       <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-[#1ed760]" />

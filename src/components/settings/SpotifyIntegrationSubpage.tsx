@@ -132,7 +132,7 @@ export const SpotifyIntegrationSubpage: React.FC<SpotifyIntegrationSubpageProps>
   };
 
   return (
-    <div className="min-h-screen bg-white dark:bg-black text-zinc-950 dark:text-white select-none">
+    <div className="min-h-screen wc-canvas-bg text-zinc-950 dark:text-white select-none">
       {/* Progressive Frozen Glass Header Overlay */}
       <div
         aria-hidden="true"
@@ -225,7 +225,7 @@ export const SpotifyIntegrationSubpage: React.FC<SpotifyIntegrationSubpageProps>
                   type="button"
                   onClick={handleImportCollection}
                   disabled={importing}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-[#F1F0F5] text-zinc-900 dark:bg-[var(--wc-surface)] dark:text-zinc-100 text-[14px] font-medium disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full wc-glass-control text-zinc-900 dark:text-zinc-100 text-[14px] font-medium disabled:opacity-50"
                 >
                   <Download className="w-4 h-4" />
                   <span>{importing ? 'Importing...' : 'Save to Library'}</span>
@@ -236,17 +236,17 @@ export const SpotifyIntegrationSubpage: React.FC<SpotifyIntegrationSubpageProps>
             {loadingTracks ? (
               <div className="space-y-3">
                 {Array.from({ length: 6 }).map((_, i) => (
-                  <div key={i} className="flex items-center gap-3.5 py-2 animate-pulse">
-                    <div className="w-12 h-12 rounded-[10px] bg-black/[0.06] dark:bg-white/[0.08]" />
+                  <div key={i} className="flex items-center gap-3.5 py-2">
+                    <div className="w-12 h-12 rounded-[10px] wc-glass-skeleton shrink-0" />
                     <div className="flex-1 space-y-2">
-                      <div className="h-3.5 w-2/3 rounded bg-black/[0.07] dark:bg-white/[0.09]" />
-                      <div className="h-3 w-1/3 rounded bg-black/[0.05] dark:bg-white/[0.06]" />
+                      <div className="h-3.5 w-2/3 rounded-full wc-glass-skeleton" />
+                      <div className="h-3 w-1/3 rounded-full wc-glass-skeleton" />
                     </div>
                   </div>
                 ))}
               </div>
             ) : collectionTracks.length === 0 ? (
-              <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] p-5 text-[14px] text-zinc-600 dark:text-zinc-400">
+              <div className="rounded-[22px] wc-glass-group p-5 text-[14px] text-zinc-600 dark:text-zinc-400">
                 No tracks available in this Spotify collection right now.
               </div>
             ) : (
@@ -299,7 +299,7 @@ export const SpotifyIntegrationSubpage: React.FC<SpotifyIntegrationSubpageProps>
             </header>
 
             {!isConfigured ? (
-              <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] p-5 space-y-1.5">
+              <div className="rounded-[22px] wc-glass-group p-5 space-y-1.5">
                 <p className="text-[15.5px] font-semibold text-zinc-950 dark:text-white">
                   Spotify OAuth not configured
                 </p>
@@ -308,7 +308,7 @@ export const SpotifyIntegrationSubpage: React.FC<SpotifyIntegrationSubpageProps>
                 </p>
               </div>
             ) : !isConnected ? (
-              <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] p-5 space-y-4">
+              <div className="rounded-[22px] wc-glass-group p-5 space-y-4">
                 <div>
                   <p className="text-[16px] font-semibold text-zinc-950 dark:text-white">
                     {isExpired ? 'Spotify session expired' : 'Not connected'}
@@ -359,11 +359,11 @@ export const SpotifyIntegrationSubpage: React.FC<SpotifyIntegrationSubpageProps>
                 {spotifySyncing && playlists.length === 0 ? (
                   <div className="space-y-4 pt-1">
                     {Array.from({ length: 5 }).map((_, i) => (
-                      <div key={i} className="flex items-center gap-4 animate-pulse">
-                        <div className="w-14 h-14 rounded-[12px] bg-black/[0.06] dark:bg-white/[0.08] shrink-0" />
+                      <div key={i} className="flex items-center gap-4">
+                        <div className="w-14 h-14 rounded-[12px] wc-glass-skeleton shrink-0" />
                         <div className="flex-1 space-y-2">
-                          <div className="h-4 w-44 rounded bg-black/[0.07] dark:bg-white/[0.09]" />
-                          <div className="h-3.5 w-24 rounded bg-black/[0.05] dark:bg-white/[0.06]" />
+                          <div className="h-4 w-44 rounded-full wc-glass-skeleton" />
+                          <div className="h-3.5 w-24 rounded-full wc-glass-skeleton" />
                         </div>
                       </div>
                     ))}

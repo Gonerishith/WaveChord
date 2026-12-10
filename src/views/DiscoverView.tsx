@@ -18,7 +18,7 @@ const CategoryCard: React.FC<CategoryCardProps> = ({ category, onSelect }) => {
       type="button"
       onClick={() => onSelect(category)}
       aria-label={category.title}
-      className="group relative w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] overflow-hidden text-left select-none transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-white"
+      className="group relative w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] overflow-hidden text-left select-none ring-1 ring-inset ring-white/18 shadow-[0_10px_24px_-12px_rgba(0,0,0,0.32)] transition-transform duration-150 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-white"
       style={{ backgroundColor: category.color }}
     >
       {/* Left ~28% strong category color panel */}
@@ -140,7 +140,7 @@ export const DiscoverView: React.FC = () => {
   const showSkeleton = exploreCategories.length === 0 && exploreCategoriesLoading;
 
   return (
-    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
+    <div className="wc-canvas-bg text-zinc-950 dark:text-white min-h-screen">
       {/* Progressive transparent top blur surface (masked fade, zero hard border) */}
       <div
         aria-hidden="true"
@@ -189,7 +189,7 @@ export const DiscoverView: React.FC = () => {
               {Array.from({ length: 16 }).map((_, idx) => (
                 <div
                   key={idx}
-                  className="w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] bg-zinc-200 dark:bg-zinc-900/80 animate-pulse"
+                  className="w-full aspect-[1.72/1] rounded-[18px] sm:rounded-[20px] wc-glass-skeleton"
                 />
               ))}
             </div>
@@ -204,7 +204,7 @@ export const DiscoverView: React.FC = () => {
               ))}
             </div>
           ) : (
-            <div className="py-16 flex flex-col items-center justify-center text-center gap-4">
+            <div className="py-16 px-6 rounded-[24px] wc-glass-group flex flex-col items-center justify-center text-center gap-4">
               <p className="text-sm text-zinc-600 dark:text-zinc-400">
                 Could not load categories from music providers right now.
               </p>

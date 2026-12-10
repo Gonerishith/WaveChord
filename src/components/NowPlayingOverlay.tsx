@@ -1139,14 +1139,16 @@ export const NowPlayingOverlay: React.FC = () => {
                         <AppIcon name="lyrics" className="w-6 h-6" />
                       </button>
 
-                      <div className="flex items-center rounded-full bg-white/[0.12] backdrop-blur-xl border border-white/[0.16] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.22)]">
+                      <div className="relative flex items-center rounded-full wc-liquid-glass wc-liquid-refract-pill wc-liquid-rim p-1">
                         <button
                           type="button"
                           onClick={toggleShuffle}
                           aria-label="Toggle shuffle"
                           aria-pressed={shuffle}
-                          className={`px-4 py-2 rounded-full transition-colors flex items-center justify-center ${
-                            shuffle ? 'bg-white/25 text-white' : 'text-white/75 hover:text-white'
+                          className={`px-4 py-2 rounded-full transition-all active:scale-95 flex items-center justify-center ${
+                            shuffle
+                              ? 'bg-white/26 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                              : 'text-white/75 hover:text-white'
                           }`}
                         >
                           <AppIcon name="shuffle" className="w-5 h-5" />
@@ -1156,9 +1158,9 @@ export const NowPlayingOverlay: React.FC = () => {
                           onClick={cycleRepeat}
                           aria-label={`Repeat mode: ${repeatMode}`}
                           aria-pressed={repeatMode !== 'off'}
-                          className={`px-4 py-2 rounded-full transition-colors flex items-center justify-center ${
+                          className={`px-4 py-2 rounded-full transition-all active:scale-95 flex items-center justify-center ${
                             repeatMode !== 'off'
-                              ? 'bg-white/25 text-white'
+                              ? 'bg-white/26 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
                               : 'text-white/75 hover:text-white'
                           }`}
                         >
@@ -1172,8 +1174,10 @@ export const NowPlayingOverlay: React.FC = () => {
                           onClick={toggleAutoplay}
                           aria-label={autoplay ? 'Disable autoplay' : 'Enable autoplay'}
                           aria-pressed={autoplay}
-                          className={`px-4 py-2 rounded-full transition-colors flex items-center justify-center ${
-                            autoplay ? 'bg-white/25 text-white' : 'text-white/75 hover:text-white'
+                          className={`px-4 py-2 rounded-full transition-all active:scale-95 flex items-center justify-center ${
+                            autoplay
+                              ? 'bg-white/26 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                              : 'text-white/75 hover:text-white'
                           }`}
                         >
                           <AppIcon name="autoplay" className="w-5 h-5" />
@@ -1185,7 +1189,7 @@ export const NowPlayingOverlay: React.FC = () => {
                         onClick={() => setNowPlayingTab('artwork')}
                         aria-label="Return to Now Playing artwork"
                         style={{ backgroundColor: atmosphere.highlightColor }}
-                        className="w-11 h-11 rounded-2xl flex items-center justify-center text-zinc-950 shadow-lg transition-transform active:scale-95"
+                        className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-950 shadow-[0_8px_20px_rgba(0,0,0,0.28),inset_0_1px_0_rgba(255,255,255,0.45)] transition-transform active:scale-95"
                       >
                         <AppIcon name="queue" className="w-6 h-6" />
                       </button>
@@ -1248,7 +1252,7 @@ export const NowPlayingOverlay: React.FC = () => {
                               onClick={() => toggleLikeTrack(currentTrack)}
                               aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
                               style={atmosphere.glassControlStyle}
-                              className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                              className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white transition-all"
                             >
                               <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
                             </button>
@@ -1257,7 +1261,7 @@ export const NowPlayingOverlay: React.FC = () => {
                               onClick={() => setMobileSheet('more')}
                               aria-label="More track options"
                               style={atmosphere.glassControlStyle}
-                              className="relative w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                              className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white transition-all"
                             >
                               <AppIcon name="more" className="w-4 h-4" />
                               {(sleepTimerEndsAt || sleepTimerEndOfTrack) && (
@@ -1310,7 +1314,7 @@ export const NowPlayingOverlay: React.FC = () => {
                               type="button"
                               onClick={() => toggleLikeTrack(currentTrack)}
                               aria-label={liked ? 'Remove from favorites' : 'Favorite track'}
-                              className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                              className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white transition-all"
                             >
                               <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
                             </button>
@@ -1318,7 +1322,7 @@ export const NowPlayingOverlay: React.FC = () => {
                               type="button"
                               onClick={() => setMobileSheet('more')}
                               aria-label="More track options"
-                              className="w-9 h-9 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                              className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white transition-all"
                             >
                               <AppIcon name="more" className="w-4 h-4" />
                             </button>
@@ -1513,12 +1517,12 @@ export const NowPlayingOverlay: React.FC = () => {
               {/* DESKTOP WIDE-SCREEN SPLIT PLAYER (lg+)                                     */}
               {/* ========================================================================== */}
               <div className="hidden lg:flex relative z-10 flex-col flex-1 min-h-0">
-                <header className="flex items-center justify-between gap-4 px-8 py-4 shrink-0 bg-gradient-to-b from-black/28 via-black/10 to-transparent">
+                <header className="flex items-center justify-between gap-4 px-8 py-4 shrink-0 bg-gradient-to-b from-black/24 via-black/8 to-transparent">
                   <button
                     type="button"
                     onClick={() => setNowPlayingOpen(false)}
                     aria-label="Minimize Now Playing"
-                    className="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-white/80 hover:text-white hover:bg-white/10 transition-colors whitespace-nowrap"
+                    className="relative inline-flex items-center gap-2 rounded-full wc-glass-control wc-liquid-refract-pill wc-liquid-rim px-3.5 py-2 text-xs font-medium text-white/85 hover:text-white active:scale-95 transition-all whitespace-nowrap"
                   >
                     <AppIcon name="down" className="w-4 h-4" />
                     Minimize
@@ -1526,13 +1530,13 @@ export const NowPlayingOverlay: React.FC = () => {
 
                   <p className="text-xs font-mono text-white/65">{currentTrack.capabilities.qualityLabel}</p>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={() => setMobileSheet('audio')}
                       aria-label={detectedAudioDevice ? `Audio output: ${detectedAudioDevice}` : 'Audio output'}
                       title={detectedAudioDevice || 'Audio output'}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl text-white/80 hover:text-white hover:bg-white/10 transition-colors"
+                      className="relative inline-flex items-center gap-1.5 px-3 py-2 rounded-full wc-glass-control wc-liquid-refract-pill wc-liquid-rim text-white/85 hover:text-white active:scale-95 transition-all"
                     >
                       <AppIcon name={outputTriggerIcon} className="w-4 h-4" />
                       {detectedAudioDevice && (
@@ -1545,7 +1549,7 @@ export const NowPlayingOverlay: React.FC = () => {
                       type="button"
                       onClick={handleShare}
                       aria-label="Share track"
-                      className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition-colors"
+                      className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-all"
                     >
                       <AppIcon name="share" className="w-4 h-4" />
                     </button>
@@ -1554,7 +1558,7 @@ export const NowPlayingOverlay: React.FC = () => {
                       onClick={() => setMobileSheet('more')}
                       aria-label="Player options"
                       title="Player options"
-                      className="relative p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition-colors"
+                      className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-all"
                     >
                       <AppIcon name="more" className="w-4 h-4" />
                       {(sleepTimerEndsAt || sleepTimerEndOfTrack) && (
@@ -1568,7 +1572,7 @@ export const NowPlayingOverlay: React.FC = () => {
                       type="button"
                       onClick={toggleBrowserFullscreen}
                       aria-label="Toggle fullscreen listening mode"
-                      className="p-2 rounded-xl text-white/75 hover:text-white hover:bg-white/10 transition-colors"
+                      className="relative w-9 h-9 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white/85 hover:text-white active:scale-95 transition-all"
                     >
                       <Maximize className="w-4 h-4" />
                     </button>
@@ -1629,7 +1633,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             type="button"
                             onClick={() => toggleLikeTrack(currentTrack)}
                             aria-label={liked ? 'Remove from favorites' : 'Favorite song'}
-                            className="w-10 h-10 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                            className="relative w-10 h-10 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white transition-all"
                           >
                             <AppIcon name="favorite" filled={liked} className="w-4 h-4" />
                           </button>
@@ -1637,7 +1641,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             type="button"
                             onClick={() => setPlaylistModalTrack(currentTrack)}
                             aria-label="Add to playlist"
-                            className="w-10 h-10 rounded-full wc-glass-control flex items-center justify-center text-white transition-all"
+                            className="relative w-10 h-10 rounded-full wc-glass-control wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-white transition-all"
                           >
                             <AppIcon name="add" className="w-4 h-4" />
                           </button>
@@ -1691,8 +1695,10 @@ export const NowPlayingOverlay: React.FC = () => {
                           type="button"
                           onClick={toggleShuffle}
                           aria-label="Toggle shuffle"
-                          className={`p-2.5 rounded-xl transition-colors ${
-                            shuffle ? 'text-white bg-white/20' : 'text-white/60 hover:text-white'
+                          className={`p-2.5 rounded-full transition-all active:scale-90 ${
+                            shuffle
+                              ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.42)]'
+                              : 'text-white/65 hover:text-white hover:bg-white/10'
                           }`}
                         >
                           <AppIcon name="shuffle" className="w-4 h-4" />
@@ -1701,7 +1707,7 @@ export const NowPlayingOverlay: React.FC = () => {
                           type="button"
                           onClick={prevTrack}
                           aria-label="Previous track"
-                          className="p-3 rounded-xl text-white hover:bg-white/10 transition-colors"
+                          className="p-3 rounded-full text-white hover:bg-white/12 active:scale-95 transition-all"
                         >
                           <AppIcon name="previous" className="w-7 h-7" />
                         </button>
@@ -1709,7 +1715,7 @@ export const NowPlayingOverlay: React.FC = () => {
                           type="button"
                           onClick={togglePlayPause}
                           aria-label={isPlaying ? 'Pause' : 'Play'}
-                          className="w-16 h-16 rounded-full flex items-center justify-center text-white hover:bg-white/10 transition-colors"
+                          className="w-16 h-16 rounded-full flex items-center justify-center text-white hover:bg-white/14 active:scale-95 transition-all"
                         >
                           {isPlaying ? (
                             <AppIcon name="pause" className="w-10 h-10" />
@@ -1721,7 +1727,7 @@ export const NowPlayingOverlay: React.FC = () => {
                           type="button"
                           onClick={nextTrack}
                           aria-label="Next track"
-                          className="p-3 rounded-xl text-white hover:bg-white/10 transition-colors"
+                          className="p-3 rounded-full text-white hover:bg-white/12 active:scale-95 transition-all"
                         >
                           <AppIcon name="next" className="w-7 h-7" />
                         </button>
@@ -1729,8 +1735,10 @@ export const NowPlayingOverlay: React.FC = () => {
                           type="button"
                           onClick={cycleRepeat}
                           aria-label="Cycle repeat mode"
-                          className={`p-2.5 rounded-xl transition-colors ${
-                            repeatMode !== 'off' ? 'text-white bg-white/20' : 'text-white/60 hover:text-white'
+                          className={`p-2.5 rounded-full transition-all active:scale-90 ${
+                            repeatMode !== 'off'
+                              ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.42)]'
+                              : 'text-white/65 hover:text-white hover:bg-white/10'
                           }`}
                         >
                           <AppIcon name={repeatMode === 'track' ? 'repeat-one' : 'repeat'} className="w-4 h-4" />
@@ -1743,7 +1751,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             type="button"
                             onClick={toggleMute}
                             aria-label={muted ? 'Unmute' : 'Mute'}
-                            className="text-white/75 hover:text-white"
+                            className="text-white/75 hover:text-white transition-colors"
                           >
                             <AppIcon name={muted || volume === 0 ? 'mute' : 'volume'} className="w-4 h-4" />
                           </button>
@@ -1761,7 +1769,7 @@ export const NowPlayingOverlay: React.FC = () => {
 
                         <div className="flex items-center gap-2">
                           {currentTrack.capabilities.supportsPlaybackSpeed && (
-                            <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs text-white/85">
+                            <label className="inline-flex items-center gap-1.5 rounded-full wc-glass-control px-3 py-1.5 text-xs text-white/90">
                               <Gauge className="w-3.5 h-3.5" />
                               <select
                                 value={playbackSpeed}
@@ -1778,7 +1786,7 @@ export const NowPlayingOverlay: React.FC = () => {
                             </label>
                           )}
 
-                          <label className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-xs text-white/85">
+                          <label className="inline-flex items-center gap-1.5 rounded-full wc-glass-control px-3 py-1.5 text-xs text-white/90">
                             <MoonStar className={`w-3.5 h-3.5 ${(sleepTimerEndsAt || sleepTimerEndOfTrack) ? 'text-amber-300' : ''}`} />
                             <select
                               value={sleepTimerEndOfTrack ? 'eot' : sleepTimerMinutes ?? ''}
@@ -1812,48 +1820,50 @@ export const NowPlayingOverlay: React.FC = () => {
                       className={`col-span-6 h-[580px] flex flex-col min-h-0 p-6 ${
                         nowPlayingTab === 'lyrics' || nowPlayingTab === 'artwork'
                           ? 'bg-transparent border-0 shadow-none rounded-none backdrop-blur-none'
-                          : 'rounded-3xl wc-glass-surface'
+                          : 'rounded-[28px] wc-glass-surface'
                       }`}
                     >
                       <div className="flex items-center gap-2 pb-4 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setNowPlayingTab('lyrics')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
-                            nowPlayingTab === 'lyrics' || nowPlayingTab === 'artwork'
-                              ? 'bg-white text-zinc-950'
-                              : 'bg-white/10 text-white/75 hover:text-white'
-                          }`}
-                        >
-                          <AppIcon name="lyrics" className="w-3.5 h-3.5" />
-                          Synced Lyrics
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setNowPlayingTab('queue')}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
-                            nowPlayingTab === 'queue'
-                              ? 'bg-white text-zinc-950'
-                              : 'bg-white/10 text-white/75 hover:text-white'
-                          }`}
-                        >
-                          <AppIcon name="queue" className="w-3.5 h-3.5" />
-                          Queue ({queue.length})
-                        </button>
-                        {currentTrack.capabilities.supportsEqualizer && (
+                        <div className="inline-flex items-center gap-1 p-1 rounded-full bg-white/[0.08] border border-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]">
                           <button
                             type="button"
-                            onClick={() => setNowPlayingTab('eq')}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap ${
-                              nowPlayingTab === 'eq'
-                                ? 'bg-white text-zinc-950'
-                                : 'bg-white/10 text-white/75 hover:text-white'
+                            onClick={() => setNowPlayingTab('lyrics')}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 whitespace-nowrap ${
+                              nowPlayingTab === 'lyrics' || nowPlayingTab === 'artwork'
+                                ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                                : 'text-white/70 hover:text-white'
                             }`}
                           >
-                            <Sliders className="w-3.5 h-3.5" />
-                            Equalizer
+                            <AppIcon name="lyrics" className="w-3.5 h-3.5" />
+                            Synced Lyrics
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            onClick={() => setNowPlayingTab('queue')}
+                            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 whitespace-nowrap ${
+                              nowPlayingTab === 'queue'
+                                ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                                : 'text-white/70 hover:text-white'
+                            }`}
+                          >
+                            <AppIcon name="queue" className="w-3.5 h-3.5" />
+                            Queue ({queue.length})
+                          </button>
+                          {currentTrack.capabilities.supportsEqualizer && (
+                            <button
+                              type="button"
+                              onClick={() => setNowPlayingTab('eq')}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 whitespace-nowrap ${
+                                nowPlayingTab === 'eq'
+                                  ? 'bg-white/24 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                                  : 'text-white/70 hover:text-white'
+                              }`}
+                            >
+                              <Sliders className="w-3.5 h-3.5" />
+                              Equalizer
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       {(nowPlayingTab === 'lyrics' || nowPlayingTab === 'artwork') && (
@@ -2012,14 +2022,13 @@ export const NowPlayingOverlay: React.FC = () => {
                               role="switch"
                               aria-checked={preferences.eqEnabled}
                               aria-label="Enable 5-Band Studio Equalizer"
+                              data-checked={preferences.eqEnabled ? 'true' : 'false'}
                               onClick={() => updatePreferences({ eqEnabled: !preferences.eqEnabled })}
-                              className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                                preferences.eqEnabled ? 'bg-amber-500' : 'bg-white/20'
-                              }`}
+                              className="wc-glass-switch"
                             >
                               <span
-                                className={`inline-block h-4 w-4 rounded-full bg-white shadow transition-transform ${
-                                  preferences.eqEnabled ? 'translate-x-6' : 'translate-x-1'
+                                className={`wc-glass-switch-thumb ${
+                                  preferences.eqEnabled ? 'translate-x-[23px]' : 'translate-x-[3px]'
                                 }`}
                               />
                             </button>
@@ -2031,10 +2040,10 @@ export const NowPlayingOverlay: React.FC = () => {
                                 key={preset}
                                 type="button"
                                 onClick={() => applyEqPreset(preset)}
-                                className={`px-3 py-1.5 rounded-lg text-xs font-medium ${
+                                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all active:scale-95 ${
                                   preferences.eqPreset === preset
-                                    ? 'bg-white text-zinc-950'
-                                    : 'bg-white/10 text-white/75 hover:text-white'
+                                    ? 'bg-white/26 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.45)]'
+                                    : 'bg-white/10 text-white/75 hover:text-white hover:bg-white/16'
                                 }`}
                               >
                                 {preset}
@@ -2131,7 +2140,7 @@ export const NowPlayingOverlay: React.FC = () => {
                   onClick={() => setMobileSheet('none')}
                 >
                   <div
-                    className="dark w-full max-h-[75vh] rounded-t-[28px] border-t border-white/14 wc-glass-sheet p-5 overflow-y-auto space-y-4"
+                    className="dark relative w-full max-h-[75vh] rounded-t-[28px] wc-glass-sheet wc-liquid-rim p-5 overflow-y-auto space-y-4"
                     style={{ backgroundImage: atmosphere.sheetGradient }}
                     onClick={(e) => e.stopPropagation()}
                   >

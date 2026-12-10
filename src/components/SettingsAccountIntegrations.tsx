@@ -301,7 +301,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
   };
 
   return (
-    <div className="min-h-screen bg-white dark:bg-black text-zinc-950 dark:text-white select-none">
+    <div className="min-h-screen wc-canvas-bg text-zinc-950 dark:text-white select-none">
       {/* Progressive Frozen Glass Header Overlay */}
       <div
         aria-hidden="true"
@@ -338,7 +338,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
 
         {/* 1. Google / WaveChord Account Group */}
         <div>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+          <div className="rounded-[22px] wc-glass-group overflow-hidden">
             {/* Profile identity row */}
             <div className="px-4 py-4 flex items-center gap-3.5">
               {profileAvatar ? (
@@ -493,7 +493,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
         {/* 2. SPOTIFY */}
         <div>
           <SettingsSectionTitle>SPOTIFY</SettingsSectionTitle>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+          <div className="rounded-[22px] wc-glass-group overflow-hidden">
             <button
               type="button"
               onClick={() => openSubPage('spotify')}
@@ -536,7 +536,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
         {/* 3. RICH PRESENCE */}
         <div>
           <SettingsSectionTitle>RICH PRESENCE</SettingsSectionTitle>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+          <div className="rounded-[22px] wc-glass-group overflow-hidden">
             <button
               type="button"
               onClick={() => openSubPage('discord')}
@@ -564,7 +564,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
         {/* 4. SCROBBLING */}
         <div>
           <SettingsSectionTitle>SCROBBLING</SettingsSectionTitle>
-          <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+          <div className="rounded-[22px] wc-glass-group overflow-hidden">
             {/* ListenBrainz */}
             <div className="min-h-[56px] flex items-center gap-3.5 px-4 py-3.5">
               <button
@@ -657,10 +657,10 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[350px] rounded-[28px] bg-white/95 dark:bg-[#1C1C1E]/95 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.09] shadow-2xl overflow-hidden text-zinc-950 dark:text-white"
+              className="relative w-full max-w-[350px] rounded-[28px] wc-glass-dialog wc-liquid-rim overflow-hidden text-zinc-950 dark:text-white"
             >
               <div className="px-6 pt-6 pb-5 text-center">
-                <div className="w-11 h-11 rounded-full bg-black/[0.05] dark:bg-white/[0.08] flex items-center justify-center mx-auto mb-3">
+                <div className="w-11 h-11 rounded-full wc-glass-control flex items-center justify-center mx-auto mb-3">
                   <YouTubeMusicBrandIcon className="w-6 h-6" />
                 </div>
                 <h2 className="text-[19px] font-bold tracking-tight leading-snug">
@@ -680,7 +680,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
                 </p>
 
                 {ytmDeviceLoading ? (
-                  <div className="mt-5 py-6 rounded-[18px] bg-black/[0.04] dark:bg-white/[0.06] flex flex-col items-center justify-center gap-2">
+                  <div className="mt-5 py-6 rounded-[18px] wc-glass-group flex flex-col items-center justify-center gap-2">
                     <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
                     <span className="text-[13px] text-zinc-500 dark:text-zinc-400">
                       Requesting device code...
@@ -688,7 +688,7 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
                   </div>
                 ) : ytmDeviceCode ? (
                   <div className="mt-4">
-                    <div className="rounded-[18px] bg-black/[0.045] dark:bg-white/[0.07] px-4 py-3.5 flex items-center justify-between gap-2">
+                    <div className="rounded-[18px] wc-glass-group px-4 py-3.5 flex items-center justify-between gap-2">
                       <span className="font-mono text-[22px] font-bold tracking-[0.14em] text-zinc-950 dark:text-white select-all">
                         {ytmDeviceCode}
                       </span>

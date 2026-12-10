@@ -1,9 +1,11 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import {
   LogIn,
   Sparkles,
 } from 'lucide-react';
 import { useWaveChord, type NavSection } from '../context/WaveChordContext';
+import { prefersSystemReducedMotion } from '../lib/haptics';
 import { AppIcon, type AppIconName } from './AppIcon';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -31,7 +33,8 @@ const LIBRARY_NAV: NavItem[] = [
 ];
 
 export const Sidebar: React.FC = () => {
-  const { activeSection, setActiveSection, user, setAuthModalOpen, setAccountMenuOpen, currentTrack } = useWaveChord();
+  const { activeSection, setActiveSection, user, setAuthModalOpen, setAccountMenuOpen, currentTrack, preferences } = useWaveChord();
+  const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
 
   const renderLink = (item: NavItem) => {
     const Icon = item.icon;
@@ -41,16 +44,27 @@ export const Sidebar: React.FC = () => {
         key={item.id}
         type="button"
         onClick={() => setActiveSection(item.id)}
-        className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap shrink-0 ${
+        className={`relative z-10 w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-[13.5px] transition-colors duration-200 active:scale-[0.98] whitespace-nowrap shrink-0 ${
           active
-            ? 'bg-zinc-900 dark:bg-white text-white dark:text-zinc-950 shadow-sm'
-            : 'text-zinc-600 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.07]'
+            ? 'font-semibold text-zinc-950 dark:text-white'
+            : 'font-medium text-zinc-600 dark:text-zinc-400 hover:text-zinc-950 dark:hover:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.06]'
         }`}
       >
+        {active && (
+          <motion.span
+            layoutId="wc-sidebar-active-pill"
+            transition={
+              reduceMotion
+                ? { duration: 0.04 }
+                : { type: 'spring', stiffness: 440, damping: 34, mass: 0.78 }
+            }
+            className="absolute inset-0 rounded-2xl wc-liquid-resting-bubble -z-10"
+          />
+        )}
         {item.iconName ? (
-          <AppIcon name={item.iconName} filled={active} className="w-4 h-4 shrink-0" />
+          <AppIcon name={item.iconName} filled={active} className={`w-[17px] h-[17px] shrink-0 ${active ? 'wc-accent-text' : ''}`} />
         ) : Icon ? (
-          <Icon className="w-4 h-4 shrink-0" />
+          <Icon className={`w-[17px] h-[17px] shrink-0 ${active ? 'wc-accent-text' : ''}`} />
         ) : null}
         <span className="truncate">{item.label}</span>
       </button>
@@ -59,18 +73,18 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside
-      className={`hidden md:flex flex-col w-64 shrink-0 border-r border-zinc-900/[0.06] dark:border-white/[0.07] bg-white/75 dark:bg-[#07070a]/82 backdrop-blur-2xl ${
-        currentTrack ? 'pb-24' : 'pb-5'
+      className={`hidden md:flex flex-col w-64 shrink-0 sticky top-0 h-screen wc-glass-sidebar z-30 ${
+        currentTrack ? 'pb-5' : 'pb-5'
       }`}
     >
       {/* Brand Wordmark */}
-      <div className="px-5 py-5 flex items-center gap-2.5">
+      <div className="px-5 pt-6 pb-5 flex items-center gap-2.5">
         <img
           src="/icon.svg"
           alt="WaveChord"
-          className="w-7 h-7 rounded-lg shrink-0"
+          className="w-7 h-7 rounded-xl shrink-0 shadow-sm ring-1 ring-black/[0.08] dark:ring-white/[0.14]"
         />
-        <span className="font-display text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-100 whitespace-nowrap">
+        <span className="font-display text-lg font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
           WaveChord
         </span>
       </div>
@@ -80,44 +94,46 @@ export const Sidebar: React.FC = () => {
         <div className="space-y-1">{PRIMARY_NAV.map(renderLink)}</div>
 
         <div className="space-y-1">
-          <p className="px-3 pb-1 text-xs font-medium text-zinc-400 dark:text-zinc-500">
+          <p className="px-3.5 pb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-zinc-400 dark:text-zinc-500">
             Library
           </p>
           {LIBRARY_NAV.map(renderLink)}
         </div>
 
-        <div className="space-y-1 pt-2 border-t border-zinc-900/[0.06] dark:border-white/[0.06]">
+        <div className="space-y-1 pt-3">
+          <div className="h-px mb-2 mx-2 bg-gradient-to-r from-transparent via-black/[0.07] dark:via-white/[0.09] to-transparent" />
           {renderLink({ id: 'settings', label: 'Settings', iconName: 'settings' })}
         </div>
       </nav>
 
       {/* Bottom Profile & PWA Install */}
-      <div className="px-3 pt-3 space-y-2 border-t border-zinc-900/[0.06] dark:border-white/[0.06]">
+      <div className="px-3 pt-3 space-y-2">
+        <div className="h-px mb-2 mx-2 bg-gradient-to-r from-transparent via-black/[0.07] dark:via-white/[0.09] to-transparent" />
         <PWAInstallButton compact />
 
         {user ? (
           <button
             type="button"
             onClick={() => setAccountMenuOpen(true)}
-            className="w-full flex items-center gap-2.5 p-2 rounded-xl hover:bg-zinc-900/[0.05] dark:hover:bg-white/[0.07] transition-colors text-left"
+            className="w-full flex items-center gap-2.5 p-2 rounded-2xl hover:bg-black/[0.045] dark:hover:bg-white/[0.07] active:scale-[0.985] transition-all text-left"
           >
             {user.photoURL ? (
               <img
                 src={user.photoURL}
                 alt={user.displayName || 'User'}
                 referrerPolicy="no-referrer"
-                className="w-8 h-8 rounded-full object-cover shrink-0"
+                className="w-8 h-8 rounded-full object-cover shrink-0 ring-1 ring-black/[0.08] dark:ring-white/[0.15]"
               />
             ) : (
-              <div className="w-8 h-8 rounded-full bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                <AppIcon name="account" className="w-4 h-4 text-zinc-500" />
+              <div className="w-8 h-8 rounded-full bg-black/[0.06] dark:bg-white/[0.10] flex items-center justify-center shrink-0">
+                <AppIcon name="account" className="w-4 h-4 text-zinc-600 dark:text-zinc-300" />
               </div>
             )}
             <div className="min-w-0 flex-1">
-              <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+              <p className="text-xs font-semibold text-zinc-950 dark:text-white truncate">
                 {user.displayName || 'WaveChord Account'}
               </p>
-              <p className="text-[11px] text-zinc-500 truncate">
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                 {user.email || 'Google Account'}
               </p>
             </div>
@@ -126,7 +142,7 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={() => setAuthModalOpen(true)}
-            className="w-full flex items-center justify-center gap-2 rounded-xl wc-card-surface px-3 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.09] transition-colors"
+            className="w-full flex items-center justify-center gap-2 rounded-2xl wc-glass-control px-3 py-2.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100 active:scale-[0.98] transition-all"
           >
             <LogIn className="w-3.5 h-3.5" />
             Sign in with Google

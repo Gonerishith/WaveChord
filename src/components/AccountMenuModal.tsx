@@ -81,7 +81,7 @@ export const AccountMenuModal: React.FC = () => {
                 : { type: 'spring', stiffness: 420, damping: 32, mass: 0.78 }
             }
             onClick={(e) => e.stopPropagation()}
-            className="relative z-10 w-full max-w-[356px] rounded-[28px] bg-white/95 dark:bg-[#1c1c1e]/94 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.1] shadow-2xl overflow-hidden text-zinc-950 dark:text-white select-none"
+            className="relative z-10 w-full max-w-[356px] rounded-[28px] wc-glass-dialog wc-liquid-rim overflow-hidden text-zinc-950 dark:text-white select-none"
           >
             {/* Header matching reference: bold "Switch account" + muted handle */}
             <div className="px-5 pt-5 pb-3">

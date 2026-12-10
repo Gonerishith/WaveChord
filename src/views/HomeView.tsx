@@ -525,16 +525,16 @@ export const HomeView: React.FC = () => {
 
   return (
     <div
-      className="relative min-h-screen w-full bg-white dark:bg-black text-zinc-950 dark:text-white overflow-x-clip pb-8"
+      className="relative min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white overflow-x-clip pb-8"
       onClick={() => {
         if (openMenuKey) setOpenMenuKey(null);
       }}
     >
       <div className="relative z-10 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-6">
-        {/* Main App Header: Personalized time-based greeting aligned with the circular profile avatar */}
+        {/* Main App Header: Personalized time-based greeting aligned beside persistent top-right profile avatar */}
         <header
-          className="flex items-center justify-between pr-14 md:pr-0"
-          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 14px)' }}
+          className="flex items-center justify-between pr-14"
+          style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
         >
           <div className="flex items-center min-w-0 h-11">
             <h1 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white truncate">
@@ -575,7 +575,7 @@ export const HomeView: React.FC = () => {
               {[0, 1, 2].map((i) => (
                 <div
                   key={i}
-                  className="w-[236px] sm:w-[268px] h-[184px] sm:h-[204px] shrink-0 rounded-[22px] bg-zinc-200 dark:bg-zinc-900 animate-pulse border border-black/[0.06] dark:border-white/10"
+                  className="w-[236px] sm:w-[268px] h-[184px] sm:h-[204px] shrink-0 rounded-[22px] wc-glass-skeleton"
                 />
               ))}
             </div>
@@ -595,7 +595,7 @@ export const HomeView: React.FC = () => {
                         card.onSelect();
                       }
                     }}
-                    className="group relative w-[236px] sm:w-[268px] h-[184px] sm:h-[204px] shrink-0 snap-start rounded-[22px] overflow-hidden bg-zinc-900 cursor-pointer border border-black/[0.08] dark:border-white/12 shadow-[0_12px_28px_-10px_rgba(0,0,0,0.22)] dark:shadow-[0_14px_30px_-10px_rgba(0,0,0,0.75)] select-none"
+                    className="group relative w-[236px] sm:w-[268px] h-[184px] sm:h-[204px] shrink-0 snap-start rounded-[22px] overflow-hidden bg-zinc-900 cursor-pointer ring-1 ring-inset ring-white/15 shadow-[0_14px_30px_-12px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_36px_-14px_rgba(0,0,0,0.78)] transition-transform duration-300 active:scale-[0.985] select-none"
                   >
                     <Artwork
                       src={card.artwork}
@@ -664,10 +664,10 @@ export const HomeView: React.FC = () => {
             <div className="space-y-2">
               {[0, 1, 2].map((i) => (
                 <div key={i} className="h-[58px] flex items-center gap-3 px-1">
-                  <div className="w-12 h-12 rounded-[11px] bg-zinc-200 dark:bg-zinc-900 animate-pulse shrink-0" />
+                  <div className="w-12 h-12 rounded-[11px] wc-glass-skeleton shrink-0" />
                   <div className="flex-1 space-y-2">
-                    <div className="h-3.5 w-2/5 rounded bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
-                    <div className="h-3 w-3/5 rounded bg-zinc-200 dark:bg-zinc-900 animate-pulse" />
+                    <div className="h-3.5 w-2/5 rounded-full wc-glass-skeleton" />
+                    <div className="h-3 w-3/5 rounded-full wc-glass-skeleton" />
                   </div>
                 </div>
               ))}
@@ -685,7 +685,7 @@ export const HomeView: React.FC = () => {
                 return (
                   <div
                     key={menuKey}
-                    className="relative h-[58px] flex items-center gap-3 px-1 rounded-2xl hover:bg-black/[0.04] active:bg-black/[0.07] dark:hover:bg-white/[0.05] dark:active:bg-white/[0.08] transition-colors"
+                    className="relative h-[58px] flex items-center gap-3 px-1.5 rounded-2xl wc-glass-row"
                   >
                     <button
                       type="button"
@@ -745,7 +745,7 @@ export const HomeView: React.FC = () => {
                     {menuOpen && (
                       <div
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute right-2 top-12 z-30 w-48 rounded-2xl wc-glass-dialog border border-black/[0.08] dark:border-white/14 p-1.5 text-xs text-zinc-900 dark:text-white shadow-2xl"
+                        className="absolute right-2 top-12 z-30 w-48 rounded-2xl wc-glass-menu wc-liquid-rim p-1.5 text-xs text-zinc-900 dark:text-white"
                       >
                         <button
                           type="button"
@@ -816,7 +816,7 @@ export const HomeView: React.FC = () => {
               {[0, 1, 2].map((i) => (
                 <div
                   key={i}
-                  className="w-[128px] sm:w-[150px] h-[138px] sm:h-[160px] shrink-0 rounded-[20px] bg-zinc-200 dark:bg-zinc-900 animate-pulse border border-black/[0.06] dark:border-white/10"
+                  className="w-[128px] sm:w-[150px] h-[138px] sm:h-[160px] shrink-0 rounded-[20px] wc-glass-skeleton"
                 />
               ))}
             </div>
@@ -836,7 +836,7 @@ export const HomeView: React.FC = () => {
                         playTrack(mix.tracks[0], mix.tracks);
                       }
                     }}
-                    className="group relative w-[128px] sm:w-[152px] h-[138px] sm:h-[162px] shrink-0 snap-start rounded-[20px] overflow-hidden bg-zinc-900 border border-black/[0.08] dark:border-white/12 shadow-[0_10px_22px_-8px_rgba(0,0,0,0.22)] dark:shadow-[0_12px_24px_-8px_rgba(0,0,0,0.75)] text-left select-none active:scale-[0.98] transition-transform"
+                    className="group relative w-[128px] sm:w-[152px] h-[138px] sm:h-[162px] shrink-0 snap-start rounded-[20px] overflow-hidden bg-zinc-900 ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-10px_rgba(0,0,0,0.26)] dark:shadow-[0_14px_26px_-10px_rgba(0,0,0,0.75)] text-left select-none active:scale-[0.98] transition-transform"
                   >
                     <Artwork
                       src={mix.artwork}
@@ -901,7 +901,7 @@ export const HomeView: React.FC = () => {
               {[0, 1, 2, 3].map((i) => (
                 <div
                   key={i}
-                  className="w-[96px] sm:w-[116px] h-[96px] sm:h-[116px] shrink-0 rounded-[18px] bg-zinc-200 dark:bg-zinc-900 animate-pulse border border-black/[0.06] dark:border-white/10"
+                  className="w-[96px] sm:w-[116px] h-[96px] sm:h-[116px] shrink-0 rounded-[18px] wc-glass-skeleton"
                 />
               ))}
             </div>
@@ -916,7 +916,7 @@ export const HomeView: React.FC = () => {
                     playTrack(track, listenAgainTracks);
                   }}
                   aria-label={`Play ${track.title} by ${track.artist}`}
-                  className="group relative w-[96px] sm:w-[116px] h-[96px] sm:h-[116px] shrink-0 snap-start rounded-[18px] overflow-hidden bg-zinc-200 dark:bg-zinc-900 border border-black/[0.08] dark:border-white/12 shadow-[0_8px_18px_-6px_rgba(0,0,0,0.18)] dark:shadow-[0_8px_20px_-6px_rgba(0,0,0,0.7)] active:scale-95 transition-transform select-none"
+                  className="group relative w-[96px] sm:w-[116px] h-[96px] sm:h-[116px] shrink-0 snap-start rounded-[18px] overflow-hidden bg-zinc-200 dark:bg-zinc-900 ring-1 ring-inset ring-white/15 shadow-[0_10px_20px_-8px_rgba(0,0,0,0.2)] dark:shadow-[0_10px_22px_-8px_rgba(0,0,0,0.72)] active:scale-95 transition-transform select-none"
                 >
                   <Artwork
                     src={track.artwork}

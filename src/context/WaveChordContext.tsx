@@ -8,6 +8,7 @@ import {
   preloadTrackArtworks,
   type DynamicPalette,
 } from '../lib/colorExtract';
+import { applyLiquidGlassTokens, clampGlassLevel, getPresetDefaultLevel } from '../lib/liquidGlass';
 import {
   checkPersistentStorage,
   clearHistoryLocal,
@@ -748,6 +749,16 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       const savedTheme = localStorage.getItem('wc_theme');
       const savedAccent = localStorage.getItem('wc_accent');
+      const savedGlass = localStorage.getItem('wc_glass');
+      const savedGlassLevelRaw = localStorage.getItem('wc_glass_level');
+      const validGlass =
+        savedGlass === 'subtle' || savedGlass === 'balanced' || savedGlass === 'rich'
+          ? savedGlass
+          : undefined;
+      const parsedLevel =
+        savedGlassLevelRaw !== null && savedGlassLevelRaw !== ''
+          ? clampGlassLevel(Number(savedGlassLevelRaw), getPresetDefaultLevel(validGlass))
+          : undefined;
       return {
         ...DEFAULT_PREFERENCES,
         ...(savedTheme === 'light' ||
@@ -763,6 +774,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           savedAccent === 'emerald' ||
           savedAccent === 'violet')
           ? { accentColor: savedAccent }
+          : {}),
+        ...(validGlass ? { glassIntensity: validGlass } : {}),
+        ...(typeof parsedLevel === 'number'
+          ? { glassIntensityLevel: parsedLevel }
+          : validGlass
+          ? { glassIntensityLevel: getPresetDefaultLevel(validGlass) }
           : {}),
       };
     } catch {
@@ -1108,11 +1125,27 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       localStorage.setItem('wc_theme', preferences.theme);
       localStorage.setItem('wc_accent', preferences.accentColor);
+      localStorage.setItem('wc_glass', preferences.glassIntensity || 'rich');
+      if (typeof preferences.glassIntensityLevel === 'number') {
+        localStorage.setItem('wc_glass_level', String(clampGlassLevel(preferences.glassIntensityLevel)));
+      }
     } catch {}
 
     root.setAttribute('data-accent', preferences.accentColor);
-    root.setAttribute('data-glass', preferences.glassIntensity || 'balanced');
-    root.style.setProperty('--wc-glass-blur', `${Math.max(0, Math.min(28, preferences.blurIntensity ?? 22))}px`);
+    const applyGlass = () => {
+      applyLiquidGlassTokens(
+        root,
+        preferences.glassIntensity,
+        preferences.glassIntensityLevel,
+        Boolean(preferences.reduceMotion)
+      );
+    };
+    applyGlass();
+
+    const rtMq =
+      typeof window !== 'undefined' && window.matchMedia
+        ? window.matchMedia('(prefers-reduced-transparency: reduce)')
+        : null;
 
     if (!preferences.dynamicArtworkColors) {
       root.style.setProperty('--wc-dynamic-r', '140');
@@ -1136,14 +1169,36 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     } else {
       root.classList.remove('reduce-motion');
     }
-    audioEngine.setEqualizer(preferences.eqEnabled, preferences.eqBands, preferences.bassBoost);
 
+    const cleanups: Array<() => void> = [];
     if (preferences.theme === 'system' && mq) {
-      const onChange = () => applyResolvedTheme();
-      mq.addEventListener('change', onChange);
-      return () => mq.removeEventListener('change', onChange);
+      const onThemeChange = () => applyResolvedTheme();
+      mq.addEventListener('change', onThemeChange);
+      cleanups.push(() => mq.removeEventListener('change', onThemeChange));
     }
-  }, [preferences, dynamicPalette]);
+    if (rtMq) {
+      const onTransparencyChange = () => applyGlass();
+      rtMq.addEventListener('change', onTransparencyChange);
+      cleanups.push(() => rtMq.removeEventListener('change', onTransparencyChange));
+    }
+    if (cleanups.length > 0) {
+      return () => cleanups.forEach((fn) => fn());
+    }
+  }, [
+    preferences.theme,
+    preferences.accentColor,
+    preferences.glassIntensity,
+    preferences.glassIntensityLevel,
+    preferences.dynamicArtworkColors,
+    preferences.reduceMotion,
+    dynamicPalette,
+  ]);
+
+  // Keep DSP Equalizer strictly isolated from Appearance state changes so adjusting
+  // Liquid Glass settings never interacts with or interrupts audio playback
+  useEffect(() => {
+    audioEngine.setEqualizer(preferences.eqEnabled, preferences.eqBands, preferences.bassBoost);
+  }, [preferences.eqEnabled, preferences.eqBands, preferences.bassBoost]);
 
   // Boot: hydrate device-shared preferences only (theme, accent, EQ, sources)
   // Personal library data is strictly hydrated per verified Firebase UID after authReady.
@@ -1163,6 +1218,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         try {
           localStorage.setItem('wc_theme', devicePrefs.theme);
           localStorage.setItem('wc_accent', devicePrefs.accentColor);
+          localStorage.setItem('wc_glass', devicePrefs.glassIntensity || 'rich');
+          if (typeof devicePrefs.glassIntensityLevel === 'number') {
+            localStorage.setItem('wc_glass_level', String(clampGlassLevel(devicePrefs.glassIntensityLevel)));
+          }
         } catch {}
       } catch (err) {
         console.warn('Device preferences hydration warning:', err);

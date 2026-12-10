@@ -22,7 +22,7 @@ interface AddAddonModalProps {
 }
 
 const INPUT_CLASS =
-  'w-full rounded-[14px] bg-black/[0.045] dark:bg-white/[0.08] border border-black/[0.06] dark:border-white/[0.08] px-4 py-3 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-black/25 dark:focus:border-white/30 transition-colors';
+  'w-full rounded-[16px] wc-glass-input px-4 py-3 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none';
 
 function parseSmbHostAndPort(raw: string): { host: string; port: number } {
   const trimmed = raw.trim();

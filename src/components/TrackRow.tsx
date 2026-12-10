@@ -92,10 +92,10 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
     <div
       className={`group flex items-center gap-3 px-3 ${
         compact ? 'py-2' : 'py-2.5'
-      } rounded-xl transition-colors ${
+      } rounded-[14px] ${
         isCurrent
-          ? 'bg-zinc-900/[0.07] dark:bg-white/[0.09]'
-          : 'hover:bg-zinc-900/[0.04] dark:hover:bg-white/[0.05]'
+          ? 'wc-glass-row-active'
+          : 'wc-glass-row'
       }`}
     >
       {typeof index === 'number' && (

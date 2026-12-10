@@ -106,7 +106,7 @@ interface GroupedCardProps {
 }
 
 const SettingsCard: React.FC<GroupedCardProps> = ({ children }) => (
-  <div className="rounded-[22px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] overflow-hidden">
+  <div className="rounded-[22px] wc-glass-group overflow-hidden">
     {children}
   </div>
 );
@@ -414,7 +414,8 @@ export const SettingsView: React.FC = () => {
         id: 'appearance' as SettingsSubView,
         title: 'Appearance',
         leading: <Paintbrush className="w-[21px] h-[21px]" strokeWidth={1.85} />,
-        keywords: 'appearance theme light dark amoled system accent color liquid glass blur dynamic colors',
+        keywords:
+          'appearance theme light dark amoled system accent color liquid glass soft balanced rich intensity blur refraction dynamic colors',
       },
       {
         id: 'performance' as SettingsSubView,
@@ -645,23 +646,23 @@ export const SettingsView: React.FC = () => {
       childrenSpacingClassName="space-y-6"
       onBack={() => setActiveSection('home')}
     >
-      {/* Rounded Search Field */}
+      {/* Rounded Liquid Glass Search Field */}
       <div className="relative">
-        <Search className="w-[18px] h-[18px] text-zinc-500 dark:text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <Search className="w-[18px] h-[18px] text-zinc-500 dark:text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Search settings"
           aria-label="Search settings"
-          className="w-full rounded-[16px] bg-[#F1F0F5] dark:bg-[var(--wc-surface)] border border-black/[0.03] dark:border-white/[0.06] pl-10 pr-9 py-3 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none focus:border-black/15 dark:focus:border-white/20 transition-colors"
+          className="w-full rounded-2xl wc-glass-input pl-11 pr-10 py-3 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none"
         />
         {query && (
           <button
             type="button"
             onClick={() => setQuery('')}
             aria-label="Clear search"
-            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-full text-zinc-500 hover:text-zinc-950 hover:bg-black/[0.05] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.08] transition-colors"
           >
             <X className="w-4 h-4" />
           </button>

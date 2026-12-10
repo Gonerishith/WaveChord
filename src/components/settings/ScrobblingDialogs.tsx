@@ -99,7 +99,7 @@ export const ListenBrainzTokenDialog: React.FC<ListenBrainzTokenDialogProps> = (
                 : { type: 'spring', stiffness: 440, damping: 32, mass: 0.78 }
             }
             onClick={(e) => e.stopPropagation()}
-            className="relative z-10 w-full max-w-[330px] rounded-[26px] bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.1] shadow-2xl overflow-hidden text-center select-none"
+            className="relative z-10 w-full max-w-[330px] rounded-[26px] wc-glass-dialog wc-liquid-rim text-zinc-950 dark:text-white overflow-hidden text-center select-none"
           >
             <div className="px-6 pt-6 pb-5">
               <h2 className="text-[18px] font-bold tracking-tight text-zinc-950 dark:text-white">
@@ -123,7 +123,7 @@ export const ListenBrainzTokenDialog: React.FC<ListenBrainzTokenDialogProps> = (
                 spellCheck={false}
                 autoFocus
                 aria-label="ListenBrainz API token"
-                className="mt-4 w-full rounded-[12px] bg-black/[0.05] dark:bg-white/[0.09] px-3.5 py-2.5 text-[14.5px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-black/15 dark:focus:ring-white/20"
+                className="mt-4 w-full rounded-[14px] wc-glass-input px-3.5 py-2.5 text-[14.5px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
               />
 
               {errorMsg && (
@@ -227,7 +227,7 @@ export const LastFmAuthDialog: React.FC<LastFmAuthDialogProps> = ({ open, onClos
                 : { type: 'spring', stiffness: 440, damping: 32, mass: 0.78 }
             }
             onClick={(e) => e.stopPropagation()}
-            className="relative z-10 w-full max-w-[330px] rounded-[26px] bg-white/95 dark:bg-[#1c1c1e]/95 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.1] shadow-2xl overflow-hidden text-center select-none"
+            className="relative z-10 w-full max-w-[330px] rounded-[26px] wc-glass-dialog wc-liquid-rim text-zinc-950 dark:text-white overflow-hidden text-center select-none"
           >
             <div className="px-6 pt-6 pb-5">
               <h2 className="text-[18px] font-bold tracking-tight text-zinc-950 dark:text-white">

@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import {
   Check,
   Clock,
+  Compass,
   Download,
   FileAudio,
   FolderPlus,
@@ -9,14 +10,19 @@ import {
   Globe,
   HardDrive,
   Heart,
+  Home,
   Info,
   Keyboard,
   Languages,
+  Library,
   Palette,
   Pause,
   Play,
+  Radio,
   RotateCcw,
+  Search,
   ShieldAlert,
+  SkipForward,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -28,7 +34,15 @@ import {
 import { useWaveChord } from '../../context/WaveChordContext';
 import { EQ_LABELS, EQ_PRESETS } from '../../lib/audioEngine';
 import { evaluateWifiDownloadConstraint } from '../../lib/audioMetadataExport';
+import {
+  LIQUID_GLASS_PRESETS,
+  clampGlassLevel,
+  getGlassPresetLabel,
+  getPresetDefaultLevel,
+  inferPresetFromLevel,
+} from '../../lib/liquidGlass';
 import type { AccentKey, AudioQualityPreference, GlassIntensity, ThemeMode } from '../../types/music';
+import { GlassSegmentedControl } from '../LiquidGlass';
 import {
   SettingsGroup,
   SettingsPageShell,
@@ -896,8 +910,8 @@ export const ContentPreferencesSubpage: React.FC<SubpageProps> = ({ onBack }) =>
 
 /* 5. Appearance */
 export const AppearanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
-  const { preferences, updatePreferences } = useWaveChord();
-  const [picker, setPicker] = useState<'theme' | 'accent' | 'glass' | null>(null);
+  const { preferences, updatePreferences, currentTrack } = useWaveChord();
+  const [picker, setPicker] = useState<'theme' | 'accent' | null>(null);
 
   const themeLabel =
     preferences.theme === 'system'
@@ -908,12 +922,38 @@ export const AppearanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
       ? 'Light'
       : 'Dark';
 
-  const glassLabel =
-    preferences.glassIntensity === 'rich'
-      ? 'Rich'
-      : preferences.glassIntensity === 'subtle'
-      ? 'Subtle'
-      : 'Balanced';
+  const currentPreset: GlassIntensity = preferences.glassIntensity || 'rich';
+  const currentLevel = clampGlassLevel(
+    preferences.glassIntensityLevel,
+    getPresetDefaultLevel(currentPreset)
+  );
+  const activePresetDef =
+    LIQUID_GLASS_PRESETS.find((p) => p.id === currentPreset) ?? LIQUID_GLASS_PRESETS[2];
+  const presetLabel = getGlassPresetLabel(currentPreset);
+
+  const handleSelectPreset = (presetId: GlassIntensity) => {
+    const level = getPresetDefaultLevel(presetId);
+    const syncedBlur = presetId === 'subtle' ? 10 : presetId === 'balanced' ? 18 : 16;
+    updatePreferences({
+      glassIntensity: presetId,
+      glassIntensityLevel: level,
+      blurIntensity: syncedBlur,
+    });
+  };
+
+  const handleIntensitySliderChange = (nextLevel: number) => {
+    const clamped = clampGlassLevel(nextLevel);
+    const inferredPreset = inferPresetFromLevel(clamped);
+    const syncedBlur = Math.round(6 + (clamped / 100) * 14);
+    updatePreferences({
+      glassIntensity: inferredPreset,
+      glassIntensityLevel: clamped,
+      blurIntensity: syncedBlur,
+    });
+  };
+
+  const previewTitle = currentTrack?.title || 'Blest';
+  const previewArtist = currentTrack?.artist || 'Yuno';
 
   return (
     <SettingsPageShell title="Appearance" onBack={onBack}>
@@ -944,31 +984,161 @@ export const AppearanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
       </div>
 
       <div>
-        <SettingsSectionTitle>Liquid glass</SettingsSectionTitle>
+        <SettingsSectionTitle>Liquid Glass</SettingsSectionTitle>
         <SettingsGroup>
-          <SettingsRow
-            title="Glass reflection intensity"
-            value={glassLabel}
-            onClick={() => setPicker('glass')}
-            showChevron
-          />
-          <div className="px-4 py-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100">Backdrop blur radius</p>
-              <span className="text-[13px] font-mono text-zinc-600 dark:text-zinc-400 tabular-nums">
-                {preferences.blurIntensity ?? 20}px
+          {/* Live optical Liquid Glass preview */}
+          <div className="p-4">
+            <div className="relative rounded-[24px] overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-zinc-100 dark:bg-zinc-950 p-3.5 select-none">
+              {/* Vivid layered artwork tiles underneath so refraction, transparency & edge highlights are unmistakable */}
+              <div className="grid grid-cols-2 gap-2.5 pointer-events-none" aria-hidden="true">
+                <div
+                  className="h-[136px] rounded-[18px] relative overflow-hidden"
+                  style={{
+                    background:
+                      'radial-gradient(circle at 24% 28%, #8b5cf6 0%, #3b82f6 34%, #10b981 66%, #f59e0b 100%)',
+                  }}
+                >
+                  <div
+                    className="absolute inset-0 opacity-85"
+                    style={{
+                      background:
+                        'conic-gradient(from 210deg at 64% 48%, rgba(251,146,60,0.92), rgba(236,72,153,0.85), rgba(56,189,248,0.85), rgba(250,204,21,0.9), rgba(251,146,60,0.92))',
+                    }}
+                  />
+                  <div className="absolute -bottom-5 -left-4 w-24 h-24 rounded-full bg-zinc-950/75" />
+                  <div className="absolute top-3 left-3 text-[11px] font-bold tracking-tight text-white/95 drop-shadow">
+                    Recently Added
+                  </div>
+                </div>
+                <div
+                  className="h-[136px] rounded-[18px] relative overflow-hidden"
+                  style={{
+                    background:
+                      'linear-gradient(135deg, #f43f5e 0%, #fb7185 38%, #fde047 72%, #38bdf8 100%)',
+                  }}
+                >
+                  <div className="absolute inset-x-3 top-4 h-7 rounded-full bg-white/30 rotate-[-8deg]" />
+                  <div className="absolute -right-4 bottom-2 w-24 h-24 rounded-full bg-indigo-600/75" />
+                  <div className="absolute top-3 right-3 text-[11px] font-bold tracking-tight text-white/95 drop-shadow">
+                    Mix
+                  </div>
+                </div>
+              </div>
+
+              {/* Floating Liquid Glass mini-player & navigation capsules rendered with real optical tokens */}
+              <div className="absolute inset-x-3.5 bottom-3.5 flex flex-col gap-2 pointer-events-none">
+                <div className="wc-liquid-glass wc-liquid-refract-pill wc-liquid-rim rounded-full px-3 py-2 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div
+                      className="w-7 h-7 rounded-lg shrink-0 shadow-sm overflow-hidden"
+                      style={{
+                        background:
+                          'linear-gradient(135deg, #f472b6 0%, #fb923c 55%, #facc15 100%)',
+                      }}
+                    >
+                      {currentTrack?.artwork && (
+                        <img
+                          src={currentTrack.artwork}
+                          alt=""
+                          className="w-full h-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11.5px] font-semibold text-zinc-950 dark:text-white truncate leading-tight">
+                        {previewTitle}
+                      </p>
+                      <p className="text-[10px] text-zinc-700 dark:text-zinc-300 truncate leading-tight">
+                        {previewArtist}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 pr-0.5 text-zinc-950 dark:text-white shrink-0">
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <SkipForward className="w-3.5 h-3.5 fill-current" />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 wc-liquid-nav-dock wc-liquid-refract-pill wc-liquid-rim rounded-full px-1.5 py-1 grid grid-cols-4 items-center">
+                    <div className="flex flex-col items-center justify-center py-1 text-zinc-900 dark:text-zinc-100">
+                      <Home className="w-3.5 h-3.5" strokeWidth={2.1} />
+                      <span className="text-[8.5px] font-medium mt-0.5">Home</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center py-1 text-zinc-900 dark:text-zinc-100">
+                      <Compass className="w-3.5 h-3.5" strokeWidth={2.1} />
+                      <span className="text-[8.5px] font-medium mt-0.5">Explore</span>
+                    </div>
+                    <div className="flex flex-col items-center justify-center py-1 text-zinc-900 dark:text-zinc-100">
+                      <Radio className="w-3.5 h-3.5" strokeWidth={2.1} />
+                      <span className="text-[8.5px] font-medium mt-0.5">Radio</span>
+                    </div>
+                    <div className="wc-liquid-resting-bubble rounded-full flex flex-col items-center justify-center py-1 wc-accent-text">
+                      <Library className="w-3.5 h-3.5" strokeWidth={2.3} />
+                      <span className="text-[8.5px] font-semibold mt-0.5">Library</span>
+                    </div>
+                  </div>
+                  <div className="w-10 h-10 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-zinc-950 dark:text-white shrink-0">
+                    <Search className="w-4 h-4" strokeWidth={2.1} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Soft / Balanced / Rich preset switcher */}
+          <div className="px-4 py-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100">
+                Glass style
+              </p>
+              <span className="text-[13px] font-medium text-zinc-600 dark:text-zinc-400">
+                {presetLabel}
+              </span>
+            </div>
+            <GlassSegmentedControl<GlassIntensity>
+              ariaLabel="Liquid Glass style preset"
+              layoutId="wc-appearance-glass-preset"
+              value={currentPreset}
+              onChange={handleSelectPreset}
+              options={LIQUID_GLASS_PRESETS.map((p) => ({
+                value: p.id,
+                label: p.label,
+              }))}
+            />
+            <p className="text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug">
+              {activePresetDef.summary}
+            </p>
+          </div>
+
+          {/* Continuous 0% - 100% Liquid Glass intensity slider */}
+          <div className="px-4 py-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100">
+                Glass intensity
+              </p>
+              <span className="text-[13px] font-mono font-semibold text-zinc-700 dark:text-zinc-300 tabular-nums">
+                {currentLevel}%
               </span>
             </div>
             <input
               type="range"
-              min={4}
-              max={28}
-              step={2}
-              value={preferences.blurIntensity ?? 20}
-              aria-label="Backdrop blur radius"
-              onChange={(e) => updatePreferences({ blurIntensity: Number(e.target.value) })}
-              className="w-full accent-[#1ed760] cursor-pointer"
+              min={0}
+              max={100}
+              step={1}
+              value={currentLevel}
+              aria-label="Glass intensity"
+              onChange={(e) => handleIntensitySliderChange(Number(e.target.value))}
+              className="w-full wc-ios-glass-slider"
+              style={{
+                background: `linear-gradient(90deg, var(--wc-accent) 0%, var(--wc-accent) ${currentLevel}%, rgba(120,120,128,0.22) ${currentLevel}%, rgba(120,120,128,0.22) 100%)`,
+              }}
             />
+            <div className="flex items-center justify-between text-[11px] font-medium text-zinc-500 dark:text-zinc-400 px-0.5">
+              <span>0% Subtle</span>
+              <span>Balanced</span>
+              <span>100% Crystal</span>
+            </div>
           </div>
         </SettingsGroup>
       </div>
@@ -1001,19 +1171,6 @@ export const AppearanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
           { value: 'violet', label: 'Violet' },
         ]}
       />
-
-      <SettingsPickerSheet<GlassIntensity>
-        open={picker === 'glass'}
-        title="Glass reflection intensity"
-        selectedValue={preferences.glassIntensity || 'balanced'}
-        onSelect={(val) => updatePreferences({ glassIntensity: val })}
-        onClose={() => setPicker(null)}
-        options={[
-          { value: 'subtle', label: 'Subtle', subtitle: 'Higher opacity, lighter color tint' },
-          { value: 'balanced', label: 'Balanced' },
-          { value: 'rich', label: 'Rich', subtitle: 'Stronger artwork tint through glass' },
-        ]}
-      />
     </SettingsPageShell>
   );
 };
@@ -1021,6 +1178,11 @@ export const AppearanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
 /* 6. Performance */
 export const PerformanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
   const { preferences, updatePreferences, refreshExploreCategories } = useWaveChord();
+  const effectiveGlassLevel = clampGlassLevel(
+    preferences.glassIntensityLevel,
+    getPresetDefaultLevel(preferences.glassIntensity)
+  );
+  const blurLightened = effectiveGlassLevel <= 30;
 
   return (
     <SettingsPageShell title="Performance" onBack={onBack}>
@@ -1036,9 +1198,15 @@ export const PerformanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
           />
           <SettingsToggleRow
             title="Lighten blur effects"
-            subtitle="Use lower glass blur radius for smoother scrolling"
-            checked={(preferences.blurIntensity ?? 20) <= 10}
-            onChange={(val) => updatePreferences({ blurIntensity: val ? 8 : 20 })}
+            subtitle="Switch Liquid Glass to Soft intensity for lighter GPU load"
+            checked={blurLightened}
+            onChange={(val) =>
+              updatePreferences(
+                val
+                  ? { glassIntensity: 'subtle', glassIntensityLevel: 20, blurIntensity: 8 }
+                  : { glassIntensity: 'rich', glassIntensityLevel: 88, blurIntensity: 16 }
+              )
+            }
           />
         </SettingsGroup>
       </div>

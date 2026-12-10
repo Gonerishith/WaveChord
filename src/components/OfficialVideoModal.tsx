@@ -16,6 +16,7 @@ import { YouTubePlayerSurface } from './YouTubePlayerSurface';
 export const OfficialVideoModal: React.FC = () => {
   const {
     currentTrack,
+    resolvedSource,
     activePlaybackEngine,
     officialVideoModal,
     closeOfficialVideoScreen,
@@ -36,12 +37,15 @@ export const OfficialVideoModal: React.FC = () => {
   const [videoError, setVideoError] = useState<string | null>(null);
 
   const backgroundVideoId =
-    !officialVideoModal &&
-    activePlaybackEngine === 'youtube' &&
-    currentTrack &&
-    !currentTrack.playbackRef?.startsWith('/api/sources/stream-proxy') &&
-    !currentTrack.playbackRef?.startsWith('http')
-      ? currentTrack.videoId || currentTrack.playbackRef
+    !officialVideoModal && activePlaybackEngine === 'youtube' && currentTrack
+      ? resolvedSource?.sourceId === 'youtube_iframe' &&
+        resolvedSource.trackId === currentTrack.id &&
+        resolvedSource.playbackRef
+        ? resolvedSource.playbackRef
+        : !currentTrack.playbackRef?.startsWith('/api/sources/stream-proxy') &&
+            !currentTrack.playbackRef?.startsWith('http')
+          ? currentTrack.videoId || currentTrack.playbackRef
+          : null
       : null;
 
   useEffect(() => {

@@ -1336,7 +1336,12 @@ async function startServer() {
         isrc: typeof body.isrc === 'string' ? body.isrc.trim().slice(0, 24) : undefined,
         language: typeof body.language === 'string' ? body.language.trim().slice(0, 40) : undefined,
         videoId: typeof body.videoId === 'string' ? body.videoId.trim().slice(0, 32) : undefined,
-        mode: body.mode === 'download' ? 'download' : 'playback',
+        mode:
+          body.mode === 'download'
+            ? 'download'
+            : body.mode === 'youtube-fallback'
+              ? 'youtube-fallback'
+              : 'playback',
         preferredQuality,
         trackLengthToleranceSec,
         sourceOrder: Array.isArray(body.sourceOrder)

@@ -8,6 +8,7 @@ import {
   Gauge,
   Globe,
   HardDrive,
+  Heart,
   Info,
   Keyboard,
   Languages,
@@ -815,6 +816,30 @@ export const ContentPreferencesSubpage: React.FC<SubpageProps> = ({ onBack }) =>
 
   return (
     <SettingsPageShell title="Content preferences" onBack={onBack}>
+      <div>
+        <SettingsSectionTitle>YouTube Music integration display</SettingsSectionTitle>
+        <SettingsGroup>
+          <SettingsToggleRow
+            icon={<Clock className="w-5 h-5" />}
+            title="Show YouTube Music history in Recent"
+            subtitle="Include your remote YouTube Music watch history in Recent"
+            checked={Boolean(preferences.showYtmHistoryInRecent)}
+            onChange={(val) => {
+              updatePreferences({ showYtmHistoryInRecent: val });
+            }}
+          />
+          <SettingsToggleRow
+            icon={<Heart className="w-5 h-5" />}
+            title="Show my YouTube Music liked songs"
+            subtitle="Include your remote YouTube Music liked songs in Likes"
+            checked={Boolean(preferences.showYtmLikedSongs)}
+            onChange={(val) => {
+              updatePreferences({ showYtmLikedSongs: val });
+            }}
+          />
+        </SettingsGroup>
+      </div>
+
       <div>
         <SettingsSectionTitle>Filtering & region</SettingsSectionTitle>
         <SettingsGroup>

@@ -470,6 +470,165 @@ export async function resolveYtmAudioStreamUrl(
   }
 }
 
+export const YTM_STREAM_CACHE_TTL_MS = 20 * 60 * 1000;
+
+export interface CachedYtmStreamEntry {
+  videoId: string;
+  result: ResolvedYtmStreamResult;
+  cachedAt: number;
+  expiresAt: number;
+  origin: 'playback' | 'prefetch';
+}
+
+interface InFlightYtmPrefetchEntry {
+  videoId: string;
+  promise: Promise<ResolvedYtmStreamResult>;
+  controller: AbortController;
+  claimed: boolean;
+}
+
+const ytmStreamUrlCache = new Map<string, CachedYtmStreamEntry>();
+const ytmInFlightPrefetches = new Map<string, InFlightYtmPrefetchEntry>();
+
+function normalizeYtmCacheVideoId(videoId: string): string {
+  return videoId.replace(/^ytm:/i, '').trim();
+}
+
+export function getCachedYtmStreamUrl(videoId: string): CachedYtmStreamEntry | null {
+  const cleanVideoId = normalizeYtmCacheVideoId(videoId);
+  if (!cleanVideoId) return null;
+  const entry = ytmStreamUrlCache.get(cleanVideoId);
+  if (!entry) return null;
+  if (Date.now() >= entry.expiresAt) {
+    ytmStreamUrlCache.delete(cleanVideoId);
+    return null;
+  }
+  return entry;
+}
+
+export function setCachedYtmStreamUrl(
+  videoId: string,
+  result: ResolvedYtmStreamResult,
+  origin: 'playback' | 'prefetch'
+): void {
+  const cleanVideoId = normalizeYtmCacheVideoId(videoId);
+  if (!cleanVideoId || !result.ok || !result.url) return;
+  const now = Date.now();
+  ytmStreamUrlCache.set(cleanVideoId, {
+    videoId: cleanVideoId,
+    result,
+    cachedAt: now,
+    expiresAt: now + YTM_STREAM_CACHE_TTL_MS,
+    origin,
+  });
+}
+
+export function markCachedYtmStreamUsed(videoId: string): void {
+  const cleanVideoId = normalizeYtmCacheVideoId(videoId);
+  if (!cleanVideoId) return;
+  const entry = ytmStreamUrlCache.get(cleanVideoId);
+  if (entry && entry.origin === 'prefetch') {
+    entry.origin = 'playback';
+  }
+}
+
+export function invalidateCachedYtmStreamUrl(videoId: string): void {
+  const cleanVideoId = normalizeYtmCacheVideoId(videoId);
+  if (!cleanVideoId) return;
+  ytmStreamUrlCache.delete(cleanVideoId);
+}
+
+export function cancelYtmPrefetches(keepVideoIds?: Set<string>): number {
+  let cancelledCount = 0;
+  for (const [vid, entry] of ytmInFlightPrefetches.entries()) {
+    if (keepVideoIds && keepVideoIds.has(vid)) continue;
+    ytmInFlightPrefetches.delete(vid);
+    try {
+      entry.controller.abort();
+    } catch {
+      // Ignore abort errors
+    }
+    cancelledCount += 1;
+  }
+  return cancelledCount;
+}
+
+export function clearYtmStreamUrlCache(): void {
+  cancelYtmPrefetches();
+  ytmStreamUrlCache.clear();
+}
+
+export function claimInFlightYtmPrefetch(
+  videoId: string
+): { promise: Promise<ResolvedYtmStreamResult>; controller: AbortController } | null {
+  const cleanVideoId = normalizeYtmCacheVideoId(videoId);
+  if (!cleanVideoId) return null;
+  const entry = ytmInFlightPrefetches.get(cleanVideoId);
+  if (!entry || entry.controller.signal.aborted) {
+    ytmInFlightPrefetches.delete(cleanVideoId);
+    return null;
+  }
+  entry.claimed = true;
+  ytmInFlightPrefetches.delete(cleanVideoId);
+  return { promise: entry.promise, controller: entry.controller };
+}
+
+export function prefetchYtmAudioStreamUrl(
+  videoId: string,
+  meta?: { trackId?: string; title?: string }
+): Promise<ResolvedYtmStreamResult> | null {
+  const cleanVideoId = normalizeYtmCacheVideoId(videoId);
+  if (!cleanVideoId) return null;
+  if (getCachedYtmStreamUrl(cleanVideoId)) return null;
+  if (ytmInFlightPrefetches.has(cleanVideoId)) return null;
+
+  const controller = new AbortController();
+  const entry: InFlightYtmPrefetchEntry = {
+    videoId: cleanVideoId,
+    promise: Promise.resolve({ ok: false }),
+    controller,
+    claimed: false,
+  };
+
+  const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const promise = resolveYtmAudioStreamUrl(cleanVideoId, { signal: controller.signal })
+    .then((result) => {
+      if (!controller.signal.aborted && result.ok && result.url) {
+        if (!entry.claimed) {
+          setCachedYtmStreamUrl(cleanVideoId, result, 'prefetch');
+          const elapsedMs = Math.round(
+            (typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt
+          );
+          console.log('[PlaybackPrefetch] Prefetched stream URL cached:', {
+            videoId: cleanVideoId,
+            trackId: meta?.trackId,
+            title: meta?.title,
+            resolveMs: elapsedMs,
+          });
+        }
+      }
+      return result;
+    })
+    .catch((err) => {
+      if (isAbortError(err)) {
+        return { ok: false, error: 'Prefetch aborted.' };
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Prefetch failed.',
+      };
+    })
+    .finally(() => {
+      if (ytmInFlightPrefetches.get(cleanVideoId) === entry) {
+        ytmInFlightPrefetches.delete(cleanVideoId);
+      }
+    });
+
+  entry.promise = promise;
+  ytmInFlightPrefetches.set(cleanVideoId, entry);
+  return promise;
+}
+
 export async function syncYtmLibraryOnDevice(
   options: YtmRequestOptions = {}
 ): Promise<YouTubeMusicLibrarySync> {

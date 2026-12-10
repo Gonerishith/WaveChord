@@ -55,6 +55,20 @@ function formatProviderDisplayName(provider: Track['provider']): string {
  * check whether the exact same recording is available from an enabled downloadable
  * audio provider before rejecting the download.
  */
+export function canDownloadTrack(track: Track | null | undefined): boolean {
+  if (!track || !track.id) return false;
+  if (RESTRICTED_STREAM_PROVIDERS.has(track.provider)) {
+    return false;
+  }
+  if (!AUTHORIZED_DOWNLOAD_PROVIDERS.has(track.provider) && track.provider !== 'local') {
+    return false;
+  }
+  if (track.provider === 'local' || track.provider === 'webdav' || track.provider === 'smb') {
+    return true;
+  }
+  return Boolean(track.capabilities?.supportsOfflineDownload && track.downloadUrl);
+}
+
 export function checkTrackDownloadEligibility(track: Track | null | undefined): {
   eligible: boolean;
   needsResolution?: boolean;
@@ -63,30 +77,12 @@ export function checkTrackDownloadEligibility(track: Track | null | undefined): 
   if (!track || !track.id) {
     return { eligible: false, needsResolution: false, reason: 'Invalid track.' };
   }
-  const hasResolvableMetadata = Boolean(
-    track.title && track.title.trim().length > 0 && track.artist && track.artist.trim().length > 0
-  );
-
-  if (RESTRICTED_STREAM_PROVIDERS.has(track.provider)) {
-    const providerLabel = formatProviderDisplayName(track.provider);
+  const eligible = canDownloadTrack(track);
+  if (!eligible) {
     return {
       eligible: false,
-      needsResolution: hasResolvableMetadata,
-      reason: `${providerLabel} streams cannot be downloaded offline due to provider policies.`,
-    };
-  }
-  if (!AUTHORIZED_DOWNLOAD_PROVIDERS.has(track.provider)) {
-    return {
-      eligible: false,
-      needsResolution: hasResolvableMetadata,
-      reason: 'This track source does not permit offline downloads.',
-    };
-  }
-  if (!track.capabilities?.supportsOfflineDownload || !track.downloadUrl) {
-    return {
-      eligible: false,
-      needsResolution: hasResolvableMetadata,
-      reason: 'This track does not have an authorized downloadable audio stream.',
+      needsResolution: false,
+      reason: 'Offline download isn\'t available for this source.',
     };
   }
   return { eligible: true, needsResolution: false };
@@ -94,20 +90,10 @@ export function checkTrackDownloadEligibility(track: Track | null | undefined): 
 
 /**
  * Determines whether the UI should allow the user to initiate an offline download
- * for a track (either because it is already resolved to a downloadable provider,
- * or because it is a song catalog entry that can be resolved against authorized
- * downloadable providers).
+ * for a track based strictly on its own source.
  */
 export function canTrackAttemptOfflineDownload(track: Track | null | undefined): boolean {
-  if (!track || !track.id) return false;
-  const direct = checkTrackDownloadEligibility(track);
-  if (direct.eligible) return true;
-  if (!direct.needsResolution) return false;
-  // Explicit video-only catalog entries should not offer audio downloads
-  if (track.capabilities?.qualityLabel === 'Official Music Video') {
-    return false;
-  }
-  return true;
+  return canDownloadTrack(track);
 }
 
 const CLIENT_VARIANT_Patterns: Array<{ tag: string; regex: RegExp }> = [

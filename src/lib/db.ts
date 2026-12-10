@@ -376,6 +376,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   exportCompatibleDownloads: true,
   keepPlaylistsUpdated: true,
   downloadLikedSongs: true,
+  showYtmHistoryInRecent: false,
+  showYtmLikedSongs: false,
 };
 
 export function stripAccountScopedPreferences(prefs: UserPreferences): UserPreferences {

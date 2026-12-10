@@ -69,6 +69,7 @@ import {
   type StoredAudioFile,
 } from '../lib/db';
 import {
+  canDownloadTrack,
   checkTrackDownloadEligibility,
   evaluateWifiDownloadConstraint,
   extractValidTrackYoutubeVideoId,
@@ -88,16 +89,24 @@ import {
   subscribeToAppAuth,
 } from '../services/appAuthService';
 import {
+  cancelYtmPrefetches,
+  claimInFlightYtmPrefetch,
+  clearYtmStreamUrlCache,
   disconnectYtm,
+  getCachedYtmStreamUrl,
   getYtmHomeFeedOnDevice,
   getYtmLibraryPage,
   getYtmPlaylistDetails,
   getYtmStatus,
   getYtmUpNextOnDevice,
+  invalidateCachedYtmStreamUrl,
   isAbortError,
+  markCachedYtmStreamUsed,
   onYtmSessionExpired,
+  prefetchYtmAudioStreamUrl,
   resolveYtmAudioStreamUrl,
   selectYtmProfile,
+  setCachedYtmStreamUrl,
   startYtmDeviceLogin,
   syncYtmLibraryOnDevice,
 } from '../services/ytmClient';
@@ -126,6 +135,7 @@ import type {
   ProviderStatus,
   RepeatMode,
   ResolvedPlaybackPayload,
+  ResolvedPlaybackSource,
   ResolvedStreamCandidate,
   SettingsSubView,
   SmbSourceConfig,
@@ -342,6 +352,7 @@ interface WaveChordContextValue {
   queue: Track[];
   currentIndex: number;
   currentTrack: Track | null;
+  resolvedSource: ResolvedPlaybackSource | null;
   isPlaying: boolean;
   isBuffering: boolean;
   isResolvingPlayback: boolean;
@@ -764,6 +775,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [audioSources, setAudioSources] = useState<AudioSourceDescriptor[]>([]);
   const [audioSourcesLoading, setAudioSourcesLoading] = useState(false);
   const [activeAudioInfo, setActiveAudioInfo] = useState<AudioStreamInfo | null>(null);
+  const [resolvedSource, setResolvedSource] = useState<ResolvedPlaybackSource | null>(null);
   const [sourceResolutionAttempts, setSourceResolutionAttempts] = useState<SourceResolutionAttempt[]>([]);
   const [availableStreamCandidates, setAvailableStreamCandidates] = useState<ResolvedStreamCandidate[]>([]);
   const [activeOfficialVideoCandidate, setActiveOfficialVideoCandidate] = useState<OfficialVideoCandidate | null>(null);
@@ -846,6 +858,24 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const playSessionIdRef = useRef('');
   const sessionTrackRef = useRef<Track | null>(null);
   const resolvedCandidatesRef = useRef<ResolvedStreamCandidate[]>([]);
+  const resolvedSourceRef = useRef<ResolvedPlaybackSource | null>(null);
+  const ytStartupTimerRef = useRef<number | null>(null);
+  const ytPlaybackConfirmedAttemptRef = useRef<number>(0);
+  const ytFallbackInFlightAttemptRef = useRef<number>(0);
+  const ytResolveAbortRef = useRef<AbortController | null>(null);
+  const ytFallbackAbortRef = useRef<AbortController | null>(null);
+  const ytUsedCachedUrlAttemptRef = useRef<number>(0);
+  const ytCacheRetriedAttemptRef = useRef<number>(0);
+  const playbackTimingRef = useRef<{
+    attemptId: number;
+    trackId: string;
+    videoId?: string;
+    title: string;
+    tapMs: number;
+    resolvedMs: number | null;
+    firstPlayingLogged: boolean;
+    cacheStatus: 'none' | 'cache' | 'prefetch' | 'prefetch-inflight';
+  } | null>(null);
   const failedSourceIdsRef = useRef<Set<string>>(new Set());
   const isFailingOverRef = useRef(false);
   const currentTimeRef = useRef(0);
@@ -1515,9 +1545,580 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => window.clearTimeout(timer);
   }, [queue, currentIndex]);
 
+  // Cancel any in-flight background YouTube stream prefetches whenever the queue changes
+  const queueSignature = useMemo(() => queue.map((t) => t.id).join('|'), [queue]);
+  const prevQueueSignatureRef = useRef<string>(queueSignature);
+
+  useEffect(() => {
+    if (prevQueueSignatureRef.current !== queueSignature) {
+      prevQueueSignatureRef.current = queueSignature;
+      const cancelled = cancelYtmPrefetches();
+      if (cancelled > 0) {
+        console.log('[PlaybackPrefetch] Queue changed — cancelled pending stream prefetches:', {
+          cancelled,
+        });
+      }
+    }
+  }, [queueSignature]);
+
+  // While a song is playing, quietly prefetch YouTube stream URLs for the next 2 songs in the queue
+  useEffect(() => {
+    if (!isPlaying || isResolvingPlayback || isBuffering || currentIndex < 0) return;
+    const activeQueue = queueRef.current;
+    if (activeQueue.length === 0) return;
+
+    const playingTrack = activeQueue[currentIndex];
+    const playingVid = playingTrack ? extractValidTrackYoutubeVideoId(playingTrack) : null;
+
+    const upcomingTargets: Array<{ videoId: string; trackId: string; title: string }> = [];
+    const upcomingVideoIds = new Set<string>();
+    for (let offset = 1; offset <= 2; offset++) {
+      let nextIdx = currentIndex + offset;
+      if (nextIdx >= activeQueue.length) {
+        if (repeatMode === 'queue' && activeQueue.length > 1) {
+          nextIdx = nextIdx % activeQueue.length;
+        } else {
+          break;
+        }
+      }
+      if (nextIdx === currentIndex) continue;
+      const candidate = activeQueue[nextIdx];
+      if (!candidate) continue;
+      const vid = extractValidTrackYoutubeVideoId(candidate);
+      if (!vid || vid === playingVid || upcomingVideoIds.has(vid)) continue;
+      upcomingVideoIds.add(vid);
+      upcomingTargets.push({ videoId: vid, trackId: candidate.id, title: candidate.title });
+    }
+
+    // Cancel stale prefetches that are no longer in the next 2 slots
+    cancelYtmPrefetches(upcomingVideoIds);
+    if (upcomingTargets.length === 0) return;
+
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      void (async () => {
+        for (const target of upcomingTargets) {
+          if (cancelled) break;
+          if (getCachedYtmStreamUrl(target.videoId)) continue;
+          const pending = prefetchYtmAudioStreamUrl(target.videoId, {
+            trackId: target.trackId,
+            title: target.title,
+          });
+          if (pending) {
+            await pending;
+          }
+        }
+      })();
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isPlaying, isResolvingPlayback, isBuffering, currentIndex, queueSignature, repeatMode]);
+
   // Core playback runner with full-length playback source resolution
+  const clearYoutubePlaybackWatchdog = useCallback(() => {
+    if (ytStartupTimerRef.current !== null) {
+      window.clearTimeout(ytStartupTimerRef.current);
+      ytStartupTimerRef.current = null;
+    }
+    if (ytResolveAbortRef.current) {
+      ytResolveAbortRef.current.abort();
+      ytResolveAbortRef.current = null;
+    }
+    if (ytFallbackAbortRef.current) {
+      ytFallbackAbortRef.current.abort();
+      ytFallbackAbortRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearYoutubePlaybackWatchdog();
+      cancelYtmPrefetches();
+    };
+  }, [clearYoutubePlaybackWatchdog]);
+
+  const confirmYoutubePlaybackStarted = useCallback((attemptId: number) => {
+    if (attemptId !== playbackAttemptRef.current) return;
+    if (ytPlaybackConfirmedAttemptRef.current === attemptId) return;
+    const activeResolved = resolvedSourceRef.current;
+    if (!activeResolved || activeResolved.provider !== 'youtube') return;
+
+    ytPlaybackConfirmedAttemptRef.current = attemptId;
+    if (ytStartupTimerRef.current !== null) {
+      window.clearTimeout(ytStartupTimerRef.current);
+      ytStartupTimerRef.current = null;
+    }
+    if (ytFallbackAbortRef.current) {
+      ytFallbackAbortRef.current.abort();
+      ytFallbackAbortRef.current = null;
+    }
+    setIsResolvingPlayback(false);
+    console.log('[PlaybackSource] Selected source:', {
+      trackId: activeResolved.trackId,
+      sourceId: activeResolved.sourceId,
+      sourceName: activeResolved.sourceName,
+      provider: activeResolved.provider,
+      audioInfo: activeResolved.audioInfo,
+      reason: activeResolved.reason || 'YouTube stream started playing (primary)',
+    });
+  }, []);
+
+  const runStrictYoutubeFallback = useCallback(
+    async (params: {
+      originalTrack: Track;
+      videoId: string;
+      attemptId: number;
+      reqUid: string | null;
+      reqGen: number;
+      triggerReason: string;
+      resumePos?: number;
+      allowAfterError?: boolean;
+    }): Promise<boolean> => {
+      const {
+        originalTrack,
+        videoId,
+        attemptId,
+        reqUid,
+        reqGen,
+        triggerReason,
+        resumePos = 0,
+        allowAfterError = false,
+      } = params;
+
+      if (attemptId !== playbackAttemptRef.current) return false;
+      if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return false;
+      if (!allowAfterError && ytPlaybackConfirmedAttemptRef.current === attemptId) {
+        console.log('[PlaybackSource] Skipping fallback because YouTube stream is already playing:', {
+          trackId: originalTrack.id,
+          videoId,
+        });
+        return false;
+      }
+      if (ytFallbackInFlightAttemptRef.current === attemptId) return false;
+
+      if (ytStartupTimerRef.current !== null) {
+        window.clearTimeout(ytStartupTimerRef.current);
+        ytStartupTimerRef.current = null;
+      }
+
+      ytFallbackInFlightAttemptRef.current = attemptId;
+      setIsResolvingPlayback(true);
+      console.log('[PlaybackSource] Starting parallel strict fallback search:', {
+        trackId: originalTrack.id,
+        videoId,
+        title: originalTrack.title,
+        artist: originalTrack.artist,
+        duration: originalTrack.duration,
+        triggerReason,
+      });
+
+      const fallbackCtrl = new AbortController();
+      ytFallbackAbortRef.current = fallbackCtrl;
+      const accountSignal = accountAbortControllerRef.current?.signal;
+      const onAccountAbort = () => fallbackCtrl.abort();
+      if (accountSignal) {
+        if (accountSignal.aborted) {
+          fallbackCtrl.abort();
+        } else {
+          accountSignal.addEventListener('abort', onAccountAbort, { once: true });
+        }
+      }
+
+      let attemptsSummary: SourceResolutionAttempt[] = [];
+      try {
+        const prefs = prefsRef.current;
+        const headers = await buildIntegrationHeaders(true);
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+          return false;
+        }
+        if (!allowAfterError && ytPlaybackConfirmedAttemptRef.current === attemptId) {
+          console.log('[PlaybackSource] Discarding fallback because YouTube stream started playing:', {
+            trackId: originalTrack.id,
+            videoId,
+          });
+          return false;
+        }
+
+        const res = await fetch('/api/playback/resolve', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          signal: fallbackCtrl.signal,
+          body: JSON.stringify({
+            title: originalTrack.title,
+            artist: originalTrack.artist,
+            album: originalTrack.album || undefined,
+            duration: originalTrack.duration > 0 ? originalTrack.duration : undefined,
+            releaseYear: originalTrack.releaseYear,
+            isrc: originalTrack.isrc,
+            language: originalTrack.language,
+            videoId,
+            mode: 'youtube-fallback',
+            preferredQuality: prefs.audioQuality,
+            trackLengthToleranceSec: 3,
+            sourceOrder: prefs.audioSourceOrder,
+            disabledSources: prefs.disabledAudioSources,
+            excludeSourceIds: ['youtube_music', ...Array.from(failedSourceIdsRef.current)],
+            customAddons: prefs.customAudioAddons || [],
+            webdavSources: prefs.webdavSources || [],
+            smbSources: prefs.smbSources || [],
+            sourceConfigs: prefs.sourceConfigs || {},
+          }),
+        });
+
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+          return false;
+        }
+        if (!allowAfterError && ytPlaybackConfirmedAttemptRef.current === attemptId) {
+          console.log('[PlaybackSource] Discarding fallback results because YouTube stream started playing:', {
+            trackId: originalTrack.id,
+            videoId,
+          });
+          return false;
+        }
+
+        let passingCandidates: ResolvedStreamCandidate[] = [];
+        if (res.ok) {
+          const payload = (await res.json()) as ResolvedPlaybackPayload;
+          if (Array.isArray(payload.attempts)) {
+            attemptsSummary = payload.attempts;
+            setSourceResolutionAttempts(payload.attempts);
+          }
+          if (Array.isArray(payload.candidates)) {
+            passingCandidates = payload.candidates.filter(
+              (c) =>
+                c.provider !== 'youtube' &&
+                c.track?.capabilities?.audioOnly !== false &&
+                Boolean(c.track?.playbackRef)
+            );
+            resolvedCandidatesRef.current = passingCandidates;
+            setAvailableStreamCandidates(passingCandidates);
+          }
+          console.log('[DEBUG LOG] Step 3 - Resolver Response:', {
+            mode: 'youtube-fallback',
+            resolved: payload.resolved,
+            passingCount: passingCandidates.length,
+            topCandidate: passingCandidates[0]
+              ? {
+                  provider: passingCandidates[0].provider,
+                  sourceId: passingCandidates[0].sourceId,
+                  trackId: passingCandidates[0].track.id,
+                  title: passingCandidates[0].track.title,
+                  artist: passingCandidates[0].track.artist,
+                  duration: passingCandidates[0].track.duration,
+                  codec: passingCandidates[0].audioInfo.codec,
+                  bitrateKbps: passingCandidates[0].audioInfo.bitrateKbps,
+                  isLossless: passingCandidates[0].audioInfo.isLossless,
+                  latencyMs: passingCandidates[0].latencyMs,
+                }
+              : null,
+            attempts: attemptsSummary,
+          });
+        }
+
+        for (const cand of passingCandidates) {
+          if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+            return false;
+          }
+          if (!allowAfterError && ytPlaybackConfirmedAttemptRef.current === attemptId) {
+            console.log('[PlaybackSource] Skipping fallback playback because YouTube stream started playing:', {
+              trackId: originalTrack.id,
+              videoId,
+            });
+            return false;
+          }
+
+          try {
+            // Stop any still-pending YouTube resolve before taking over audio element
+            if (ytResolveAbortRef.current) {
+              ytResolveAbortRef.current.abort();
+              ytResolveAbortRef.current = null;
+            }
+            const nextResolved: ResolvedPlaybackSource = {
+              trackId: originalTrack.id,
+              provider: cand.track.provider,
+              sourceId: cand.sourceId,
+              sourceName: cand.sourceName,
+              playbackRef: cand.track.playbackRef,
+              audioInfo: cand.audioInfo,
+              qualityScore: cand.qualityScore,
+              latencyMs: cand.latencyMs,
+              reason: `Fallback (${triggerReason}): passed strict match (exact core title, primary artist, exact version tags, duration <= 3s); best audio quality (${cand.audioInfo.codec}${cand.audioInfo.bitrateKbps ? ` ${cand.audioInfo.bitrateKbps} kbps` : ''}, ${cand.latencyMs ?? 0}ms)`,
+            };
+            resolvedSourceRef.current = nextResolved;
+            setResolvedSource(nextResolved);
+            setActiveAudioInfo(cand.audioInfo);
+            setActivePlaybackEngine('audio');
+            activePlaybackEngineRef.current = 'audio';
+
+            console.log('[DEBUG LOG] Step 5 - Final URL given to audio element:', {
+              originalTrackId: originalTrack.id,
+              originalVideoId: videoId,
+              resolvedProvider: cand.track.provider,
+              resolvedSourceId: cand.sourceId,
+              playbackRef: cand.track.playbackRef,
+            });
+
+            if (playbackTimingRef.current?.attemptId === attemptId) {
+              const resolvedMs = performance.now();
+              playbackTimingRef.current.resolvedMs = resolvedMs;
+              playbackTimingRef.current.cacheStatus = 'none';
+              console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+                trackId: originalTrack.id,
+                videoId,
+                title: originalTrack.title,
+                tapToResolvedMs: Math.round(resolvedMs - playbackTimingRef.current.tapMs),
+                source: cand.sourceId,
+                cacheUsed: false,
+                cacheOrigin: 'none',
+              });
+            }
+
+            spotifyPlayer.pause().catch(() => {});
+            await audioEngine.loadAndPlay(cand.track.playbackRef, {
+              isBlob: false,
+              startTime: resumePos,
+              crossfadeSeconds: resumePos > 0 ? 0 : prefsRef.current.crossfadeSeconds,
+              autoplay: true,
+            });
+
+            if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+              return false;
+            }
+            setPlayerError(null);
+            setIsResolvingPlayback(false);
+            console.log('[PlaybackSource] Selected source:', {
+              trackId: originalTrack.id,
+              sourceId: nextResolved.sourceId,
+              sourceName: nextResolved.sourceName,
+              provider: nextResolved.provider,
+              audioInfo: nextResolved.audioInfo,
+              latencyMs: nextResolved.latencyMs,
+              reason: nextResolved.reason,
+            });
+            return true;
+          } catch (candErr) {
+            failedSourceIdsRef.current.add(cand.sourceId);
+            console.log('[PlaybackSource] Passing fallback candidate failed to play:', {
+              trackId: originalTrack.id,
+              sourceId: cand.sourceId,
+              error: candErr instanceof Error ? candErr.message : String(candErr),
+            });
+          }
+        }
+
+        const tryFallbackToYoutubeIframe = (fallbackReason: string): boolean => {
+          if (
+            !videoId ||
+            !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId) ||
+            failedSourceIdsRef.current.has('youtube_iframe')
+          ) {
+            return false;
+          }
+          if (ytResolveAbortRef.current) {
+            ytResolveAbortRef.current.abort();
+            ytResolveAbortRef.current = null;
+          }
+          audioEngine.stop();
+          spotifyPlayer.pause().catch(() => {});
+
+          const ytIframeAudioInfo: AudioStreamInfo = {
+            codec: 'AAC',
+            container: 'YouTube IFrame',
+            isLossless: false,
+            sourceId: 'youtube_iframe',
+            sourceName: 'YouTube Player',
+          };
+          const ytIframeResolved: ResolvedPlaybackSource = {
+            trackId: originalTrack.id,
+            provider: 'youtube',
+            sourceId: 'youtube_iframe',
+            sourceName: 'YouTube Player',
+            playbackRef: videoId,
+            audioInfo: ytIframeAudioInfo,
+            reason: `Fallback (${fallbackReason}): exact YouTube videoId via browser YouTube IFrame Player`,
+          };
+          resolvedSourceRef.current = ytIframeResolved;
+          setResolvedSource(ytIframeResolved);
+          setActiveAudioInfo(ytIframeAudioInfo);
+          setActivePlaybackEngine('youtube');
+          activePlaybackEngineRef.current = 'youtube';
+          setPlayerError(null);
+          setIsResolvingPlayback(false);
+          setIsBuffering(true);
+          setIsPlaying(true);
+
+          console.log('[DEBUG LOG] Step 5 - Final URL given to audio element:', {
+            originalTrackId: originalTrack.id,
+            originalVideoId: videoId,
+            resolvedProvider: 'youtube',
+            resolvedSourceId: 'youtube_iframe',
+            playbackRef: videoId,
+          });
+
+          if (playbackTimingRef.current?.attemptId === attemptId) {
+            const resolvedMs = performance.now();
+            playbackTimingRef.current.resolvedMs = resolvedMs;
+            playbackTimingRef.current.cacheStatus = 'none';
+            playbackTimingRef.current.firstPlayingLogged = false;
+            console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+              trackId: originalTrack.id,
+              videoId,
+              title: originalTrack.title,
+              tapToResolvedMs: Math.round(resolvedMs - playbackTimingRef.current.tapMs),
+              source: 'youtube_iframe',
+              cacheUsed: false,
+              cacheOrigin: 'none',
+            });
+          }
+
+          console.log('[PlaybackSource] Selected source:', {
+            trackId: originalTrack.id,
+            sourceId: ytIframeResolved.sourceId,
+            sourceName: ytIframeResolved.sourceName,
+            provider: ytIframeResolved.provider,
+            audioInfo: ytIframeResolved.audioInfo,
+            reason: ytIframeResolved.reason,
+          });
+
+          try {
+            ytControllerRef.current?.play();
+          } catch {
+            // IFrame player will auto-play on ready
+          }
+          return true;
+        };
+
+        // No audio-only fallback candidate passed (or all passing candidates failed):
+        // fall back to the permitted browser-side YouTube IFrame Player for the exact requested videoId.
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+          return false;
+        }
+        if (!allowAfterError && ytPlaybackConfirmedAttemptRef.current === attemptId) {
+          return false;
+        }
+
+        if (tryFallbackToYoutubeIframe(triggerReason)) {
+          return true;
+        }
+
+        if (ytResolveAbortRef.current) {
+          ytResolveAbortRef.current.abort();
+          ytResolveAbortRef.current = null;
+        }
+        audioEngine.stop();
+        spotifyPlayer.pause().catch(() => {});
+        setActivePlaybackEngine('audio');
+        activePlaybackEngineRef.current = 'audio';
+        resolvedSourceRef.current = null;
+        setResolvedSource(null);
+        setActiveAudioInfo(null);
+        setIsPlaying(false);
+        setIsBuffering(false);
+        setIsResolvingPlayback(false);
+        setPlayerError('Could not play this track');
+        pushToast('Could not play this track', 'error');
+        console.log('[PlaybackSource] No source available — playing nothing:', {
+          trackId: originalTrack.id,
+          videoId,
+          title: originalTrack.title,
+          artist: originalTrack.artist,
+          triggerReason,
+          reason: 'Could not play this track (no fallback candidate passed strict matching)',
+          attempts: attemptsSummary,
+        });
+        return false;
+      } catch (err) {
+        if (isAbortError(err) || attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+          return false;
+        }
+        if (!allowAfterError && ytPlaybackConfirmedAttemptRef.current === attemptId) {
+          return false;
+        }
+        if (
+          videoId &&
+          /^[a-zA-Z0-9_-]{6,20}$/.test(videoId) &&
+          !failedSourceIdsRef.current.has('youtube_iframe')
+        ) {
+          if (ytResolveAbortRef.current) {
+            ytResolveAbortRef.current.abort();
+            ytResolveAbortRef.current = null;
+          }
+          audioEngine.stop();
+          spotifyPlayer.pause().catch(() => {});
+          const ytIframeAudioInfo: AudioStreamInfo = {
+            codec: 'AAC',
+            container: 'YouTube IFrame',
+            isLossless: false,
+            sourceId: 'youtube_iframe',
+            sourceName: 'YouTube Player',
+          };
+          const ytIframeResolved: ResolvedPlaybackSource = {
+            trackId: originalTrack.id,
+            provider: 'youtube',
+            sourceId: 'youtube_iframe',
+            sourceName: 'YouTube Player',
+            playbackRef: videoId,
+            audioInfo: ytIframeAudioInfo,
+            reason: `Fallback (${triggerReason}): exact YouTube videoId via browser YouTube IFrame Player`,
+          };
+          resolvedSourceRef.current = ytIframeResolved;
+          setResolvedSource(ytIframeResolved);
+          setActiveAudioInfo(ytIframeAudioInfo);
+          setActivePlaybackEngine('youtube');
+          activePlaybackEngineRef.current = 'youtube';
+          setPlayerError(null);
+          setIsResolvingPlayback(false);
+          setIsBuffering(true);
+          setIsPlaying(true);
+          try {
+            ytControllerRef.current?.play();
+          } catch {
+            // IFrame player will auto-play on ready
+          }
+          return true;
+        }
+        audioEngine.stop();
+        spotifyPlayer.pause().catch(() => {});
+        setActivePlaybackEngine('audio');
+        activePlaybackEngineRef.current = 'audio';
+        resolvedSourceRef.current = null;
+        setResolvedSource(null);
+        setActiveAudioInfo(null);
+        setIsPlaying(false);
+        setIsBuffering(false);
+        setIsResolvingPlayback(false);
+        setPlayerError('Could not play this track');
+        pushToast('Could not play this track', 'error');
+        console.log('[PlaybackSource] Fallback search error — playing nothing:', {
+          trackId: originalTrack.id,
+          videoId,
+          triggerReason,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return false;
+      } finally {
+        if (accountSignal) {
+          accountSignal.removeEventListener('abort', onAccountAbort);
+        }
+        if (ytFallbackAbortRef.current === fallbackCtrl) {
+          ytFallbackAbortRef.current = null;
+        }
+        if (ytFallbackInFlightAttemptRef.current === attemptId) {
+          ytFallbackInFlightAttemptRef.current = 0;
+        }
+      }
+    },
+    [buildIntegrationHeaders, isActiveAccountSession, pushToast]
+  );
+
   const startTrackAtIndex = useCallback(
     async (targetIndex: number, list: Track[]) => {
+      const tapMs = performance.now();
       const initialTrack = list[targetIndex];
       if (!initialTrack) return;
       console.log('[DEBUG LOG] Step 1 - Requested Track:', {
@@ -1531,9 +2132,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const reqGen = accountSessionGenRef.current;
       const accountSignal = accountAbortControllerRef.current?.signal;
 
-      await flushTelemetry(false, reqUid);
+      clearYoutubePlaybackWatchdog();
+      // Flush previous track's listening stats asynchronously so it never blocks audio startup
+      void flushTelemetry(false, reqUid);
       if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return;
       const attemptId = ++playbackAttemptRef.current;
+      ytPlaybackConfirmedAttemptRef.current = 0;
+      ytFallbackInFlightAttemptRef.current = 0;
+      ytUsedCachedUrlAttemptRef.current = 0;
+      ytCacheRetriedAttemptRef.current = 0;
       activeSessionSecRef.current = 0;
       pendingStatsSecRef.current = 0;
       sessionPlayCountedRef.current = false;
@@ -1541,8 +2148,98 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       playSessionIdRef.current = `${Date.now()}_${attemptId}_${Math.random().toString(36).slice(2, 7)}`;
       failedSourceIdsRef.current = new Set();
       resolvedCandidatesRef.current = [];
+      resolvedSourceRef.current = null;
       isFailingOverRef.current = false;
 
+      const initialYtVideoId = extractValidTrackYoutubeVideoId(initialTrack);
+      const isInitialExplicitMusicVideo =
+        initialTrack.provider === 'youtube' &&
+        initialTrack.capabilities.requiresVisibleVideo &&
+        (initialTrack.album === 'Music Video' || initialTrack.album === 'YouTube Music Video');
+
+      playbackTimingRef.current = {
+        attemptId,
+        trackId: initialTrack.id,
+        videoId: initialYtVideoId || initialTrack.videoId,
+        title: initialTrack.title,
+        tapMs,
+        resolvedMs: null,
+        firstPlayingLogged: false,
+        cacheStatus: 'none',
+      };
+
+      // Immediately start YouTube stream resolution on tap (or read in-memory cache / claim prefetch)
+      // in parallel with IndexedDB check, artwork palette extraction, and lyrics loading.
+      type EagerYtmResolution = Awaited<ReturnType<typeof resolveYtmAudioStreamUrl>> & {
+        aborted?: boolean;
+      };
+      let eagerCachedYtmEntry =
+        initialYtVideoId && !isInitialExplicitMusicVideo
+          ? getCachedYtmStreamUrl(initialYtVideoId)
+          : null;
+      let eagerYtmOrigin: 'none' | 'cache' | 'prefetch' | 'prefetch-inflight' = eagerCachedYtmEntry
+        ? eagerCachedYtmEntry.origin === 'prefetch'
+          ? 'prefetch'
+          : 'cache'
+        : 'none';
+      let eagerYtmCtrl: AbortController | null = null;
+      let eagerYtmOnAccountAbort: (() => void) | null = null;
+      let eagerYtmPromise: Promise<EagerYtmResolution> | null = null;
+
+      if (initialYtVideoId && !isInitialExplicitMusicVideo && !eagerCachedYtmEntry) {
+        const claimedPrefetch = claimInFlightYtmPrefetch(initialYtVideoId);
+        if (claimedPrefetch) {
+          eagerYtmOrigin = 'prefetch-inflight';
+          eagerYtmCtrl = claimedPrefetch.controller;
+          ytResolveAbortRef.current = eagerYtmCtrl;
+          eagerYtmOnAccountAbort = () => claimedPrefetch.controller.abort();
+          if (accountSignal) {
+            if (accountSignal.aborted) {
+              claimedPrefetch.controller.abort();
+            } else {
+              accountSignal.addEventListener('abort', eagerYtmOnAccountAbort, { once: true });
+            }
+          }
+          eagerYtmPromise = claimedPrefetch.promise
+            .then((res) => res as EagerYtmResolution)
+            .catch((err) => ({
+              ok: false,
+              aborted: isAbortError(err),
+              error: err instanceof Error ? err.message : 'Unable to resolve YouTube Music audio stream.',
+            }));
+        } else {
+          const ytCtrl = new AbortController();
+          eagerYtmCtrl = ytCtrl;
+          ytResolveAbortRef.current = ytCtrl;
+          eagerYtmOnAccountAbort = () => ytCtrl.abort();
+          if (accountSignal) {
+            if (accountSignal.aborted) {
+              ytCtrl.abort();
+            } else {
+              accountSignal.addEventListener('abort', eagerYtmOnAccountAbort, { once: true });
+            }
+          }
+          eagerYtmPromise = resolveYtmAudioStreamUrl(initialYtVideoId, { signal: ytCtrl.signal })
+            .then((res) => res as EagerYtmResolution)
+            .catch((err) => ({
+              ok: false,
+              aborted: isAbortError(err),
+              error: err instanceof Error ? err.message : 'Unable to resolve YouTube Music audio stream.',
+            }));
+        }
+      }
+
+      const cleanupEagerYtmListeners = () => {
+        if (accountSignal && eagerYtmOnAccountAbort) {
+          accountSignal.removeEventListener('abort', eagerYtmOnAccountAbort);
+        }
+        eagerYtmOnAccountAbort = null;
+        if (eagerYtmCtrl && ytResolveAbortRef.current === eagerYtmCtrl) {
+          ytResolveAbortRef.current = null;
+        }
+      };
+
+      setResolvedSource(null);
       setPlayerError(null);
       setIsBuffering(false);
       setActiveAudioInfo(null);
@@ -1633,20 +2330,24 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
 
-      // 2. Multi-Source Audio Resolution:
-      // When a track has a valid YouTube Music videoId, prioritize that exact recording through
-      // the existing permitted YouTube playback integration instead of replacing it with third-party search results.
-      const knownYtVideoId = extractValidTrackYoutubeVideoId(track);
-      const hasPinnedYoutubeRecording =
-        Boolean(knownYtVideoId) && !disabledSources.has('youtube_music');
-      if (knownYtVideoId && !track.videoId) {
-        track = { ...track, videoId: knownYtVideoId };
+      // If a local offline blob matched, abort any eager YouTube stream lookup started in parallel
+      if (matchedLocalBlob && eagerYtmCtrl) {
+        eagerYtmCtrl.abort();
+        cleanupEagerYtmListeners();
       }
 
+      // 2. Multi-Source Audio Resolution:
+      // For tracks that have a YouTube videoId: play the YouTube stream (resolveYtmAudioStreamUrl)
+      // first, and only search other providers in parallel with strict matching if YouTube errors
+      // or fails to start playing within 5 seconds.
+      const knownYtVideoId = extractValidTrackYoutubeVideoId(track);
       const isExplicitMusicVideo =
         track.provider === 'youtube' &&
         track.capabilities.requiresVisibleVideo &&
         (track.album === 'Music Video' || track.album === 'YouTube Music Video');
+
+      const useYoutubeFirstWithStrictFallback =
+        !matchedLocalBlob && !isExplicitMusicVideo && Boolean(knownYtVideoId);
 
       const currentTrackSourceId = track.sourceId || track.provider;
       const currentPriorityIdx = sourceOrder.indexOf(currentTrackSourceId);
@@ -1664,7 +2365,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const shouldResolveAcrossSources =
         !matchedLocalBlob &&
         !isExplicitMusicVideo &&
-        !hasPinnedYoutubeRecording &&
+        !useYoutubeFirstWithStrictFallback &&
         (!track.audioInfo ||
           track.provider === 'itunes' ||
           track.provider === 'deezer' ||
@@ -1676,9 +2377,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       console.log('[DEBUG LOG] Step 2b - startTrackAtIndex Decision:', {
         shouldResolveAcrossSources,
+        useYoutubeFirstWithStrictFallback,
         provider: track.provider,
         id: track.id,
-        videoId: track.videoId,
+        videoId: knownYtVideoId || track.videoId,
       });
 
       let resolvedCandidates: ResolvedStreamCandidate[] = [];
@@ -1879,26 +2581,32 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .catch(() => {});
       }
 
-      // Optional ListenBrainz & Last.fm Now Playing submission (verified Firebase token + server session)
+      // Optional ListenBrainz & Last.fm Now Playing submission (non-blocking in parallel so it never delays audio)
       if (prefsRef.current.listenBrainzEnabled && listenBrainzStatusRef.current?.connected) {
-        const scrobbleHeaders = await buildIntegrationHeaders(true);
-        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
-        fetch('/api/integrations/listenbrainz/scrobble', {
-          method: 'POST',
-          headers: scrobbleHeaders,
-          credentials: 'include',
-          signal: accountSignal,
-          body: JSON.stringify({
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            duration: track.duration,
-            listenType: 'playing_now',
-            playSessionId: playSessionIdRef.current,
-          }),
-        })
+        const scrobbleTrack = track;
+        const scrobbleSid = playSessionIdRef.current;
+        void buildIntegrationHeaders(true)
+          .then((scrobbleHeaders) => {
+            if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+              return null;
+            }
+            return fetch('/api/integrations/listenbrainz/scrobble', {
+              method: 'POST',
+              headers: scrobbleHeaders,
+              credentials: 'include',
+              signal: accountSignal,
+              body: JSON.stringify({
+                title: scrobbleTrack.title,
+                artist: scrobbleTrack.artist,
+                album: scrobbleTrack.album,
+                duration: scrobbleTrack.duration,
+                listenType: 'playing_now',
+                playSessionId: scrobbleSid,
+              }),
+            });
+          })
           .then((r) => {
-            if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return;
+            if (!r || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
             if (r.status === 401) {
               setListenBrainzStatus({ connected: false });
               updatePreferences({ listenBrainzEnabled: false, listenBrainzUsername: '' }).catch(() => {});
@@ -1907,30 +2615,328 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .catch(() => {});
       }
       if (prefsRef.current.lastFmEnabled && lastFmStatusRef.current?.connected) {
-        const scrobbleHeaders = await buildIntegrationHeaders(true);
-        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
-        fetch('/api/integrations/lastfm/scrobble', {
-          method: 'POST',
-          headers: scrobbleHeaders,
-          credentials: 'include',
-          signal: accountSignal,
-          body: JSON.stringify({
-            title: track.title,
-            artist: track.artist,
-            album: track.album,
-            duration: track.duration,
-            listenType: 'playing_now',
-            playSessionId: playSessionIdRef.current,
-          }),
-        })
+        const scrobbleTrack = track;
+        const scrobbleSid = playSessionIdRef.current;
+        void buildIntegrationHeaders(true)
+          .then((scrobbleHeaders) => {
+            if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+              return null;
+            }
+            return fetch('/api/integrations/lastfm/scrobble', {
+              method: 'POST',
+              headers: scrobbleHeaders,
+              credentials: 'include',
+              signal: accountSignal,
+              body: JSON.stringify({
+                title: scrobbleTrack.title,
+                artist: scrobbleTrack.artist,
+                album: scrobbleTrack.album,
+                duration: scrobbleTrack.duration,
+                listenType: 'playing_now',
+                playSessionId: scrobbleSid,
+              }),
+            });
+          })
           .then((r) => {
-            if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return;
+            if (!r || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
             if (r.status === 401) {
               setLastFmStatus((prev) => (prev ? { ...prev, connected: false, username: undefined } : prev));
               updatePreferences({ lastFmEnabled: false, lastFmUsername: '' }).catch(() => {});
             }
           })
           .catch(() => {});
+      }
+
+      // Dedicated YouTube-first playback flow with 5-second startup watchdog and strict parallel fallback.
+      // Preserves currentTrack & queue completely unmodified and stores resolved stream in resolvedSource.
+      if (useYoutubeFirstWithStrictFallback && knownYtVideoId) {
+        audioEngine.stop();
+        spotifyPlayer.pause().catch(() => {});
+        try {
+          ytControllerRef.current?.pause();
+        } catch {
+          // Ignore
+        }
+        setActivePlaybackEngine('audio');
+        activePlaybackEngineRef.current = 'audio';
+        setIsResolvingPlayback(true);
+        setIsBuffering(true);
+
+        // Start 5-second watchdog: if YouTube does not start playing within 5 seconds, start fallback search
+        ytStartupTimerRef.current = window.setTimeout(() => {
+          ytStartupTimerRef.current = null;
+          if (attemptId !== playbackAttemptRef.current) return;
+          if (ytPlaybackConfirmedAttemptRef.current === attemptId) return;
+          console.log('[PlaybackSource] YouTube stream did not start playing within 5 seconds — starting fallback:', {
+            trackId: initialTrack.id,
+            videoId: knownYtVideoId,
+          });
+          void runStrictYoutubeFallback({
+            originalTrack: initialTrack,
+            videoId: knownYtVideoId,
+            attemptId,
+            reqUid,
+            reqGen,
+            triggerReason: 'YouTube stream did not start playing within 5 seconds',
+            allowAfterError: false,
+          });
+        }, 5000);
+
+        let ytmStream: EagerYtmResolution;
+        let usedCachedYtmUrl = false;
+        let cacheOrigin: 'none' | 'cache' | 'prefetch' | 'prefetch-inflight' = 'none';
+
+        if (eagerCachedYtmEntry && eagerCachedYtmEntry.videoId === knownYtVideoId) {
+          ytmStream = eagerCachedYtmEntry.result;
+          usedCachedYtmUrl = true;
+          cacheOrigin = eagerCachedYtmEntry.origin === 'prefetch' ? 'prefetch' : 'cache';
+          if (eagerCachedYtmEntry.origin === 'prefetch') {
+            markCachedYtmStreamUsed(knownYtVideoId);
+          }
+          cleanupEagerYtmListeners();
+        } else if (eagerYtmPromise && initialYtVideoId === knownYtVideoId) {
+          try {
+            ytmStream = await eagerYtmPromise;
+            cacheOrigin = eagerYtmOrigin;
+          } finally {
+            cleanupEagerYtmListeners();
+          }
+          if (ytmStream.aborted) {
+            return;
+          }
+        } else {
+          cleanupEagerYtmListeners();
+          const ytCtrl = new AbortController();
+          ytResolveAbortRef.current = ytCtrl;
+          const onAccountAbortYt = () => ytCtrl.abort();
+          if (accountSignal) {
+            if (accountSignal.aborted) {
+              ytCtrl.abort();
+            } else {
+              accountSignal.addEventListener('abort', onAccountAbortYt, { once: true });
+            }
+          }
+          try {
+            ytmStream = await resolveYtmAudioStreamUrl(knownYtVideoId, { signal: ytCtrl.signal });
+          } catch (err) {
+            if (accountSignal) accountSignal.removeEventListener('abort', onAccountAbortYt);
+            if (ytResolveAbortRef.current === ytCtrl) ytResolveAbortRef.current = null;
+            if (isAbortError(err)) {
+              return;
+            }
+            ytmStream = {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Unable to resolve YouTube Music audio stream.',
+            };
+          } finally {
+            if (accountSignal) accountSignal.removeEventListener('abort', onAccountAbortYt);
+            if (ytResolveAbortRef.current === ytCtrl) ytResolveAbortRef.current = null;
+          }
+        }
+
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+          return;
+        }
+
+        // If a fallback already took over while YouTube was resolving, do not clobber it
+        const currentResolved = resolvedSourceRef.current as ResolvedPlaybackSource | null;
+        if (
+          currentResolved?.trackId === initialTrack.id &&
+          currentResolved.provider !== 'youtube'
+        ) {
+          return;
+        }
+
+        if (!ytmStream.ok || !ytmStream.url) {
+          failedSourceIdsRef.current.add('youtube_music');
+          failedSourceIdsRef.current.add('youtube');
+          console.log('[PlaybackSource] YouTube stream resolution errored:', {
+            trackId: initialTrack.id,
+            videoId: knownYtVideoId,
+            error: ytmStream.error || 'No playable YouTube stream returned',
+          });
+          await runStrictYoutubeFallback({
+            originalTrack: initialTrack,
+            videoId: knownYtVideoId,
+            attemptId,
+            reqUid,
+            reqGen,
+            triggerReason: ytmStream.error || 'YouTube stream resolution failed',
+            allowAfterError: true,
+          });
+          return;
+        }
+
+        if (!usedCachedYtmUrl) {
+          setCachedYtmStreamUrl(knownYtVideoId, ytmStream, 'playback');
+        } else {
+          ytUsedCachedUrlAttemptRef.current = attemptId;
+        }
+
+        const applyResolvedYtmAndPlay = async (
+          stream: Awaited<ReturnType<typeof resolveYtmAudioStreamUrl>>,
+          originTag: 'none' | 'cache' | 'prefetch' | 'prefetch-inflight',
+          isRetryAfterCacheFailure: boolean
+        ) => {
+          const resolvedMs = performance.now();
+          if (playbackTimingRef.current?.attemptId === attemptId) {
+            playbackTimingRef.current.resolvedMs = resolvedMs;
+            playbackTimingRef.current.cacheStatus = originTag;
+            playbackTimingRef.current.firstPlayingLogged = false;
+          }
+          console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+            trackId: initialTrack.id,
+            videoId: knownYtVideoId,
+            title: initialTrack.title,
+            tapToResolvedMs: Math.round(resolvedMs - tapMs),
+            source: 'youtube_music',
+            cacheUsed: originTag !== 'none',
+            cacheOrigin: originTag,
+            ...(isRetryAfterCacheFailure ? { retriedFreshAfterCacheFailure: true } : {}),
+          });
+
+          const ytmAudioInfo: AudioStreamInfo = {
+            codec: stream.codec || 'AAC',
+            container: stream.container || 'M4A/MP4',
+            bitrateKbps: stream.bitrateKbps || 160,
+            sampleRateHz: stream.sampleRateHz || 44100,
+            channels: stream.channels || 2,
+            isLossless: false,
+            sourceId: 'youtube_music',
+            sourceName: 'YouTube Music',
+          };
+
+          const ytResolved: ResolvedPlaybackSource = {
+            trackId: initialTrack.id,
+            provider: 'youtube',
+            sourceId: 'youtube_music',
+            sourceName: 'YouTube Music',
+            playbackRef: stream.url!,
+            audioInfo: ytmAudioInfo,
+            reason:
+              originTag === 'prefetch' || originTag === 'prefetch-inflight'
+                ? 'YouTube stream (primary, prefetched)'
+                : originTag === 'cache'
+                ? 'YouTube stream (primary, cached)'
+                : 'YouTube stream (primary)',
+          };
+          resolvedSourceRef.current = ytResolved;
+          setResolvedSource(ytResolved);
+          setActiveAudioInfo(ytmAudioInfo);
+
+          console.log('[DEBUG LOG] Step 5 - Final URL given to audio element:', {
+            provider: 'youtube',
+            id: initialTrack.id,
+            videoId: knownYtVideoId,
+            playbackRef: stream.url,
+          });
+
+          await audioEngine.loadAndPlay(stream.url!, {
+            isBlob: false,
+            crossfadeSeconds: prefsRef.current.crossfadeSeconds,
+            autoplay: true,
+          });
+          if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+            return;
+          }
+          // If the audio element is already playing immediately on play() resolve, confirm right away
+          if (audioEngine.isPlayingNative()) {
+            confirmYoutubePlaybackStarted(attemptId);
+          }
+        };
+
+        try {
+          await applyResolvedYtmAndPlay(ytmStream, cacheOrigin, false);
+        } catch (playErr) {
+          if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+            return;
+          }
+
+          // If a cached URL failed to play, discard it and resolve fresh once before failing over
+          if (usedCachedYtmUrl && ytCacheRetriedAttemptRef.current !== attemptId) {
+            ytCacheRetriedAttemptRef.current = attemptId;
+            ytUsedCachedUrlAttemptRef.current = 0;
+            invalidateCachedYtmStreamUrl(knownYtVideoId);
+            console.log('[PlaybackTiming] Cached YouTube stream URL failed to play — discarding cache and re-resolving:', {
+              trackId: initialTrack.id,
+              videoId: knownYtVideoId,
+              error: playErr instanceof Error ? playErr.message : String(playErr),
+            });
+
+            const retryCtrl = new AbortController();
+            ytResolveAbortRef.current = retryCtrl;
+            const onAccountAbortRetry = () => retryCtrl.abort();
+            if (accountSignal) {
+              if (accountSignal.aborted) {
+                retryCtrl.abort();
+              } else {
+                accountSignal.addEventListener('abort', onAccountAbortRetry, { once: true });
+              }
+            }
+            let freshStream: Awaited<ReturnType<typeof resolveYtmAudioStreamUrl>>;
+            try {
+              freshStream = await resolveYtmAudioStreamUrl(knownYtVideoId, { signal: retryCtrl.signal });
+            } catch (retryErr) {
+              if (accountSignal) accountSignal.removeEventListener('abort', onAccountAbortRetry);
+              if (ytResolveAbortRef.current === retryCtrl) ytResolveAbortRef.current = null;
+              if (isAbortError(retryErr)) return;
+              freshStream = {
+                ok: false,
+                error: retryErr instanceof Error ? retryErr.message : 'Unable to re-resolve YouTube stream.',
+              };
+            } finally {
+              if (accountSignal) accountSignal.removeEventListener('abort', onAccountAbortRetry);
+              if (ytResolveAbortRef.current === retryCtrl) ytResolveAbortRef.current = null;
+            }
+
+            if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+              return;
+            }
+            const afterRetryResolved = resolvedSourceRef.current as ResolvedPlaybackSource | null;
+            if (
+              afterRetryResolved?.trackId === initialTrack.id &&
+              afterRetryResolved.provider !== 'youtube'
+            ) {
+              return;
+            }
+
+            if (freshStream.ok && freshStream.url) {
+              setCachedYtmStreamUrl(knownYtVideoId, freshStream, 'playback');
+              try {
+                await applyResolvedYtmAndPlay(freshStream, 'none', true);
+                return;
+              } catch (freshPlayErr) {
+                if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+                  return;
+                }
+                playErr = freshPlayErr;
+              }
+            } else {
+              playErr = new Error(freshStream.error || 'Fresh YouTube stream resolution failed after cache discard');
+            }
+          }
+
+          failedSourceIdsRef.current.add('youtube_music');
+          failedSourceIdsRef.current.add('youtube');
+          console.log('[PlaybackSource] YouTube stream playback errored:', {
+            trackId: initialTrack.id,
+            videoId: knownYtVideoId,
+            error: playErr instanceof Error ? playErr.message : String(playErr),
+          });
+          await runStrictYoutubeFallback({
+            originalTrack: initialTrack,
+            videoId: knownYtVideoId,
+            attemptId,
+            reqUid,
+            reqGen,
+            triggerReason:
+              playErr instanceof Error && playErr.message
+                ? `YouTube playback error: ${playErr.message}`
+                : 'YouTube playback error',
+            allowAfterError: true,
+          });
+        }
+        return;
       }
 
       let isDirectStreamUrl =
@@ -2041,6 +3047,19 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (matchedLocalInfo) {
             setActiveAudioInfo(matchedLocalInfo);
           }
+          if (playbackTimingRef.current?.attemptId === attemptId) {
+            const resolvedMs = performance.now();
+            playbackTimingRef.current.resolvedMs = resolvedMs;
+            console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+              trackId: initialTrack.id,
+              videoId: initialTrack.videoId,
+              title: initialTrack.title,
+              tapToResolvedMs: Math.round(resolvedMs - tapMs),
+              source: 'local',
+              cacheUsed: false,
+              cacheOrigin: 'none',
+            });
+          }
           await audioEngine.loadAndPlay(blobUrl, {
             isBlob: true,
             crossfadeSeconds: prefsRef.current.crossfadeSeconds,
@@ -2132,6 +3151,19 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               spotifyPlayer.pause().catch(() => {});
               setActivePlaybackEngine('audio');
               activePlaybackEngineRef.current = 'audio';
+              if (playbackTimingRef.current?.attemptId === attemptId) {
+                const resolvedMs = performance.now();
+                playbackTimingRef.current.resolvedMs = resolvedMs;
+                console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+                  trackId: initialTrack.id,
+                  videoId: initialTrack.videoId,
+                  title: initialTrack.title,
+                  tapToResolvedMs: Math.round(resolvedMs - tapMs),
+                  source: candTrack.sourceId || candTrack.provider,
+                  cacheUsed: false,
+                  cacheOrigin: 'none',
+                });
+              }
               await audioEngine.loadAndPlay(candTrack.playbackRef, {
                 isBlob: false,
                 crossfadeSeconds: prefsRef.current.crossfadeSeconds,
@@ -2206,7 +3238,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setIsPlaying(false);
       }
     },
-    [pushToast, flushTelemetry]
+    [
+      clearYoutubePlaybackWatchdog,
+      confirmYoutubePlaybackStarted,
+      flushTelemetry,
+      isActiveAccountSession,
+      pushToast,
+      runStrictYoutubeFallback,
+    ]
   );
 
   const playTrack = useCallback(
@@ -2220,6 +3259,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (targetIdx === -1) {
           targetQueue = [track, ...newQueue];
           targetIdx = 0;
+        }
+        const selectedVid = extractValidTrackYoutubeVideoId(track);
+        const cancelled = cancelYtmPrefetches(selectedVid ? new Set([selectedVid]) : undefined);
+        if (cancelled > 0) {
+          console.log('[PlaybackPrefetch] Queue replaced — cancelled pending stream prefetches:', {
+            cancelled,
+          });
         }
         setQueue(targetQueue);
       } else if (targetIdx === -1) {
@@ -2337,7 +3383,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
-    if (track.provider === 'youtube') {
+    if (activePlaybackEngineRef.current === 'youtube') {
       if (isPlaying) {
         ytControllerRef.current?.pause();
       } else if (ytControllerRef.current) {
@@ -2348,7 +3394,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
-    if (track.provider === 'spotify' && track.playbackRef.startsWith('spotify:track:')) {
+    if (
+      activePlaybackEngineRef.current === 'spotify' ||
+      (track.provider === 'spotify' && track.playbackRef.startsWith('spotify:track:'))
+    ) {
       try {
         if (isPlaying) {
           await spotifyPlayer.pause();
@@ -2375,11 +3424,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const seekTo = useCallback((seconds: number) => {
     setCurrentTime(seconds);
-    if (currentTrackRef.current?.provider === 'youtube') {
+    if (activePlaybackEngineRef.current === 'youtube') {
       ytControllerRef.current?.seekTo(seconds);
     } else if (
-      currentTrackRef.current?.provider === 'spotify' &&
-      currentTrackRef.current.playbackRef.startsWith('spotify:track:')
+      activePlaybackEngineRef.current === 'spotify' ||
+      (currentTrackRef.current?.provider === 'spotify' &&
+        currentTrackRef.current.playbackRef.startsWith('spotify:track:'))
     ) {
       spotifyPlayer.seek(seconds).catch(() => {});
     } else {
@@ -2534,13 +3584,139 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         spotifyPlayer.getAccurateCurrentTime(),
         currentTimeRef.current || 0
       );
-      const activeSourceId = cur.sourceId || cur.provider;
+      const curYtVideoId = extractValidTrackYoutubeVideoId(cur);
+      const activeSourceId = resolvedSourceRef.current?.sourceId || cur.sourceId || cur.provider;
+
+      // If a cached YouTube stream URL failed during playback, discard it and re-resolve fresh once
+      if (
+        curYtVideoId &&
+        resolvedSourceRef.current?.sourceId !== 'youtube_iframe' &&
+        ytUsedCachedUrlAttemptRef.current === attemptId &&
+        ytCacheRetriedAttemptRef.current !== attemptId
+      ) {
+        ytCacheRetriedAttemptRef.current = attemptId;
+        ytUsedCachedUrlAttemptRef.current = 0;
+        invalidateCachedYtmStreamUrl(curYtVideoId);
+        console.log('[PlaybackTiming] Cached YouTube stream URL failed during playback — discarding cache and re-resolving:', {
+          trackId: cur.id,
+          videoId: curYtVideoId,
+          reason: reasonMsg,
+        });
+
+        const reqUid = activeUidRef.current;
+        const reqGen = accountSessionGenRef.current;
+        const accountSignal = accountAbortControllerRef.current?.signal;
+        const retryCtrl = new AbortController();
+        ytResolveAbortRef.current = retryCtrl;
+        const onAccountAbortRetry = () => retryCtrl.abort();
+        if (accountSignal) {
+          if (accountSignal.aborted) {
+            retryCtrl.abort();
+          } else {
+            accountSignal.addEventListener('abort', onAccountAbortRetry, { once: true });
+          }
+        }
+
+        try {
+          const freshStream = await resolveYtmAudioStreamUrl(curYtVideoId, { signal: retryCtrl.signal });
+          if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+            isFailingOverRef.current = false;
+            return;
+          }
+          if (freshStream.ok && freshStream.url) {
+            setCachedYtmStreamUrl(curYtVideoId, freshStream, 'playback');
+            const freshAudioInfo: AudioStreamInfo = {
+              codec: freshStream.codec || 'AAC',
+              container: freshStream.container || 'M4A/MP4',
+              bitrateKbps: freshStream.bitrateKbps || 160,
+              sampleRateHz: freshStream.sampleRateHz || 44100,
+              channels: freshStream.channels || 2,
+              isLossless: false,
+              sourceId: 'youtube_music',
+              sourceName: 'YouTube Music',
+            };
+            const freshResolved: ResolvedPlaybackSource = {
+              trackId: cur.id,
+              provider: 'youtube',
+              sourceId: 'youtube_music',
+              sourceName: 'YouTube Music',
+              playbackRef: freshStream.url,
+              audioInfo: freshAudioInfo,
+              reason: 'YouTube stream (fresh resolve after cached URL failed)',
+            };
+            resolvedSourceRef.current = freshResolved;
+            setResolvedSource(freshResolved);
+            setActiveAudioInfo(freshAudioInfo);
+            if (playbackTimingRef.current?.attemptId === attemptId) {
+              const resolvedMs = performance.now();
+              playbackTimingRef.current.resolvedMs = resolvedMs;
+              playbackTimingRef.current.cacheStatus = 'none';
+              playbackTimingRef.current.firstPlayingLogged = false;
+              console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+                trackId: cur.id,
+                videoId: curYtVideoId,
+                title: cur.title,
+                tapToResolvedMs: Math.round(resolvedMs - playbackTimingRef.current.tapMs),
+                source: 'youtube_music',
+                cacheUsed: false,
+                cacheOrigin: 'none',
+                retriedFreshAfterCacheFailure: true,
+              });
+            }
+
+            await audioEngine.loadAndPlay(freshStream.url, {
+              isBlob: false,
+              startTime: resumePos,
+              crossfadeSeconds: 0,
+              autoplay: true,
+            });
+            if (attemptId === playbackAttemptRef.current && audioEngine.isPlayingNative()) {
+              confirmYoutubePlaybackStarted(attemptId);
+            }
+            isFailingOverRef.current = false;
+            return;
+          }
+        } catch (retryErr) {
+          if (isAbortError(retryErr)) {
+            isFailingOverRef.current = false;
+            return;
+          }
+        } finally {
+          if (accountSignal) accountSignal.removeEventListener('abort', onAccountAbortRetry);
+          if (ytResolveAbortRef.current === retryCtrl) ytResolveAbortRef.current = null;
+        }
+      }
+
       if (activeSourceId) {
         failedSourceIdsRef.current.add(activeSourceId);
         if (activeSourceId === 'youtube' || activeSourceId === 'youtube_music') {
           failedSourceIdsRef.current.add('youtube');
           failedSourceIdsRef.current.add('youtube_music');
         }
+      }
+
+      // For tracks that have a YouTube videoId, always use the strict parallel fallback path
+      // without mutating currentTrack or the queue.
+      if (curYtVideoId) {
+        try {
+          if (ytStartupTimerRef.current !== null) {
+            window.clearTimeout(ytStartupTimerRef.current);
+            ytStartupTimerRef.current = null;
+          }
+          await runStrictYoutubeFallback({
+            originalTrack: cur,
+            videoId: curYtVideoId,
+            attemptId,
+            reqUid: activeUidRef.current,
+            reqGen: accountSessionGenRef.current,
+            triggerReason: reasonMsg || 'Audio playback error',
+            resumePos,
+            allowAfterError: true,
+          });
+        } finally {
+          isFailingOverRef.current = false;
+        }
+        return;
       }
 
       try {
@@ -2745,7 +3921,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         isFailingOverRef.current = false;
       }
     },
-    [pushToast]
+    [confirmYoutubePlaybackStarted, isActiveAccountSession, pushToast, runStrictYoutubeFallback]
   );
 
   // Wire audio engine & official Spotify SDK callbacks once
@@ -2754,6 +3930,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       onTimeUpdate: (cur, dur) => {
         setCurrentTime(cur);
         if (dur > 0) setDuration(dur);
+        if (cur > 0 && resolvedSourceRef.current?.provider === 'youtube') {
+          confirmYoutubePlaybackStarted(playbackAttemptRef.current);
+        }
       },
       onEnded: () => {
         if (sleepTimerEndOfTrackRef.current) {
@@ -2767,6 +3946,26 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       onPlayStateChange: (playing) => {
         setIsPlaying(playing);
+      },
+      onPlaying: () => {
+        const timing = playbackTimingRef.current;
+        if (timing && timing.attemptId === playbackAttemptRef.current && !timing.firstPlayingLogged) {
+          timing.firstPlayingLogged = true;
+          const playingMs = performance.now();
+          console.log('[PlaybackTiming] Resolved URL -> First "playing" event:', {
+            trackId: timing.trackId,
+            videoId: timing.videoId,
+            title: timing.title,
+            resolvedToPlayingMs:
+              timing.resolvedMs !== null ? Math.round(playingMs - timing.resolvedMs) : null,
+            tapToPlayingMs: Math.round(playingMs - timing.tapMs),
+            cacheUsed: timing.cacheStatus !== 'none',
+            cacheOrigin: timing.cacheStatus,
+          });
+        }
+        if (resolvedSourceRef.current?.provider === 'youtube') {
+          confirmYoutubePlaybackStarted(playbackAttemptRef.current);
+        }
       },
       onBufferingChange: (buffering) => {
         setIsBuffering(buffering);
@@ -2798,7 +3997,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         triggerRuntimeFallback(msg);
       },
     });
-  }, [nextTrack, triggerRuntimeFallback, pauseAllEnginesForSleep, pushToast]);
+  }, [nextTrack, triggerRuntimeFallback, pauseAllEnginesForSleep, pushToast, confirmYoutubePlaybackStarted]);
 
   // Media Session API (lock-screen & OS hardware controls)
   useEffect(() => {
@@ -3234,6 +4433,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [user?.uid, ytMusicStatus?.connected, ytMusicStatus?.activeProfile?.id, ytMusicLibrary]);
 
   const combinedLikedTracks = useMemo<Track[]>(() => {
+    if (!preferences.showYtmLikedSongs) {
+      return likedTracks;
+    }
     const remote = activeYtmLibraryForProfile?.likedTracks || [];
     if (remote.length === 0) return likedTracks;
     const seen = new Set<string>();
@@ -3251,7 +4453,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     }
     return out;
-  }, [likedTracks, activeYtmLibraryForProfile]);
+  }, [likedTracks, activeYtmLibraryForProfile, preferences.showYtmLikedSongs]);
 
   const combinedSavedAlbums = useMemo<AlbumSummary[]>(() => {
     const remote = activeYtmLibraryForProfile?.savedAlbums || [];
@@ -3294,11 +4496,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [favoriteArtists, activeYtmLibraryForProfile]);
 
   const combinedHistory = useMemo<HistoryEntry[]>(() => {
+    if (!preferences.showYtmHistoryInRecent) {
+      return history;
+    }
     const remoteTracks = activeYtmLibraryForProfile?.historyTracks || [];
     const profileScope =
       ytMusicStatus?.activeProfile?.id || activeYtmLibraryForProfile?.activeProfile?.id || 'default';
     return mergeListeningHistory(history, remoteTracks, profileScope);
-  }, [history, activeYtmLibraryForProfile, ytMusicStatus?.activeProfile?.id]);
+  }, [history, activeYtmLibraryForProfile, ytMusicStatus?.activeProfile?.id, preferences.showYtmHistoryInRecent]);
 
   // Library operations (strictly isolated per verified Firebase UID on this device)
   const isTrackLiked = useCallback(
@@ -3733,100 +4938,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         resolvedProvider?: string;
       };
     }> => {
-      const direct = checkTrackDownloadEligibility(targetTrack);
-      if (direct.eligible && targetTrack.downloadUrl) {
-        return {
-          eligible: true,
-          resolvedTrack: targetTrack,
-          candidateMeta: {
-            resolvedTrackTitle: targetTrack.title,
-            resolvedTrackArtist: targetTrack.artist,
-            resolvedTrackAlbum: targetTrack.album,
-            resolvedTrackDuration: targetTrack.duration,
-            resolvedSourceId: targetTrack.sourceId || targetTrack.provider,
-            resolvedProvider: targetTrack.provider,
-          },
-        };
-      }
-      if (!direct.needsResolution) {
+      const eligible = canDownloadTrack(targetTrack);
+      if (!eligible || !targetTrack.downloadUrl) {
         return {
           eligible: false,
-          reason: direct.reason || 'This track source does not permit offline downloads.',
+          reason: 'Offline download isn\'t available for this source.',
         };
       }
-
-      const toleranceSec = prefsRef.current.trackLengthToleranceSec ?? 5;
-
-      // 1. Check if the currently playing track's resolved candidates already hold a verified downloadable stream
-      if (
-        currentTrackRef.current?.id === targetTrack.id &&
-        resolvedCandidatesRef.current.length > 0
-      ) {
-        const fromCurrent = selectVerifiedDownloadCandidateFromPayload(
-          targetTrack,
-          {
-            resolved: true,
-            sourceType: 'full-audio',
-            track: currentTrackRef.current,
-            candidates: resolvedCandidatesRef.current,
-            attempts: [],
-          },
-          toleranceSec
-        );
-        if (fromCurrent.eligible && fromCurrent.resolvedTrack) {
-          return fromCurrent;
-        }
-      }
-
-      // 2. Query /api/playback/resolve in download mode to check enabled downloadable providers for the exact recording
-      try {
-        const res = await fetch('/api/playback/resolve', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            title: targetTrack.title,
-            artist: targetTrack.artist,
-            album: targetTrack.album || undefined,
-            duration: targetTrack.duration > 40 ? targetTrack.duration : undefined,
-            releaseYear: targetTrack.releaseYear,
-            isrc: targetTrack.isrc,
-            language: targetTrack.language,
-            videoId: targetTrack.videoId,
-            mode: 'download',
-            preferredQuality:
-              prefsRef.current.downloadQuality || prefsRef.current.audioQuality || 'high',
-            trackLengthToleranceSec: toleranceSec,
-            sourceOrder: prefsRef.current.audioSourceOrder,
-            disabledSources: prefsRef.current.disabledAudioSources,
-            customAddons: prefsRef.current.customAudioAddons || [],
-            webdavSources: prefsRef.current.webdavSources || [],
-            smbSources: prefsRef.current.smbSources || [],
-            sourceConfigs: prefsRef.current.sourceConfigs || {},
-          }),
-        });
-
-        if (!res.ok) {
-          return {
-            eligible: false,
-            reason: `Audio source resolution failed (HTTP ${res.status}).`,
-          };
-        }
-
-        const payload = (await res.json()) as ResolvedPlaybackPayload;
-        return selectVerifiedDownloadCandidateFromPayload(targetTrack, payload, toleranceSec);
-      } catch (err) {
-        if (signal?.aborted) {
-          return { eligible: false, reason: 'Download resolution cancelled.' };
-        }
-        return {
-          eligible: false,
-          reason:
-            err instanceof Error && err.message
-              ? `Could not resolve downloadable source: ${err.message}`
-              : 'Could not reach the audio source resolver.',
-        };
-      }
+      return {
+        eligible: true,
+        resolvedTrack: targetTrack,
+        candidateMeta: {
+          resolvedTrackTitle: targetTrack.title,
+          resolvedTrackArtist: targetTrack.artist,
+          resolvedTrackAlbum: targetTrack.album,
+          resolvedTrackDuration: targetTrack.duration,
+          resolvedSourceId: targetTrack.sourceId || targetTrack.provider,
+          resolvedProvider: targetTrack.provider,
+        },
+      };
     },
     []
   );
@@ -4537,10 +5667,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           continue;
         }
 
-        const eligibility = checkTrackDownloadEligibility(track);
-        if (!eligibility.eligible && !eligibility.needsResolution) {
+        const eligible = canDownloadTrack(track);
+        if (!eligible) {
           restrictedCount++;
-          if (eligibility.reason) lastRestrictionReason = eligibility.reason;
+          lastRestrictionReason = 'Offline download isn\'t available for this source.';
           continue;
         }
 
@@ -4560,7 +5690,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         const qualityInfo =
-          eligibility.eligible && track.downloadUrl
+          track.downloadUrl
             ? resolveSourceDownloadUrlAndQuality(
                 track.downloadUrl,
                 track.provider,
@@ -4677,26 +5807,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         batchLabel: playlist.name,
       });
 
-      if (result.queuedCount > 0) {
-        const skippedNote =
-          result.restrictedCount > 0
-            ? ` (${result.restrictedCount} stream-only ${
-                result.restrictedCount === 1 ? 'track' : 'tracks'
-              } skipped)`
-            : '';
-        pushToast(
-          `Queued ${result.queuedCount} ${
-            result.queuedCount === 1 ? 'track' : 'tracks'
-          } from "${playlist.name}"${skippedNote}.`,
-          'success'
-        );
-      } else if (result.alreadyDownloadedCount > 0 && result.restrictedCount === 0) {
-        pushToast(`All downloadable tracks in "${playlist.name}" are already saved offline.`, 'info');
-      } else if (result.restrictedCount > 0) {
-        pushToast(
-          `Tracks in "${playlist.name}" come from stream-only sources (YouTube Music / Spotify) that do not permit offline downloading.`,
-          'info'
-        );
+      if (result.queuedCount > 0 || result.restrictedCount > 0) {
+        const summaryMsg = result.restrictedCount > 0
+          ? `${result.queuedCount} downloaded, ${result.restrictedCount} skipped (source doesn't allow downloads)`
+          : `${result.queuedCount} downloaded`;
+        pushToast(summaryMsg, result.queuedCount > 0 ? 'success' : 'info');
+      } else if (result.alreadyDownloadedCount > 0) {
+        pushToast('All tracks are already downloaded for offline listening.', 'info');
+      } else {
+        pushToast('Offline download isn\'t available for this source.', 'error');
       }
     },
     [enqueueTracksForOfflineDownload, getAccountOwnerKey, pushToast]
@@ -4713,26 +5832,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         batchId: `album_${albumTitle}`,
         batchLabel: label,
       });
-      if (result.queuedCount > 0) {
-        const skippedNote =
-          result.restrictedCount > 0
-            ? ` (${result.restrictedCount} stream-only ${
-                result.restrictedCount === 1 ? 'track' : 'tracks'
-              } skipped)`
-            : '';
-        pushToast(
-          `Queued ${result.queuedCount} ${
-            result.queuedCount === 1 ? 'track' : 'tracks'
-          } from "${albumTitle}"${skippedNote}.`,
-          'success'
-        );
-      } else if (result.alreadyDownloadedCount > 0 && result.restrictedCount === 0) {
-        pushToast(`All tracks in "${albumTitle}" are already downloaded offline.`, 'info');
-      } else if (result.restrictedCount > 0) {
-        pushToast(
-          `"${albumTitle}" uses stream-only sources that do not permit offline downloads.`,
-          'info'
-        );
+      if (result.queuedCount > 0 || result.restrictedCount > 0) {
+        const summaryMsg = result.restrictedCount > 0
+          ? `${result.queuedCount} downloaded, ${result.restrictedCount} skipped (source doesn't allow downloads)`
+          : `${result.queuedCount} downloaded`;
+        pushToast(summaryMsg, result.queuedCount > 0 ? 'success' : 'info');
+      } else if (result.alreadyDownloadedCount > 0) {
+        pushToast('All tracks are already downloaded for offline listening.', 'info');
+      } else {
+        pushToast('Offline download isn\'t available for this source.', 'error');
       }
     },
     [enqueueTracksForOfflineDownload, pushToast]
@@ -5293,9 +6401,37 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ytControllerRef.current = ctrl;
   }, []);
 
-  const handleYouTubeState = useCallback((playing: boolean) => {
-    setIsPlaying(playing);
-  }, []);
+  const handleYouTubeState = useCallback(
+    (playing: boolean) => {
+      setIsPlaying(playing);
+      if (playing) {
+        setIsResolvingPlayback(false);
+        setPlayerError(null);
+        const attemptId = playbackAttemptRef.current;
+        const timing = playbackTimingRef.current;
+        if (
+          timing &&
+          timing.attemptId === attemptId &&
+          !timing.firstPlayingLogged &&
+          timing.resolvedMs !== null
+        ) {
+          timing.firstPlayingLogged = true;
+          const now = performance.now();
+          console.log('[PlaybackTiming] Resolved URL -> First "playing" event:', {
+            trackId: timing.trackId,
+            videoId: timing.videoId,
+            title: timing.title,
+            resolvedToPlayingMs: Math.round(now - timing.resolvedMs),
+            tapToPlayingMs: Math.round(now - timing.tapMs),
+            cacheUsed: timing.cacheStatus !== 'none',
+            cacheOrigin: timing.cacheStatus,
+          });
+        }
+        confirmYoutubePlaybackStarted(attemptId);
+      }
+    },
+    [confirmYoutubePlaybackStarted]
+  );
 
   const handleYouTubeBuffering = useCallback((buffering: boolean) => {
     setIsBuffering(buffering);
@@ -5319,9 +6455,35 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const handleYouTubeError = useCallback(
     (msg: string) => {
+      failedSourceIdsRef.current.add('youtube_iframe');
+      if (resolvedSourceRef.current?.sourceId === 'youtube_iframe') {
+        audioEngine.stop();
+        spotifyPlayer.pause().catch(() => {});
+        try {
+          ytControllerRef.current?.pause();
+        } catch {
+          // Ignore
+        }
+        setActivePlaybackEngine('audio');
+        activePlaybackEngineRef.current = 'audio';
+        resolvedSourceRef.current = null;
+        setResolvedSource(null);
+        setActiveAudioInfo(null);
+        setIsPlaying(false);
+        setIsBuffering(false);
+        setIsResolvingPlayback(false);
+        setPlayerError('Could not play this track');
+        pushToast('Could not play this track', 'error');
+        console.log('[PlaybackSource] YouTube IFrame playback failed — playing nothing:', {
+          trackId: currentTrackRef.current?.id || null,
+          videoId: currentTrackRef.current?.videoId || null,
+          error: msg,
+        });
+        return;
+      }
       void triggerRuntimeFallback(msg);
     },
-    [triggerRuntimeFallback]
+    [pushToast, triggerRuntimeFallback]
   );
 
   // Synchronous account-switch cleanup: stops playback, cancels pending requests, clears previous account memory
@@ -5338,8 +6500,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
 
     // 2. Bump session generation & playback attempt token to invalidate all stale async continuations
+    clearYoutubePlaybackWatchdog();
+    clearYtmStreamUrlCache();
     accountSessionGenRef.current += 1;
     playbackAttemptRef.current += 1;
+    ytPlaybackConfirmedAttemptRef.current = 0;
+    ytFallbackInFlightAttemptRef.current = 0;
+    ytUsedCachedUrlAttemptRef.current = 0;
+    ytCacheRetriedAttemptRef.current = 0;
+    playbackTimingRef.current = null;
+    resolvedSourceRef.current = null;
+    setResolvedSource(null);
 
     // 3. Suspend and abort all in-flight download tasks for the previous account before switching
     if (prevCleanUid && downloadQueueRef.current.length > 0) {
@@ -7718,6 +8889,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       queue,
       currentIndex,
       currentTrack,
+      resolvedSource,
       isPlaying,
       isBuffering,
       isResolvingPlayback,
@@ -7931,6 +9103,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       queue,
       currentIndex,
       currentTrack,
+      resolvedSource,
       isPlaying,
       isBuffering,
       isResolvingPlayback,

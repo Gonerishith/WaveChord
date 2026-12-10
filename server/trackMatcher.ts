@@ -946,6 +946,141 @@ export function evaluateTrackMatch(
   };
 }
 
+export function extractPrimaryArtistNorm(rawArtist: string): string {
+  const cleaned = cleanArtistChannelSuffixes(rawArtist);
+  const primarySegment =
+    cleaned
+      .split(/[,&;]|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b/i)[0]
+      ?.trim() || cleaned;
+  return normalizeMatchText(primarySegment);
+}
+
+/**
+ * Strict fallback matcher for YouTube videoId tracks.
+ * Keeps a candidate ONLY if ALL four conditions hold:
+ * 1. Core title is exactly the same after removing version tags.
+ * 2. Primary artist matches.
+ * 3. Version tags are exactly the same (slowed, sped up, remix, mashup, live, acoustic, etc.).
+ * 4. Duration is within 3 seconds of the requested track.
+ */
+export function evaluateStrictFallbackMatch(
+  target: MatchTarget,
+  candidate: MatchCandidate
+): TrackMatchEvaluation {
+  const targetVer = analyzeTrackRecordingVersion(target.title, target.artist, target.album);
+  const candVer = analyzeTrackRecordingVersion(
+    candidate.title,
+    candidate.artist,
+    candidate.album
+  );
+
+  // 1. Exact core title match after removing version tags
+  if (
+    !targetVer.baseCoreTitle ||
+    !candVer.baseCoreTitle ||
+    targetVer.baseCoreTitle !== candVer.baseCoreTitle
+  ) {
+    return {
+      score: -100,
+      confidence: 0,
+      accepted: false,
+      isExactVersionMatch: false,
+      matchedBy: [],
+      rejectedReason: `Core title mismatch ("${candVer.baseCoreTitle}" !== "${targetVer.baseCoreTitle}")`,
+    };
+  }
+
+  // 2. Primary artist match
+  const targetPrimary = extractPrimaryArtistNorm(target.artist);
+  const candPrimary = extractPrimaryArtistNorm(candidate.artist);
+  const primaryArtistMatches =
+    Boolean(targetPrimary && candPrimary) &&
+    (targetPrimary === candPrimary ||
+      targetPrimary.replace(/\s+/g, '') === candPrimary.replace(/\s+/g, ''));
+
+  if (!primaryArtistMatches) {
+    return {
+      score: -100,
+      confidence: 0,
+      accepted: false,
+      isExactVersionMatch: false,
+      matchedBy: [],
+      rejectedReason: `Primary artist mismatch ("${candPrimary}" !== "${targetPrimary}")`,
+    };
+  }
+
+  // 3. Exact version tags match (slowed, sped up, remix, mashup, live, acoustic, etc.)
+  const targetTags = [...targetVer.variantTags].sort();
+  const candTags = [...candVer.variantTags].sort();
+  const versionTagsMatch =
+    targetTags.length === candTags.length &&
+    targetTags.every((t, idx) => t === candTags[idx]);
+
+  if (!versionTagsMatch) {
+    return {
+      score: -100,
+      confidence: 0,
+      accepted: false,
+      isExactVersionMatch: false,
+      matchedBy: [],
+      rejectedReason: `Version tags mismatch ([${candTags.join(', ')}] !== [${targetTags.join(', ')}])`,
+    };
+  }
+
+  // Also ensure specific version qualifiers (e.g. remixer name) match when requested
+  if (targetVer.specificQualifierTokens.length > 0) {
+    const candFullNorm = normalizeMatchText(
+      `${candidate.title} ${candidate.artist} ${candidate.album || ''}`
+    );
+    const missingQualifier = targetVer.specificQualifierTokens.find(
+      (q) => !candFullNorm.includes(q)
+    );
+    if (missingQualifier) {
+      return {
+        score: -100,
+        confidence: 0,
+        accepted: false,
+        isExactVersionMatch: false,
+        matchedBy: [],
+        rejectedReason: `Missing required version qualifier "${missingQualifier}"`,
+      };
+    }
+  }
+
+  // 4. Duration within 3 seconds of the requested track
+  const tDur = Number(target.duration || 0);
+  const cDur = Number(candidate.duration || 0);
+  if (!(tDur > 0 && cDur > 0)) {
+    return {
+      score: -100,
+      confidence: 0,
+      accepted: false,
+      isExactVersionMatch: true,
+      matchedBy: [],
+      rejectedReason: `Duration unavailable for strict 3s check (target=${tDur}s, candidate=${cDur}s)`,
+    };
+  }
+  const diffSec = Math.abs(tDur - cDur);
+  if (diffSec > 3) {
+    return {
+      score: -100,
+      confidence: 0,
+      accepted: false,
+      isExactVersionMatch: true,
+      matchedBy: [],
+      rejectedReason: `Duration difference (${diffSec}s) exceeds 3s strict limit`,
+    };
+  }
+
+  return {
+    score: 100 - diffSec,
+    confidence: 1,
+    accepted: true,
+    isExactVersionMatch: true,
+    matchedBy: ['exact_core_title', 'primary_artist', 'exact_version_tags', 'duration_within_3s'],
+  };
+}
+
 export interface MusicBrainzVerification {
   title: string;
   artist: string;

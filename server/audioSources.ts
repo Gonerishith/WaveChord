@@ -28,6 +28,7 @@ import {
 import {
   analyzeTrackRecordingVersion,
   buildVersionAwareSearchQueries,
+  evaluateStrictFallbackMatch,
   evaluateTrackMatch,
   extractCoreTrackTitle,
   extractRecordingVersions,
@@ -55,6 +56,7 @@ export interface AudioSourceResolveOptions {
   preferredQuality: AudioQualityPreference;
   sourceConfig?: Record<string, string | boolean>;
   maxDurationToleranceSec?: number;
+  strictFallback?: boolean;
 }
 
 export interface AudioSourceResolveResult {
@@ -113,6 +115,30 @@ function computeQualityScore(info: AudioStreamInfo, preferredQuality: AudioQuali
     if (info.codec === 'AAC' || info.codec === 'OPUS') score += 6;
   }
   return score;
+}
+
+/**
+ * Unambiguous audio quality rank for selecting the best passing fallback candidate.
+ * Higher is strictly better (lossless > higher bitrate lossy > lower bitrate lossy).
+ */
+export function computeAudioQualityRank(info: AudioStreamInfo): number {
+  if (info.isLossless || isLosslessCodec(info.codec)) {
+    const bitDepthBonus = (info.bitDepth || 16) * 10;
+    const sampleRateBonus = Math.round((info.sampleRateHz || 44100) / 1000);
+    return 1000 + bitDepthBonus + sampleRateBonus;
+  }
+  const kbps = info.bitrateKbps || 128;
+  const codecTie =
+    info.codec === 'OPUS'
+      ? 8
+      : info.codec === 'AAC'
+        ? 6
+        : info.codec === 'OGG'
+          ? 4
+          : info.codec === 'MP3'
+            ? 2
+            : 0;
+  return kbps * 2 + codecTie;
 }
 
 function formatQualityBadge(info: AudioStreamInfo): string {
@@ -206,18 +232,27 @@ class SaavnAudioSource implements AudioSource {
         totalFound += tracks.length;
         for (const cand of tracks) {
           if (cand.capabilities.isPreviewOnly || !cand.playbackRef) continue;
-          const evalRes = evaluateTrackMatch(
-            target,
-            {
-              title: cand.title,
-              artist: cand.artist,
-              album: cand.album,
-              duration: cand.duration,
-              releaseYear: cand.releaseYear,
-              isrc: cand.isrc,
-            },
-            { maxDurationToleranceSec: options.maxDurationToleranceSec }
-          );
+          const evalRes = options.strictFallback
+            ? evaluateStrictFallbackMatch(target, {
+                title: cand.title,
+                artist: cand.artist,
+                album: cand.album,
+                duration: cand.duration,
+                releaseYear: cand.releaseYear,
+                isrc: cand.isrc,
+              })
+            : evaluateTrackMatch(
+                target,
+                {
+                  title: cand.title,
+                  artist: cand.artist,
+                  album: cand.album,
+                  duration: cand.duration,
+                  releaseYear: cand.releaseYear,
+                  isrc: cand.isrc,
+                },
+                { maxDurationToleranceSec: options.maxDurationToleranceSec }
+              );
           if (!evalRes.accepted) {
             if (evalRes.rejectedReason && !lastRejectedReason) {
               lastRejectedReason = evalRes.rejectedReason;
@@ -357,18 +392,27 @@ class AudiusAudioSource implements AudioSource {
         totalFound += tracks.length;
         for (const cand of tracks) {
           if (!cand.playbackRef) continue;
-          const evalRes = evaluateTrackMatch(
-            target,
-            {
-              title: cand.title,
-              artist: cand.artist,
-              album: cand.album,
-              duration: cand.duration,
-              releaseYear: cand.releaseYear,
-              isrc: cand.isrc,
-            },
-            { maxDurationToleranceSec: options.maxDurationToleranceSec }
-          );
+          const evalRes = options.strictFallback
+            ? evaluateStrictFallbackMatch(target, {
+                title: cand.title,
+                artist: cand.artist,
+                album: cand.album,
+                duration: cand.duration,
+                releaseYear: cand.releaseYear,
+                isrc: cand.isrc,
+              })
+            : evaluateTrackMatch(
+                target,
+                {
+                  title: cand.title,
+                  artist: cand.artist,
+                  album: cand.album,
+                  duration: cand.duration,
+                  releaseYear: cand.releaseYear,
+                  isrc: cand.isrc,
+                },
+                { maxDurationToleranceSec: options.maxDurationToleranceSec }
+              );
           if (!evalRes.accepted) {
             if (evalRes.rejectedReason && !lastRejectedReason) {
               lastRejectedReason = evalRes.rejectedReason;
@@ -508,17 +552,25 @@ class JamendoAudioSource implements AudioSource {
         const tracks = await searchJamendo(query, 8);
         totalFound += tracks.length;
         for (const cand of tracks) {
-          const evalRes = evaluateTrackMatch(
-            target,
-            {
-              title: cand.title,
-              artist: cand.artist,
-              album: cand.album,
-              duration: cand.duration,
-              releaseYear: cand.releaseYear,
-            },
-            { maxDurationToleranceSec: options.maxDurationToleranceSec }
-          );
+          const evalRes = options.strictFallback
+            ? evaluateStrictFallbackMatch(target, {
+                title: cand.title,
+                artist: cand.artist,
+                album: cand.album,
+                duration: cand.duration,
+                releaseYear: cand.releaseYear,
+              })
+            : evaluateTrackMatch(
+                target,
+                {
+                  title: cand.title,
+                  artist: cand.artist,
+                  album: cand.album,
+                  duration: cand.duration,
+                  releaseYear: cand.releaseYear,
+                },
+                { maxDurationToleranceSec: options.maxDurationToleranceSec }
+              );
           if (!evalRes.accepted) {
             if (evalRes.rejectedReason && !lastRejectedReason) {
               lastRejectedReason = evalRes.rejectedReason;
@@ -1250,18 +1302,27 @@ class CustomAddonAudioSource implements AudioSource {
             ? Math.round(item.duration > 3600 ? item.duration / 1000 : item.duration)
             : 0;
 
-        const evalRes = evaluateTrackMatch(
-          target,
-          {
-            title,
-            artist,
-            album: typeof item.album === 'string' ? item.album : item.album?.name,
-            duration: durationSec,
-            releaseYear: item.releaseYear ? String(item.releaseYear).slice(0, 4) : undefined,
-            isrc: typeof item.isrc === 'string' ? item.isrc : undefined,
-          },
-          { maxDurationToleranceSec: options.maxDurationToleranceSec }
-        );
+        const evalRes = options.strictFallback
+          ? evaluateStrictFallbackMatch(target, {
+              title,
+              artist,
+              album: typeof item.album === 'string' ? item.album : item.album?.name,
+              duration: durationSec,
+              releaseYear: item.releaseYear ? String(item.releaseYear).slice(0, 4) : undefined,
+              isrc: typeof item.isrc === 'string' ? item.isrc : undefined,
+            })
+          : evaluateTrackMatch(
+              target,
+              {
+                title,
+                artist,
+                album: typeof item.album === 'string' ? item.album : item.album?.name,
+                duration: durationSec,
+                releaseYear: item.releaseYear ? String(item.releaseYear).slice(0, 4) : undefined,
+                isrc: typeof item.isrc === 'string' ? item.isrc : undefined,
+              },
+              { maxDurationToleranceSec: options.maxDurationToleranceSec }
+            );
         if (!evalRes.accepted) continue;
         if (!best || evalRes.score > best.evalRes.score) {
           best = { item, evalRes };
@@ -1749,15 +1810,21 @@ class WebDavAudioSource implements AudioSource {
 
       for (const entry of files) {
         const meta = parseMetadataFromWebDavEntry(entry);
-        const evalRes = evaluateTrackMatch(
-          target,
-          {
-            title: meta.title,
-            artist: meta.artist,
-            album: meta.album,
-          },
-          { maxDurationToleranceSec: options.maxDurationToleranceSec }
-        );
+        const evalRes = options.strictFallback
+          ? evaluateStrictFallbackMatch(target, {
+              title: meta.title,
+              artist: meta.artist,
+              album: meta.album,
+            })
+          : evaluateTrackMatch(
+              target,
+              {
+                title: meta.title,
+                artist: meta.artist,
+                album: meta.album,
+              },
+              { maxDurationToleranceSec: options.maxDurationToleranceSec }
+            );
         if (!evalRes.accepted) continue;
         if (!best || evalRes.score > best.evalRes.score) {
           best = { entry, meta, evalRes };
@@ -2096,19 +2163,28 @@ class SmbGatewayAudioSource implements AudioSource {
       for (const item of rawItems) {
         if (!item || typeof item !== 'object') continue;
         const itemTitle = String(item.title || item.name || '').trim();
-        const itemArtist = String(item.artist || item.artistName || target.artist).trim();
+        const itemArtist = options.strictFallback
+          ? String(item.artist || item.artistName || '').trim()
+          : String(item.artist || item.artistName || target.artist).trim();
         if (!itemTitle) continue;
         const durationSec = typeof item.duration === 'number' ? Math.round(item.duration) : undefined;
-        const evalRes = evaluateTrackMatch(
-          target,
-          {
-            title: itemTitle,
-            artist: itemArtist,
-            album: typeof item.album === 'string' ? item.album : undefined,
-            duration: durationSec,
-          },
-          { maxDurationToleranceSec: options.maxDurationToleranceSec }
-        );
+        const evalRes = options.strictFallback
+          ? evaluateStrictFallbackMatch(target, {
+              title: itemTitle,
+              artist: itemArtist,
+              album: typeof item.album === 'string' ? item.album : undefined,
+              duration: durationSec,
+            })
+          : evaluateTrackMatch(
+              target,
+              {
+                title: itemTitle,
+                artist: itemArtist,
+                album: typeof item.album === 'string' ? item.album : undefined,
+                duration: durationSec,
+              },
+              { maxDurationToleranceSec: options.maxDurationToleranceSec }
+            );
         if (!evalRes.accepted) continue;
         if (!best || evalRes.score > best.evalRes.score) {
           best = { item, evalRes };
@@ -2388,7 +2464,7 @@ export interface MultiSourceResolveRequest {
   isrc?: string;
   language?: string;
   videoId?: string;
-  mode?: 'playback' | 'download';
+  mode?: 'playback' | 'download' | 'youtube-fallback';
   preferredQuality?: AudioQualityPreference;
   trackLengthToleranceSec?: number;
   sourceOrder?: string[];
@@ -2490,8 +2566,9 @@ export async function resolvePlaybackAcrossSources(
     language: req.language,
   };
 
+  const isYoutubeFallback = req.mode === 'youtube-fallback';
   const targetVersionInfo = analyzeTrackRecordingVersion(title, artist, req.album);
-  if (!target.duration || target.duration <= 35) {
+  if (!isYoutubeFallback && (!target.duration || target.duration <= 35)) {
     const cat = await enrichTargetWithCatalog(title, artist).catch(() => null);
     if (cat?.duration) {
       target = {
@@ -2536,17 +2613,22 @@ export async function resolvePlaybackAcrossSources(
     'saavn',
     'audius',
     'jamendo',
-    'youtube_music',
+    ...(isYoutubeFallback ? [] : ['youtube_music']),
   ];
   const orderedIds = buildOrderedSourceIds(allBackendIds, req.sourceOrder).filter(
-    (id) => backendMap.has(id) && (id === 'youtube_music' || !disabledSet.has(id))
+    (id) =>
+      backendMap.has(id) &&
+      (isYoutubeFallback ? id !== 'youtube_music' && !disabledSet.has(id) : id === 'youtube_music' || !disabledSet.has(id))
   );
 
   const rawTol = Number(req.trackLengthToleranceSec);
-  const maxDurationToleranceSec =
-    Number.isFinite(rawTol) && rawTol >= 1 && rawTol <= 15 ? Math.round(rawTol) : 5;
+  const maxDurationToleranceSec = isYoutubeFallback
+    ? 3
+    : Number.isFinite(rawTol) && rawTol >= 1 && rawTol <= 15
+      ? Math.round(rawTol)
+      : 5;
 
-  // Resolve in parallel across enabled sources while strictly preserving user priority order
+  // Resolve in parallel across enabled sources
   const results = await Promise.all(
     orderedIds.map(async (id, priorityIndex) => {
       const source = backendMap.get(id)!;
@@ -2554,6 +2636,7 @@ export async function resolvePlaybackAcrossSources(
         preferredQuality,
         sourceConfig: req.sourceConfigs?.[id],
         maxDurationToleranceSec,
+        strictFallback: isYoutubeFallback,
       });
       return { source, priorityIndex, res };
     })
@@ -2575,8 +2658,71 @@ export async function resolvePlaybackAcrossSources(
     .filter((r) => Boolean(r.res.candidate))
     .map((r) => ({
       priorityIndex: r.priorityIndex,
-      candidate: r.res.candidate!,
+      latencyMs: r.res.latencyMs,
+      candidate: {
+        ...r.res.candidate!,
+        latencyMs: r.res.latencyMs,
+      },
     }));
+
+  // Strict YouTube fallback mode:
+  // Double-check every candidate against all 4 strict criteria, discard all failures,
+  // then rank passing candidates by best audio quality with fastest response as tie-breaker.
+  if (isYoutubeFallback) {
+    const strictPassing = validCandidates
+      .filter((item) => {
+        const cand = item.candidate;
+        if (cand.provider === 'youtube' || cand.track.capabilities?.audioOnly === false) {
+          return false;
+        }
+        const check = evaluateStrictFallbackMatch(target, {
+          title: cand.track.title,
+          artist: cand.track.artist,
+          album: cand.track.album,
+          duration: cand.track.duration,
+          releaseYear: cand.track.releaseYear,
+          isrc: cand.track.isrc,
+        });
+        return check.accepted;
+      })
+      .sort((a, b) => {
+        const qualityDiff =
+          computeAudioQualityRank(b.candidate.audioInfo) -
+          computeAudioQualityRank(a.candidate.audioInfo);
+        if (qualityDiff !== 0) return qualityDiff;
+        const aLatency = typeof a.latencyMs === 'number' ? a.latencyMs : Number.POSITIVE_INFINITY;
+        const bLatency = typeof b.latencyMs === 'number' ? b.latencyMs : Number.POSITIVE_INFINITY;
+        return aLatency - bLatency;
+      })
+      .map((item) => item.candidate);
+
+    if (strictPassing.length > 0) {
+      const winner = strictPassing[0];
+      return {
+        resolved: true,
+        sourceType: 'full-audio',
+        track: winner.track,
+        audioInfo: winner.audioInfo,
+        sourceId: winner.sourceId,
+        sourceName: winner.sourceName,
+        candidates: strictPassing,
+        attempts,
+        officialVideoCandidate: null,
+        qualityUpgradeAvailable: false,
+      };
+    }
+
+    return {
+      resolved: false,
+      sourceType: 'unavailable',
+      track: null,
+      audioInfo: null,
+      candidates: [],
+      attempts,
+      officialVideoCandidate: null,
+      reason: 'No fallback candidate passed strict matching.',
+    };
+  }
 
   // Separate direct full-audio sources from official video sources
   const audioCandidates = validCandidates

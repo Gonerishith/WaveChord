@@ -346,6 +346,19 @@ export interface ResolvedStreamCandidate {
   audioInfo: AudioStreamInfo;
   confidence: number;
   qualityScore: number;
+  latencyMs?: number;
+}
+
+export interface ResolvedPlaybackSource {
+  trackId: string;
+  provider: MusicProviderId;
+  sourceId: string;
+  sourceName: string;
+  playbackRef: string;
+  audioInfo?: AudioStreamInfo | null;
+  qualityScore?: number;
+  latencyMs?: number;
+  reason: string;
 }
 
 export interface TrackCapabilities {
@@ -640,6 +653,8 @@ export interface UserPreferences {
   exportCompatibleDownloads?: boolean;
   keepPlaylistsUpdated?: boolean;
   downloadLikedSongs?: boolean;
+  showYtmHistoryInRecent?: boolean;
+  showYtmLikedSongs?: boolean;
 }
 
 export interface ExploreCategory {

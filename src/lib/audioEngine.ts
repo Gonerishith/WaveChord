@@ -14,6 +14,7 @@ export interface AudioEngineCallbacks {
   onTimeUpdate: (currentTime: number, duration: number) => void;
   onEnded: () => void;
   onPlayStateChange: (isPlaying: boolean) => void;
+  onPlaying?: () => void;
   onBufferingChange?: (isBuffering: boolean) => void;
   onError: (message: string) => void;
 }
@@ -85,6 +86,7 @@ class WaveChordAudioEngine {
     el.addEventListener('playing', () => {
       if (el !== this.primaryAudio) return;
       this.callbacks?.onBufferingChange?.(false);
+      this.callbacks?.onPlaying?.();
     });
     el.addEventListener('canplay', () => {
       if (el !== this.primaryAudio) return;

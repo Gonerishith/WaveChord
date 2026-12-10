@@ -25,6 +25,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { canDownloadTrack } from '../lib/audioMetadataExport';
 import { AppIcon } from './AppIcon';
 import { Artwork } from './Artwork';
 import { MarqueeTitle } from './MarqueeTitle';
@@ -416,12 +417,14 @@ export const SongOptionsSheet: React.FC<SongOptionsSheetProps> = ({ isOpen, onCl
                   <button
                     type="button"
                     onClick={() => {
-                      if (downloading || isOfflineSaved) return;
+                      if (!canDownloadTrack(currentTrack) || downloading || isOfflineSaved) return;
                       triggerHaptic('selection');
                       void downloadTrackForOffline(currentTrack);
                     }}
-                    disabled={downloading}
-                    className="flex flex-col items-center justify-center group active:scale-95 transition-transform"
+                    disabled={downloading || !canDownloadTrack(currentTrack)}
+                    title={!canDownloadTrack(currentTrack) ? 'Offline download isn\'t available for this source.' : 'Download track'}
+                    aria-label={!canDownloadTrack(currentTrack) ? 'Offline download isn\'t available for this source.' : 'Download track'}
+                    className={`flex flex-col items-center justify-center group active:scale-95 transition-transform ${!canDownloadTrack(currentTrack) ? 'opacity-40 cursor-not-allowed' : ''}`}
                   >
                     <div className="w-[56px] h-[56px] rounded-[18px] flex items-center justify-center wc-glass-control text-white transition-all">
                       {downloading ? (

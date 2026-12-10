@@ -101,12 +101,30 @@ export function createCredentialVault<T>(options: CredentialVaultOptions = {}): 
     }
 
     if (!ephemeralKey) {
-      ephemeralKey = crypto.randomBytes(32);
-      if (!warnedAboutEphemeralKey) {
-        warnedAboutEphemeralKey = true;
-        console.warn(
-          '[CredentialVault] WAVECHORD_CREDENTIALS_ENCRYPTION_KEY is not set; using an ephemeral in-memory AES-256-GCM key for this dev session.'
-        );
+      const devKeyPath = path.join(dataDir, '.dev-vault.key');
+      try {
+        if (fs.existsSync(devKeyPath)) {
+          const hex = fs.readFileSync(devKeyPath, 'utf8').trim();
+          if (/^[0-9a-f]{64}$/i.test(hex)) {
+            ephemeralKey = Buffer.from(hex, 'hex');
+          }
+        }
+        if (!ephemeralKey) {
+          ephemeralKey = crypto.randomBytes(32);
+          fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+          fs.writeFileSync(devKeyPath, ephemeralKey.toString('hex'), {
+            encoding: 'utf8',
+            mode: 0o600,
+          });
+        }
+      } catch {
+        ephemeralKey = crypto.randomBytes(32);
+        if (!warnedAboutEphemeralKey) {
+          warnedAboutEphemeralKey = true;
+          console.warn(
+            '[CredentialVault] WAVECHORD_CREDENTIALS_ENCRYPTION_KEY is not set; using an ephemeral in-memory AES-256-GCM key for this dev session.'
+          );
+        }
       }
     }
     return ephemeralKey;

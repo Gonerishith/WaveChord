@@ -1,16 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Disc3,
+  Download,
   Edit3,
   FileAudio,
   Folder,
   FolderOpen,
+  Plus,
   ThumbsUp,
+  Upload,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
 import { AppIcon } from '../components/AppIcon';
 import { SpotifyBrandIcon } from '../components/BrandIcons';
+import { buildLibraryArtistsList } from '../lib/libraryHelpers';
+import { canTrackAttemptOfflineDownload } from '../lib/audioMetadataExport';
 import type { Track } from '../types/music';
 
 type LibraryTab = 'overview' | 'playlists' | 'liked' | 'recent' | 'local' | 'offline' | 'albums' | 'artists';
@@ -76,6 +82,11 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     savedAlbums,
     favoriteArtists,
     playlists,
+    loadingRemotePlaylistId,
+    loadingMorePlaylistId,
+    remotePlaylistErrors,
+    loadRemotePlaylistTracks,
+    loadMoreRemotePlaylistTracks,
     selectedPlaylistId,
     setSelectedPlaylistId,
     createPlaylist,
@@ -84,8 +95,16 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     removeTrackFromPlaylist,
     reorderPlaylistTracks,
     history,
+    combinedHistory,
     listeningStats,
     clearHistory,
+    ytMusicStatus,
+    ytMusicLibrary,
+    ytMusicSyncing,
+    loadingMoreLiked,
+    loadingMoreHistory,
+    loadMoreYtmLikedTracks,
+    loadMoreYtmHistoryTracks,
     localFiles,
     offlineFiles,
     storageStats,
@@ -94,8 +113,22 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     importTrackLrc,
     playTrack,
     triggerQuickSearch,
+    navigateToAlbum,
+    navigateToArtist,
     toggleSaveAlbum,
     toggleFavoriteArtist,
+    exportPlaylistsJson,
+    importPlaylistsJson,
+    downloadPlaylistForOffline,
+    togglePlaylistOfflineSubscription,
+    isPlaylistSubscribedForOffline,
+    downloadQueue,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
+    retryDownload,
+    clearCompletedAndFailedDownloads,
+    pushToast,
   } = useWaveChord();
 
   const [tab, setTab] = useState<LibraryTab>(initialTab);
@@ -107,13 +140,19 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   const [editDesc, setEditDesc] = useState('');
   const [lrcTargetId, setLrcTargetId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
+  const [visibleArtistCount, setVisibleArtistCount] = useState(24);
 
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const lrcInputRef = useRef<HTMLInputElement | null>(null);
+  const playlistJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setVisibleArtistCount(24);
+  }, [tab, user?.uid, ytMusicStatus?.activeProfile?.id]);
 
   useEffect(() => {
     let rafId = 0;
@@ -135,6 +174,22 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   }, []);
 
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId) || null;
+  const activePlaylistLoading = Boolean(
+    activePlaylist && loadingRemotePlaylistId === activePlaylist.id
+  );
+  const activePlaylistError = activePlaylist ? remotePlaylistErrors[activePlaylist.id] || null : null;
+
+  useEffect(() => {
+    if (
+      activePlaylist &&
+      activePlaylist.source === 'youtube_music' &&
+      !activePlaylist.tracksLoaded &&
+      loadingRemotePlaylistId !== activePlaylist.id &&
+      !remotePlaylistErrors[activePlaylist.id]
+    ) {
+      void loadRemotePlaylistTracks(activePlaylist.id);
+    }
+  }, [activePlaylist, loadingRemotePlaylistId, remotePlaylistErrors, loadRemotePlaylistTracks]);
 
   // Real statistics computed strictly from actual elapsed active playback telemetry
   const listeningMetrics = useMemo(() => {
@@ -215,34 +270,34 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     };
   }, [listeningStats, user]);
 
-  // Derived artist showcase from followed artists + liked/played history
-  const libraryArtists = useMemo(() => {
-    const map = new Map<string, { id: string; name: string; artwork?: string; trackCount: number }>();
-    for (const a of favoriteArtists) {
-      map.set(a.name.toLowerCase(), {
-        id: a.id,
-        name: a.name,
-        artwork: a.artwork,
-        trackCount: 1,
-      });
-    }
-    for (const t of [...likedTracks, ...history.map((h) => h.track), ...localFiles.map((f) => f.track)]) {
-      const key = t.artist.toLowerCase();
-      const existing = map.get(key);
-      if (existing) {
-        existing.trackCount += 1;
-        if (!existing.artwork && t.artwork) existing.artwork = t.artwork;
-      } else {
-        map.set(key, {
-          id: `art_${key}`,
-          name: t.artist,
-          artwork: t.artwork,
-          trackCount: 1,
-        });
-      }
-    }
-    return Array.from(map.values()).slice(0, 12);
-  }, [favoriteArtists, likedTracks, history, localFiles]);
+  // Uncapped artist list derived from followed artists, liked songs, listening history, and local audio
+  const libraryArtists = useMemo(
+    () =>
+      buildLibraryArtistsList(
+        favoriteArtists,
+        likedTracks,
+        combinedHistory,
+        localFiles.map((f) => f.track)
+      ),
+    [favoriteArtists, likedTracks, combinedHistory, localFiles]
+  );
+
+  const combinedHistoryTracks = useMemo(
+    () => combinedHistory.map((entry) => entry.track),
+    [combinedHistory]
+  );
+
+  const remoteHistoryCount = useMemo(
+    () => combinedHistory.filter((entry) => entry.source === 'youtube_music').length,
+    [combinedHistory]
+  );
+
+  const activeLikedPagination = ytMusicStatus?.connected
+    ? ytMusicLibrary?.likedPagination
+    : undefined;
+  const activeHistoryPagination = ytMusicStatus?.connected
+    ? ytMusicLibrary?.historyPagination
+    : undefined;
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -258,15 +313,15 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   const detailTabs: { id: Exclude<LibraryTab, 'overview'>; label: string; count: number }[] = [
     { id: 'playlists', label: 'Playlists', count: playlists.length },
     { id: 'liked', label: 'Liked Songs', count: likedTracks.length },
-    { id: 'recent', label: 'History', count: history.length },
+    { id: 'recent', label: 'History', count: combinedHistory.length },
     { id: 'local', label: 'Local Music', count: localFiles.length },
     { id: 'offline', label: 'Downloads', count: offlineFiles.length },
     { id: 'albums', label: 'Albums', count: savedAlbums.length },
-    { id: 'artists', label: 'Artists', count: favoriteArtists.length },
+    { id: 'artists', label: 'Artists', count: libraryArtists.length },
   ];
 
   return (
-    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen">
+    <div className="bg-white dark:bg-black text-zinc-950 dark:text-white min-h-screen overflow-x-clip">
       {/* Progressive transparent top blur surface */}
       <div
         aria-hidden="true"
@@ -335,6 +390,26 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
           }
           e.target.value = '';
           setLrcTargetId(null);
+        }}
+      />
+      <input
+        ref={playlistJsonInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={async (e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          try {
+            const count = await importPlaylistsJson(file);
+            pushToast(`Imported ${count} playlist${count === 1 ? '' : 's'} from JSON.`, 'success');
+          } catch (err) {
+            pushToast(
+              err instanceof Error ? err.message : 'Unable to import playlists JSON.',
+              'error'
+            );
+          }
         }}
       />
 
@@ -461,7 +536,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 type="button"
                 onClick={() => {
                   if (listeningMetrics.topArtist) {
-                    triggerQuickSearch(listeningMetrics.topArtist.name);
+                    navigateToArtist({ name: listeningMetrics.topArtist.name });
                   } else {
                     setActiveSection('discover');
                   }
@@ -510,7 +585,10 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 type="button"
                 onClick={() => {
                   if (listeningMetrics.topAlbum) {
-                    triggerQuickSearch(listeningMetrics.topAlbum.title);
+                    navigateToAlbum({
+                      title: listeningMetrics.topAlbum.title,
+                      artist: listeningMetrics.topAlbum.artist,
+                    });
                   } else {
                     setActiveSection('discover');
                   }
@@ -696,46 +774,67 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
 
             {/* 7. Playlists Section */}
             <section aria-label="Playlists carousel" className="space-y-3.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                   Playlists
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => setTab('playlists')}
-                  className="text-xs font-semibold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
-                >
-                  See all
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={exportPlaylistsJson}
+                    className="rounded-full bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/10 dark:hover:bg-white/15 px-3 py-1 text-xs font-semibold text-zinc-700 dark:text-zinc-200 transition-colors"
+                  >
+                    Export JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => playlistJsonInputRef.current?.click()}
+                    className="rounded-full bg-black/[0.06] hover:bg-black/[0.1] dark:bg-white/10 dark:hover:bg-white/15 px-3 py-1 text-xs font-semibold text-zinc-700 dark:text-zinc-200 transition-colors"
+                  >
+                    Import JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTab('playlists')}
+                    className="text-xs font-semibold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white ml-1"
+                  >
+                    See all
+                  </button>
+                </div>
               </div>
               <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
-                {playlists.map((pl) => (
-                  <button
-                    key={pl.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedPlaylistId(pl.id);
-                      setTab('playlists');
-                    }}
-                    className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
-                  >
-                    <div className="aspect-square w-full rounded-[14px] overflow-hidden border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
-                      <CollageArtwork
-                        tracks={pl.tracks}
-                        fallbackSrc={pl.artwork}
-                        alt={pl.name}
-                      />
-                    </div>
-                    <div>
-                      <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
-                        {pl.name}
-                      </p>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
-                        {user?.displayName || 'Personal'} · {pl.tracks.length} {pl.tracks.length === 1 ? 'track' : 'tracks'}
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                {playlists.map((pl) => {
+                  const displayCount =
+                    pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
+                  const ownerLabel = pl.ownerName || user?.displayName || 'Personal';
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedPlaylistId(pl.id);
+                        setTab('playlists');
+                      }}
+                      className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
+                    >
+                      <div className="aspect-square w-full rounded-[14px] overflow-hidden border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
+                        <CollageArtwork
+                          tracks={pl.tracks}
+                          fallbackSrc={pl.artwork}
+                          alt={pl.name}
+                        />
+                      </div>
+                      <div>
+                        <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
+                          {pl.name}
+                        </p>
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
+                          {ownerLabel} · {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
 
                 {/* Liked Music Playlist Tile */}
                 <button
@@ -779,11 +878,11 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   </button>
                 </div>
                 <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
-                  {libraryArtists.map((artist) => (
+                  {libraryArtists.slice(0, 12).map((artist) => (
                     <button
                       key={artist.id}
                       type="button"
-                      onClick={() => triggerQuickSearch(artist.name)}
+                      onClick={() => navigateToArtist({ name: artist.name, artwork: artist.artwork })}
                       className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                     >
                       <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-[#f4f4f7] dark:bg-zinc-900 border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
@@ -799,7 +898,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           {artist.name}
                         </p>
                         <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5">
-                          {artist.trackCount} {artist.trackCount === 1 ? 'song' : 'songs'}
+                          {artist.trackCount > 0
+                            ? `${artist.trackCount} ${artist.trackCount === 1 ? 'song' : 'songs'}`
+                            : 'Following'}
                         </p>
                       </div>
                     </button>
@@ -819,7 +920,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     <button
                       key={sub.id}
                       type="button"
-                      onClick={() => triggerQuickSearch(sub.name)}
+                      onClick={() => navigateToArtist({ name: sub.name, artwork: sub.artwork })}
                       className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                     >
                       <div className="aspect-square w-full rounded-[14px] overflow-hidden bg-[#f4f4f7] dark:bg-zinc-900 border border-black/[0.07] dark:border-white/10 group-hover:scale-[1.02] transition-transform">
@@ -835,7 +936,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           {sub.name}
                         </p>
                         <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5">
-                          {sub.followerCount ? `${(sub.followerCount / 1000).toFixed(1)}K subscribers` : 'Verified Creator'}
+                          {typeof sub.followerCount === 'number' && sub.followerCount > 0
+                            ? `${(sub.followerCount / 1000).toFixed(1)}K subscribers`
+                            : 'Subscribed'}
                         </p>
                       </div>
                     </button>
@@ -873,6 +976,38 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             {/* PLAYLISTS TAB */}
             {tab === 'playlists' && (
               <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {!creating && (
+                      <button
+                        type="button"
+                        onClick={() => setCreating(true)}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-3.5 py-2 text-xs font-bold transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        New Playlist
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={exportPlaylistsJson}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3.5 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Export JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => playlistJsonInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3.5 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Import JSON
+                    </button>
+                  </div>
+                </div>
                 {creating && (
                   <form
                     onSubmit={handleCreatePlaylist}
@@ -919,7 +1054,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 )}
 
                 {activePlaylist ? (
-                  <div className="space-y-5">
+                  <div className="space-y-5 min-w-0 max-w-full">
                     <button
                       type="button"
                       onClick={() => setSelectedPlaylistId(null)}
@@ -928,7 +1063,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       &larr; All playlists
                     </button>
 
-                    <div className="flex flex-col sm:flex-row items-start sm:items-end gap-5 rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-5">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-end gap-5 rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-5 overflow-hidden max-w-full">
                       <div className="w-28 h-28 shrink-0">
                         <CollageArtwork
                           tracks={activePlaylist.tracks}
@@ -936,7 +1071,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           alt={activePlaylist.name}
                         />
                       </div>
-                      <div className="flex-1 min-w-0 space-y-2">
+                      <div className="w-full max-w-full flex-1 min-w-0 space-y-2">
                         {editingPl === activePlaylist.id ? (
                           <div className="space-y-2">
                             <input
@@ -974,12 +1109,26 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           </div>
                         ) : (
                           <>
-                            <h2 className="font-display text-2xl font-bold text-zinc-950 dark:text-white truncate">
+                            <h2 className="w-full font-display text-2xl font-bold text-zinc-950 dark:text-white truncate">
                               {activePlaylist.name}
                             </h2>
-                            <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                              {activePlaylist.description || 'Custom WaveChord playlist'} ·{' '}
-                              <span className="tabular-nums">{activePlaylist.tracks.length} tracks</span>
+                            <p className="w-full text-sm text-zinc-600 dark:text-zinc-400 break-words [overflow-wrap:anywhere]">
+                              {activePlaylist.source === 'youtube_music'
+                                ? [activePlaylist.ownerName || 'YouTube Music', activePlaylist.description]
+                                    .filter(Boolean)
+                                    .join(' · ')
+                                : activePlaylist.description || 'Custom WaveChord playlist'}{' '}
+                              ·{' '}
+                              <span className="tabular-nums">
+                                {(activePlaylist.tracks.length > 0
+                                  ? activePlaylist.tracks.length
+                                  : activePlaylist.trackCount ?? 0)}{' '}
+                                {(activePlaylist.tracks.length > 0
+                                  ? activePlaylist.tracks.length
+                                  : activePlaylist.trackCount ?? 0) === 1
+                                  ? 'track'
+                                  : 'tracks'}
+                              </span>
                             </p>
                             <div className="flex flex-wrap items-center gap-2 pt-2">
                               {activePlaylist.tracks[0] && (
@@ -992,33 +1141,87 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                                   Play All
                                 </button>
                               )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingPl(activePlaylist.id);
-                                  setEditName(activePlaylist.name);
-                                  setEditDesc(activePlaylist.description);
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3 py-2 text-xs font-medium text-zinc-900 dark:text-white hover:bg-black/[0.06] dark:hover:bg-white/10"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                Rename
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => deletePlaylist(activePlaylist.id)}
-                                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
-                              >
-                                <AppIcon name="remove" className="w-3.5 h-3.5" />
-                                Delete
-                              </button>
+                              {activePlaylist.tracks.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => void downloadPlaylistForOffline(activePlaylist)}
+                                  className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3 py-2 text-xs font-medium text-zinc-900 dark:text-white hover:bg-black/[0.06] dark:hover:bg-white/10"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  Download Playlist
+                                </button>
+                              )}
+                              {activePlaylist.tracks.some((t) => canTrackAttemptOfflineDownload(t)) && (
+                                <button
+                                  type="button"
+                                  onClick={() => void togglePlaylistOfflineSubscription(activePlaylist.id)}
+                                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
+                                    isPlaylistSubscribedForOffline(activePlaylist.id)
+                                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                      : 'border-black/15 dark:border-white/14 text-zinc-900 dark:text-white hover:bg-black/[0.06] dark:hover:bg-white/10'
+                                  }`}
+                                >
+                                  <AppIcon
+                                    name={isPlaylistSubscribedForOffline(activePlaylist.id) ? 'downloaded' : 'download'}
+                                    className="w-3.5 h-3.5"
+                                  />
+                                  {isPlaylistSubscribedForOffline(activePlaylist.id)
+                                    ? 'Auto-Update Offline: On'
+                                    : 'Auto-Update Offline'}
+                                </button>
+                              )}
+                              {!activePlaylist.readOnly && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPl(activePlaylist.id);
+                                      setEditName(activePlaylist.name);
+                                      setEditDesc(activePlaylist.description);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3 py-2 text-xs font-medium text-zinc-900 dark:text-white hover:bg-black/[0.06] dark:hover:bg-white/10"
+                                  >
+                                    <Edit3 className="w-3.5 h-3.5" />
+                                    Rename
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => deletePlaylist(activePlaylist.id)}
+                                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                                  >
+                                    <AppIcon name="remove" className="w-3.5 h-3.5" />
+                                    Delete
+                                  </button>
+                                </>
+                              )}
                             </div>
                           </>
                         )}
                       </div>
                     </div>
 
-                    {activePlaylist.tracks.length === 0 ? (
+                    {activePlaylistLoading && activePlaylist.tracks.length === 0 ? (
+                      <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-10 text-center space-y-2">
+                        <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto animate-pulse" />
+                        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                          Loading playlist tracks from YouTube Music...
+                        </p>
+                      </div>
+                    ) : activePlaylistError && activePlaylist.tracks.length === 0 ? (
+                      <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-10 text-center space-y-3">
+                        <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                          {activePlaylistError}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => void loadRemotePlaylistTracks(activePlaylist.id, true)}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-black/15 dark:border-white/14 px-3.5 py-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+                        >
+                          Try again
+                        </button>
+                      </div>
+                    ) : activePlaylist.tracks.length === 0 ? (
                       <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-10 text-center space-y-2">
                         <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
                         <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
@@ -1026,51 +1229,82 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         </p>
                       </div>
                     ) : (
-                      <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
-                        {activePlaylist.tracks.map((track, idx) => (
-                          <TrackRow
-                            key={track.id}
-                            track={track}
-                            index={idx}
-                            contextQueue={activePlaylist.tracks}
-                            onMoveUp={
-                              idx > 0
-                                ? () => reorderPlaylistTracks(activePlaylist.id, idx, idx - 1)
-                                : undefined
-                            }
-                            onMoveDown={
-                              idx < activePlaylist.tracks.length - 1
-                                ? () => reorderPlaylistTracks(activePlaylist.id, idx, idx + 1)
-                                : undefined
-                            }
-                            onRemove={() => removeTrackFromPlaylist(activePlaylist.id, track.id)}
-                          />
-                        ))}
+                      <div className="space-y-3">
+                        <div className="w-full min-w-0 overflow-hidden rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
+                          {activePlaylist.tracks.map((track, idx) => (
+                            <TrackRow
+                              key={track.id}
+                              track={track}
+                              index={idx}
+                              contextQueue={activePlaylist.tracks}
+                              onMoveUp={
+                                !activePlaylist.readOnly && idx > 0
+                                  ? () => reorderPlaylistTracks(activePlaylist.id, idx, idx - 1)
+                                  : undefined
+                              }
+                              onMoveDown={
+                                !activePlaylist.readOnly && idx < activePlaylist.tracks.length - 1
+                                  ? () => reorderPlaylistTracks(activePlaylist.id, idx, idx + 1)
+                                  : undefined
+                              }
+                              onRemove={
+                                !activePlaylist.readOnly
+                                  ? () => removeTrackFromPlaylist(activePlaylist.id, track.id)
+                                  : undefined
+                              }
+                            />
+                          ))}
+                        </div>
+                        {activePlaylist.source === 'youtube_music' &&
+                          activePlaylist.hasMore &&
+                          activePlaylist.nextContinuation && (
+                            <div className="flex justify-center pt-1">
+                              <button
+                                type="button"
+                                disabled={loadingMorePlaylistId === activePlaylist.id}
+                                onClick={() => void loadMoreRemotePlaylistTracks(activePlaylist.id)}
+                                className="rounded-xl border border-black/15 dark:border-white/14 px-4 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors disabled:opacity-50"
+                              >
+                                {loadingMorePlaylistId === activePlaylist.id
+                                  ? 'Loading more tracks...'
+                                  : 'Load more tracks'}
+                              </button>
+                            </div>
+                          )}
+                        {activePlaylist.incompleteReason && (
+                          <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                            {activePlaylist.incompleteReason}
+                          </p>
+                        )}
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                    {playlists.map((pl) => (
-                      <button
-                        key={pl.id}
-                        type="button"
-                        onClick={() => setSelectedPlaylistId(pl.id)}
-                        className="group text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
-                      >
-                        <div className="aspect-square w-full overflow-hidden rounded-xl">
-                          <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
-                            {pl.name}
-                          </p>
-                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
-                            {pl.tracks.length} tracks
-                          </p>
-                        </div>
-                      </button>
-                    ))}
+                    {playlists.map((pl) => {
+                      const displayCount =
+                        pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
+                      return (
+                        <button
+                          key={pl.id}
+                          type="button"
+                          onClick={() => setSelectedPlaylistId(pl.id)}
+                          className="group min-w-0 overflow-hidden text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
+                        >
+                          <div className="aspect-square w-full overflow-hidden rounded-xl">
+                            <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
+                              {pl.name}
+                            </p>
+                            <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
+                              {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1098,10 +1332,29 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No liked songs yet</p>
                   </div>
                 ) : (
-                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
-                    {likedTracks.map((t, idx) => (
-                      <TrackRow key={t.id} track={t} index={idx} contextQueue={likedTracks} />
-                    ))}
+                  <div className="space-y-3">
+                    <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
+                      {likedTracks.map((t, idx) => (
+                        <TrackRow key={t.id} track={t} index={idx} contextQueue={likedTracks} />
+                      ))}
+                    </div>
+                    {activeLikedPagination?.hasMore && activeLikedPagination.nextContinuation && (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          disabled={loadingMoreLiked}
+                          onClick={() => void loadMoreYtmLikedTracks()}
+                          className="rounded-xl border border-black/15 dark:border-white/14 px-4 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors disabled:opacity-50"
+                        >
+                          {loadingMoreLiked ? 'Loading more liked songs...' : 'Load more liked songs'}
+                        </button>
+                      </div>
+                    )}
+                    {activeLikedPagination?.incompleteReason && (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                        {activeLikedPagination.incompleteReason}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1110,33 +1363,63 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             {/* RECENT HISTORY TAB */}
             {tab === 'recent' && (
               <div className="space-y-4">
-                {history.length > 0 && (
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">{history.length} played tracks</p>
-                    <button
-                      type="button"
-                      onClick={clearHistory}
-                      className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
-                    >
-                      Clear listening history
-                    </button>
+                {combinedHistory.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
+                      {combinedHistory.length} {combinedHistory.length === 1 ? 'played track' : 'played tracks'}
+                      {remoteHistoryCount > 0 && (
+                        <span>
+                          {' '}
+                          · {history.length} on device · {remoteHistoryCount} YouTube Music
+                        </span>
+                      )}
+                    </p>
+                    {history.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearHistory}
+                        className="text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
+                      >
+                        Clear listening history
+                      </button>
+                    )}
                   </div>
                 )}
-                {history.length === 0 ? (
+                {combinedHistory.length === 0 ? (
                   <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-12 text-center space-y-2">
                     <AppIcon name="history" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
                     <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No listening history yet</p>
                   </div>
                 ) : (
-                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
-                    {history.map(({ track }, idx) => (
-                      <TrackRow
-                        key={`${track.id}_${idx}`}
-                        track={track}
-                        index={idx}
-                        contextQueue={history.map((h) => h.track)}
-                      />
-                    ))}
+                  <div className="space-y-3">
+                    <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-2 divide-y divide-black/[0.06] dark:divide-white/10">
+                      {combinedHistory.map((entry, idx) => (
+                        <div key={entry.eventId} data-history-source={entry.source}>
+                          <TrackRow
+                            track={entry.track}
+                            index={idx}
+                            contextQueue={combinedHistoryTracks}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    {activeHistoryPagination?.hasMore && activeHistoryPagination.nextContinuation && (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          disabled={loadingMoreHistory}
+                          onClick={() => void loadMoreYtmHistoryTracks()}
+                          className="rounded-xl border border-black/15 dark:border-white/14 px-4 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors disabled:opacity-50"
+                        >
+                          {loadingMoreHistory ? 'Loading more history...' : 'Load more history'}
+                        </button>
+                      </div>
+                    )}
+                    {activeHistoryPagination?.incompleteReason && (
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center">
+                        {activeHistoryPagination.incompleteReason}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -1207,6 +1490,115 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             {/* OFFLINE DOWNLOADS TAB */}
             {tab === 'offline' && (
               <div className="space-y-4">
+                {downloadQueue.some((t) => t.status !== 'completed' && t.status !== 'cancelled') && (
+                  <div className="rounded-2xl bg-[#f4f4f7]/90 dark:bg-zinc-950/90 border border-black/[0.07] dark:border-white/10 p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+                        Download Queue
+                      </p>
+                      {downloadQueue.some(
+                        (t) => t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled'
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={clearCompletedAndFailedDownloads}
+                          className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
+                        >
+                          Clear finished
+                        </button>
+                      )}
+                    </div>
+                    <div className="divide-y divide-black/[0.06] dark:divide-white/10">
+                      {downloadQueue
+                        .filter((t) => t.status !== 'completed' && t.status !== 'cancelled')
+                        .map((task) => (
+                          <div key={task.trackId} className="py-2.5 space-y-1.5">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">
+                                  {task.track.title}
+                                </p>
+                                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                                  {task.track.artist}
+                                  {task.actualQualityLabel ? ` · ${task.actualQualityLabel}` : ''}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {task.status === 'downloading' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => pauseDownload(task.trackId)}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-medium border border-black/15 dark:border-white/14 text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                                  >
+                                    Pause
+                                  </button>
+                                )}
+                                {task.status === 'paused' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => resumeDownload(task.trackId)}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-medium border border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                                  >
+                                    Resume
+                                  </button>
+                                )}
+                                {task.status === 'failed' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => retryDownload(task.trackId)}
+                                    className="px-2.5 py-1 rounded-lg text-xs font-medium border border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                                  >
+                                    Retry
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => cancelDownload(task.trackId)}
+                                  className="px-2.5 py-1 rounded-lg text-xs font-medium border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                            {(task.status === 'downloading' || task.status === 'paused' || task.status === 'queued') && (
+                              <div className="space-y-1">
+                                <div className="h-1.5 w-full rounded-full bg-black/[0.08] dark:bg-white/[0.08] overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all duration-200 ${
+                                      task.status === 'paused' ? 'bg-amber-500' : 'bg-[#1ed760]'
+                                    }`}
+                                    style={{ width: `${Math.max(2, task.progressPct || 0)}%` }}
+                                  />
+                                </div>
+                                <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                                  <span>
+                                    {task.status === 'queued'
+                                      ? 'Queued'
+                                      : task.status === 'paused'
+                                      ? `Paused at ${task.progressPct}%`
+                                      : `Downloading · ${task.progressPct}%`}
+                                  </span>
+                                  <span>
+                                    {task.totalBytes && task.totalBytes > 0
+                                      ? `${formatBytes(task.receivedBytes)} / ${formatBytes(task.totalBytes)}`
+                                      : task.receivedBytes > 0
+                                      ? formatBytes(task.receivedBytes)
+                                      : ''}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
+                            {task.status === 'failed' && task.errorMessage && (
+                              <p className="text-xs text-rose-600 dark:text-rose-400">
+                                {task.errorMessage}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                )}
+
                 {offlineFiles.length > 0 && (
                   <div className="flex items-center justify-between">
                     <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
@@ -1244,27 +1636,122 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               </div>
             )}
 
+            {/* ALBUMS TAB */}
+            {tab === 'albums' && (
+              <div className="space-y-4">
+                {ytMusicSyncing && savedAlbums.length === 0 ? (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div
+                        key={i}
+                        className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 animate-pulse"
+                      >
+                        <div className="aspect-square w-full rounded-xl bg-zinc-200 dark:bg-zinc-800" />
+                        <div className="space-y-1.5">
+                          <div className="h-3.5 w-3/4 rounded bg-zinc-200 dark:bg-zinc-800" />
+                          <div className="h-3 w-1/2 rounded bg-zinc-200 dark:bg-zinc-800" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : savedAlbums.length === 0 ? (
+                  <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-12 text-center space-y-2">
+                    <Disc3 className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No saved albums yet</p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 max-w-md mx-auto">
+                      {ytMusicStatus?.connected &&
+                      ytMusicLibrary?.collectionSupport?.savedAlbums === 'empty_or_unsupported'
+                        ? ytMusicLibrary.collectionSupport.note ||
+                          'Albums saved in WaveChord appear here. YouTube Music TV sign-in may not expose saved albums.'
+                        : 'Save albums from search or artist pages to keep them in your library.'}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                    {savedAlbums.map((album) => (
+                      <button
+                        key={album.id}
+                        type="button"
+                        onClick={() =>
+                          navigateToAlbum({
+                            title: album.title,
+                            artist: album.artist,
+                            artwork: album.artwork,
+                          })
+                        }
+                        className="group min-w-0 overflow-hidden text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
+                      >
+                        <div className="aspect-square w-full overflow-hidden rounded-xl bg-zinc-200 dark:bg-zinc-900">
+                          <Artwork
+                            src={album.artwork}
+                            alt={album.title}
+                            className="w-full h-full"
+                            rounded="rounded-xl"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
+                            {album.title}
+                          </p>
+                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
+                            {album.artist}
+                            {album.releaseYear ? ` · ${album.releaseYear}` : ''}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* ARTISTS TAB */}
             {tab === 'artists' && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                {libraryArtists.map((artist) => (
-                  <button
-                    key={artist.id}
-                    type="button"
-                    onClick={() => triggerQuickSearch(artist.name)}
-                    className="group text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
-                  >
-                    <div className="aspect-square w-full overflow-hidden rounded-xl bg-zinc-200 dark:bg-zinc-900">
-                      <Artwork src={artist.artwork} alt={artist.name} className="w-full h-full" rounded="rounded-xl" />
+              <div className="space-y-4">
+                {libraryArtists.length === 0 ? (
+                  <div className="rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/12 p-12 text-center space-y-2">
+                    <AppIcon name="account" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No artists in your library yet</p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                      {libraryArtists.slice(0, visibleArtistCount).map((artist) => (
+                        <button
+                          key={artist.id}
+                          type="button"
+                          onClick={() => navigateToArtist({ name: artist.name, artwork: artist.artwork })}
+                          className="group min-w-0 overflow-hidden text-left rounded-2xl bg-[#f4f4f7] dark:bg-zinc-900/80 border border-black/[0.07] dark:border-white/10 p-3.5 space-y-3 hover:border-black/20 dark:hover:border-white/30 transition-colors"
+                        >
+                          <div className="aspect-square w-full overflow-hidden rounded-xl bg-zinc-200 dark:bg-zinc-900">
+                            <Artwork src={artist.artwork} alt={artist.name} className="w-full h-full" rounded="rounded-xl" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{artist.name}</p>
+                            <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
+                              {artist.trackCount > 0
+                                ? `${artist.trackCount} ${artist.trackCount === 1 ? 'song' : 'songs'}`
+                                : typeof artist.followerCount === 'number' && artist.followerCount > 0
+                                ? `${(artist.followerCount / 1000).toFixed(1)}K subscribers`
+                                : 'Following'}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{artist.name}</p>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
-                        {artist.trackCount} songs
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                    {visibleArtistCount < libraryArtists.length && (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setVisibleArtistCount((prev) => prev + 24)}
+                          className="rounded-xl border border-black/15 dark:border-white/14 px-4 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.06] dark:hover:bg-white/10 transition-colors"
+                        >
+                          Show more artists ({libraryArtists.length - visibleArtistCount} remaining)
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             )}
           </div>

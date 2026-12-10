@@ -61,14 +61,14 @@ export const ProfileMenuModal: React.FC<ProfileMenuModalProps> = ({ isOpen, onCl
             )}
             <div className="min-w-0 flex-1">
               <p className="font-display text-base font-bold truncate">
-                {user?.displayName || (user ? 'Google Account' : 'Guest Listener')}
+                {user?.displayName || 'WaveChord Listener'}
               </p>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-                {user?.email || 'Listening locally in IndexedDB mode'}
+                {user?.email || 'Not signed in'}
               </p>
               <span className="inline-flex items-center gap-1.5 mt-2 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                 <AppIcon name="check-circle" className="w-3.5 h-3.5 shrink-0" />
-                {user ? 'Active Session · Synced' : 'Guest Mode Active'}
+                {user ? 'Signed in with Google' : 'Not signed in'}
               </span>
             </div>
           </div>
@@ -86,7 +86,7 @@ export const ProfileMenuModal: React.FC<ProfileMenuModalProps> = ({ isOpen, onCl
                   className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors text-left"
                 >
                   <LogOut className="w-4 h-4" />
-                  Sign Out
+                  Sign out
                 </button>
               ) : (
                 <button
@@ -98,21 +98,9 @@ export const ProfileMenuModal: React.FC<ProfileMenuModalProps> = ({ isOpen, onCl
                   style={{ backgroundColor: 'var(--wc-accent)', color: 'var(--wc-accent-fg)' }}
                   className="w-full flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-xs font-semibold shadow-md"
                 >
-                  Sign In with Google Account
+                  Sign in with Google
                 </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  setAuthModalOpen(true);
-                }}
-                className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-white/10 transition-colors text-left"
-              >
-                <AppIcon name="collaborative-playlist" className="w-4 h-4" />
-                Switch or Add Google Account
-              </button>
             </div>
 
             <div className="pt-3 space-y-1.5">

@@ -11,6 +11,7 @@ import { DEFAULT_LYRICS_PROVIDER_ORDER } from './src/lib/lyricsProviders.ts';
 import type { LyricsProviderId } from './src/types/music.ts';
 import {
   buildHomeFeed,
+  decryptSaavnMediaUrl,
   getAlbumDetails,
   getArtistDetails,
   getProviderStatuses,
@@ -20,22 +21,16 @@ import {
 import {
   getSourceRegistryDescriptors,
   resolvePlaybackAcrossSources,
+  testSmbGatewayConnection,
   testWebDavConnection,
   validateAddonManifest,
 } from './server/audioSources.ts';
-import { resolveStreamTicket, safeFetch } from './server/netSecurity.ts';
-import { getInnertubeUpNextTracks } from './server/innertube.ts';
+import { registerStreamTicket, resolveStreamTicket, safeFetch } from './server/netSecurity.ts';
 import {
-  createYtmSessionFromGoogleToken,
-  createYouTubeOAuthUrl,
-  disconnectYouTubeMusic,
-  exchangeAndroidYouTubeCallback,
-  getYouTubeMusicAuthStatus,
-  handleYouTubeOAuthCallback,
-  renderYouTubeCallbackHtml,
-  switchYouTubeMusicProfile,
-  syncYouTubeMusicLibrary,
-} from './server/youtubeOAuth.ts';
+  getVerifiedUidFromRequest,
+  optionalFirebaseAuth,
+  requireFirebaseAuth,
+} from './server/firebaseAuth.ts';
 import {
   getExploreCategories,
   getExploreCategoryDetail,
@@ -71,7 +66,27 @@ import {
   submitLastFmScrobble,
   submitListenBrainzScrobble,
 } from './server/integrations.ts';
-import type { AudioQualityPreference, CustomAddonConfig, WebDavSourceConfig } from './src/types/music.ts';
+import type {
+  AudioQualityPreference,
+  CustomAddonConfig,
+  SmbSourceConfig,
+  WebDavSourceConfig,
+} from './src/types/music.ts';
+import {
+  getInnertubeAuthStatus,
+  getInnertubeHomeFeed,
+  getInnertubeLibraryPage,
+  getInnertubePlaylistDetails,
+  getInnertubeUpNextTracks,
+  initInnertubeAuthOnBoot,
+  logoutInnertube,
+  resolveInnertubeAudioStream,
+  searchInnertubeSongs,
+  selectInnertubeProfile,
+  startInnertubeDeviceLogin,
+  syncInnertubeLibrary,
+  validateContinuationToken,
+} from './server/innertube.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -91,6 +106,17 @@ async function startServer() {
     message: { error: 'Too many requests. Please wait a moment and try again.' },
   });
 
+  const ytmPaginationLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 35,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+      ok: false,
+      error: 'Too many pagination requests. Please wait a moment before loading more items.',
+    },
+  });
+
   app.use('/api', apiLimiter);
 
   // Health & Provider Status (boolean config flags only — never exposes secret values)
@@ -98,6 +124,48 @@ async function startServer() {
     res.json({
       providers: getProviderStatuses(),
       timestamp: Date.now(),
+    });
+  });
+
+  // Official public origin configuration for Listen Together invitation URLs
+  app.get('/api/listen-together/config', (req, res) => {
+    const normalizePublicOrigin = (raw?: string): string | null => {
+      if (!raw) return null;
+      try {
+        const parsed = new URL(raw.trim());
+        if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+        const host = parsed.hostname.toLowerCase();
+        if (
+          host === 'localhost' ||
+          host === '127.0.0.1' ||
+          host === '0.0.0.0' ||
+          host.endsWith('.local') ||
+          host.includes('bitchord')
+        ) {
+          return null;
+        }
+        return parsed.origin;
+      } catch {
+        return null;
+      }
+    };
+
+    const fromEnv =
+      normalizePublicOrigin(process.env.PUBLIC_APP_URL) ||
+      normalizePublicOrigin(process.env.APP_URL);
+
+    let fromHeaders: string | null = null;
+    if (!fromEnv) {
+      const forwardedHost = req.get('x-forwarded-host')?.split(',')[0].trim();
+      const rawHost = forwardedHost || req.get('host') || '';
+      const proto = req.get('x-forwarded-proto')?.split(',')[0].trim() || req.protocol || 'https';
+      if (rawHost) {
+        fromHeaders = normalizePublicOrigin(`${proto}://${rawHost}`);
+      }
+    }
+
+    res.json({
+      appUrl: fromEnv || fromHeaders || null,
     });
   });
 
@@ -158,45 +226,10 @@ async function startServer() {
         page,
       });
 
-      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
-      if (spotifySession && (filter === 'all' || filter === 'songs')) {
-        const spTracks = await searchSpotifyTracks(
-          q,
-          spotifySession.accessToken,
-          spotifySession.profile.isPremium,
-          6
-        ).catch(() => []);
-        if (spTracks.length > 0) {
-          const existingKeys = new Set(
-            results.tracks.map((t) => `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`)
-          );
-          const uniqueSp = spTracks.filter(
-            (t) => !existingKeys.has(`${t.title.toLowerCase()}::${t.artist.toLowerCase()}`)
-          );
-          results.tracks = [...results.tracks, ...uniqueSp];
-        }
-      }
-
       res.json(results);
     } catch (err) {
       console.error('[GET /api/search] Error:', err);
       res.status(502).json({ error: 'Search providers failed to respond. Please try again.' });
-    }
-  });
-
-  // YouTube Music Innertube Up Next Radio Endpoint
-  app.get('/api/radio/upnext', async (req, res) => {
-    try {
-      const videoId = typeof req.query.videoId === 'string' ? req.query.videoId.trim().slice(0, 32) : '';
-      if (!videoId || !/^[a-zA-Z0-9_-]{6,20}$/.test(videoId)) {
-        res.status(400).json({ error: 'Valid seed videoId is required for Up Next radio.' });
-        return;
-      }
-      const tracks = await getInnertubeUpNextTracks(videoId);
-      res.json({ tracks });
-    } catch (err) {
-      console.error('[GET /api/radio/upnext] Error:', err);
-      res.status(502).json({ error: 'Unable to load YouTube Music radio queue right now.' });
     }
   });
 
@@ -297,7 +330,7 @@ async function startServer() {
     const originHeader = req.get('origin');
     const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
     const hasCustomHeader = Boolean(
-      req.get('x-wc-account') || req.get('x-spotify-session') || req.get('x-ytmusic-session')
+      req.get('authorization') || req.get('x-spotify-session')
     );
     if (originHeader && expectedHost) {
       try {
@@ -315,13 +348,465 @@ async function startServer() {
   };
 
   app.use('/api/spotify', verifySameOriginMutation);
-  app.use('/api/ytmusic', verifySameOriginMutation);
   app.use('/api/integrations', verifySameOriginMutation);
+  app.use('/api/ytm', verifySameOriginMutation);
 
-  // Optional Official Spotify OAuth & API Endpoints
-  app.get('/api/spotify/status', async (req, res) => {
+  // Restore saved YouTube Music (InnerTube) backend sessions on boot
+  void initInnertubeAuthOnBoot().catch((err) => {
+    console.warn('[Server] InnerTube boot session restore skipped:', err);
+  });
+
+  // ==========================================================================
+  // Backend-Only YouTube Music (InnerTube) TV Device-Code Auth & API Routes
+  // ==========================================================================
+
+  app.get('/api/ytm/status', requireFirebaseAuth, async (req, res) => {
+    try {
+      const ownerKey = req.verifiedUid!;
+      const status = await getInnertubeAuthStatus(ownerKey);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(status);
+    } catch (err) {
+      console.error('[GET /api/ytm/status] Error:', err);
+      res.status(502).json({
+        connected: false,
+        authPending: false,
+        verificationUrl: null,
+        userCode: null,
+        profile: null,
+        profiles: [],
+        activeProfileId: null,
+        lastError: 'Unable to check YouTube Music session status.',
+        expiresAt: null,
+        updatedAt: Date.now(),
+      });
+    }
+  });
+
+  app.post('/api/ytm/login/start', requireFirebaseAuth, async (req, res) => {
+    const ownerKey = req.verifiedUid!;
+    try {
+      const result = await startInnertubeDeviceLogin(ownerKey);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.status(result.ok ? 200 : 502).json(result);
+    } catch (err) {
+      console.error('[POST /api/ytm/login/start] Error:', err);
+      const status = await getInnertubeAuthStatus(ownerKey).catch(() => ({
+        connected: false,
+        authPending: false,
+        verificationUrl: null,
+        userCode: null,
+        profile: null,
+        profiles: [],
+        activeProfileId: null,
+        lastError: 'Unable to start YouTube Music TV device login.',
+        expiresAt: null,
+        updatedAt: Date.now(),
+      }));
+      res.status(502).json({
+        ok: false,
+        connected: false,
+        authPending: false,
+        verification_url: 'https://www.google.com/device',
+        user_code: null,
+        expires_in: 1800,
+        interval: 5,
+        error: 'Unable to start YouTube Music TV device login right now.',
+        status,
+      });
+    }
+  });
+
+  app.post('/api/ytm/profile/select', requireFirebaseAuth, async (req, res) => {
+    try {
+      const ownerKey = req.verifiedUid!;
+      const profileId =
+        typeof req.body?.profileId === 'string' ? req.body.profileId.trim().slice(0, 160) : '';
+      if (!profileId) {
+        res.status(400).json({ error: 'profileId is required.' });
+        return;
+      }
+      const status = await selectInnertubeProfile(ownerKey, profileId);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(status);
+    } catch (err) {
+      console.error('[POST /api/ytm/profile/select] Error:', err);
+      res.status(502).json({ error: 'Unable to switch YouTube Music profile.' });
+    }
+  });
+
+  const handleYtmLogout = async (req: express.Request, res: express.Response) => {
+    try {
+      const ownerKey = req.verifiedUid!;
+      const status = await logoutInnertube(ownerKey);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(status);
+    } catch (err) {
+      console.error('[POST /api/ytm/logout] Error:', err);
+      res.status(502).json({ error: 'Unable to disconnect YouTube Music session.' });
+    }
+  };
+
+  app.post('/api/ytm/logout', requireFirebaseAuth, handleYtmLogout);
+  app.post('/api/ytm/disconnect', requireFirebaseAuth, handleYtmLogout);
+
+  app.get('/api/ytm/search', async (req, res) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 120) : '';
+      if (!q) {
+        res.json({ tracks: [] });
+        return;
+      }
+      const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 12;
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(30, Math.floor(rawLimit))) : 12;
+      const tracks = await searchInnertubeSongs(q, limit);
+      res.json({ tracks });
+    } catch (err) {
+      console.error('[GET /api/ytm/search] Error:', err);
+      res.status(502).json({ tracks: [], error: 'Unable to search YouTube Music right now.' });
+    }
+  });
+
+  app.get('/api/ytm/home', optionalFirebaseAuth, async (req, res) => {
+    try {
+      const ownerKey = getVerifiedUidFromRequest(req);
+      const feed = await getInnertubeHomeFeed(ownerKey);
+      if (ownerKey) {
+        res.setHeader('Cache-Control', 'private, no-store');
+      }
+      res.json(feed);
+    } catch (err) {
+      console.error('[GET /api/ytm/home] Error:', err);
+      res.status(502).json({ sections: [], songs: [] });
+    }
+  });
+
+  const handleYtmLibrarySync = async (req: express.Request, res: express.Response) => {
+    try {
+      const ownerKey = req.verifiedUid!;
+      const library = await syncInnertubeLibrary(ownerKey);
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(library);
+    } catch (err: any) {
+      const msg = err instanceof Error ? err.message : String(err || '');
+      const isUnauth =
+        msg.toLowerCase().includes('connect youtube music first') ||
+        msg.toLowerCase().includes('not signed in') ||
+        msg.toLowerCase().includes('401');
+      if (isUnauth) {
+        res.status(401).json({
+          ok: false,
+          expired: true,
+          error: msg || 'YouTube Music is not connected.',
+        });
+        return;
+      }
+      console.error('[/api/ytm/library] Error:', err);
+      res.status(502).json({
+        ok: false,
+        error: 'Unable to synchronize YouTube Music library right now.',
+      });
+    }
+  };
+
+  app.get('/api/ytm/library', requireFirebaseAuth, handleYtmLibrarySync);
+  app.post('/api/ytm/sync', requireFirebaseAuth, handleYtmLibrarySync);
+
+  app.get(
+    '/api/ytm/library/page',
+    requireFirebaseAuth,
+    ytmPaginationLimiter,
+    async (req, res) => {
+      try {
+        const ownerKey = req.verifiedUid!;
+        const rawSection = typeof req.query.section === 'string' ? req.query.section.trim() : '';
+        if (rawSection !== 'liked' && rawSection !== 'history') {
+          res.status(400).json({ ok: false, error: 'Invalid library section.' });
+          return;
+        }
+        const continuation = validateContinuationToken(req.query.continuation);
+        if (!continuation) {
+          res.status(400).json({ ok: false, error: 'Valid continuation token is required.' });
+          return;
+        }
+        const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+        const limit =
+          rawLimit !== undefined && Number.isFinite(rawLimit)
+            ? Math.max(10, Math.min(200, Math.floor(rawLimit)))
+            : undefined;
+
+        const result = await getInnertubeLibraryPage(ownerKey, rawSection, continuation, { limit });
+        res.setHeader('Cache-Control', 'private, no-store');
+
+        if (!result.ok) {
+          const statusCode = result.expired
+            ? 401
+            : result.status && result.status >= 400 && result.status < 600
+            ? result.status
+            : 502;
+          res.status(statusCode).json({
+            ok: false,
+            expired: Boolean(result.expired),
+            error: result.error || 'Unable to load additional library items.',
+          });
+          return;
+        }
+
+        res.json({
+          ok: true,
+          section: result.section,
+          tracks: result.tracks,
+          hasMore: result.hasMore,
+          nextContinuation: result.nextContinuation,
+          incompleteReason: result.incompleteReason,
+        });
+      } catch (err) {
+        console.error('[GET /api/ytm/library/page] Error:', err);
+        res.status(502).json({
+          ok: false,
+          error: 'Unable to load additional YouTube Music library items right now.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/ytm/playlist/:playlistId',
+    requireFirebaseAuth,
+    ytmPaginationLimiter,
+    async (req, res) => {
+      try {
+        const ownerKey = req.verifiedUid!;
+        const rawId =
+          typeof req.params.playlistId === 'string' ? req.params.playlistId.trim().slice(0, 128) : '';
+        if (!rawId) {
+          res.status(400).json({ ok: false, error: 'Playlist ID is required.' });
+          return;
+        }
+        const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 150;
+        const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(250, Math.floor(rawLimit))) : 150;
+        const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+        const rawContinuation =
+          typeof req.query.continuation === 'string' ? req.query.continuation.trim() : '';
+        let continuation: string | null = null;
+        if (rawContinuation) {
+          continuation = validateContinuationToken(rawContinuation);
+          if (!continuation) {
+            res.status(400).json({ ok: false, error: 'Invalid continuation token.' });
+            return;
+          }
+        }
+
+        const result = await getInnertubePlaylistDetails(rawId, ownerKey, {
+          limit,
+          continuation,
+          forceRefresh,
+        });
+        res.setHeader('Cache-Control', 'private, no-store');
+
+        if (!result.ok || !result.detail) {
+          const statusCode = result.expired
+            ? 401
+            : result.status && result.status >= 400 && result.status < 600
+            ? result.status
+            : 404;
+          res.status(statusCode).json({
+            ok: false,
+            expired: Boolean(result.expired),
+            clientType: result.clientType,
+            error: result.error || 'Unable to load YouTube Music playlist tracks.',
+          });
+          return;
+        }
+
+        res.json(result.detail);
+      } catch (err) {
+        console.error('[GET /api/ytm/playlist/:playlistId] Error:', err);
+        res.status(502).json({
+          ok: false,
+          error: 'Unable to load YouTube Music playlist right now.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/ytm/upnext/:videoId', async (req, res) => {
+    try {
+      const videoId = typeof req.params.videoId === 'string' ? req.params.videoId.trim().slice(0, 32) : '';
+      if (!videoId) {
+        res.json({ tracks: [] });
+        return;
+      }
+      const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 12;
+      const limit = Number.isFinite(rawLimit) ? Math.max(1, Math.min(25, Math.floor(rawLimit))) : 12;
+      const tracks = await getInnertubeUpNextTracks(videoId, limit);
+      res.json({ tracks });
+    } catch (err) {
+      console.error('[GET /api/ytm/upnext/:videoId] Error:', err);
+      res.status(502).json({ tracks: [] });
+    }
+  });
+
+  app.get('/api/ytm/resolve/:videoId', optionalFirebaseAuth, async (req, res) => {
+    try {
+      const ownerKey = getVerifiedUidFromRequest(req);
+      const rawId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
+      const cleanId = rawId.replace(/^ytm:/i, '').trim();
+      if (!/^[a-zA-Z0-9_-]{8,16}$/.test(cleanId)) {
+        res.status(400).json({ ok: false, error: 'Invalid YouTube video ID.' });
+        return;
+      }
+      const resolved = await resolveInnertubeAudioStream(cleanId, ownerKey);
+      res.setHeader('Cache-Control', 'private, no-store');
+      if (!resolved.ok || !resolved.url) {
+        res.status(404).json({
+          ok: false,
+          error: resolved.error || 'No playable audio stream found for this track.',
+        });
+        return;
+      }
+      const ticket = registerStreamTicket({
+        targetUrl: resolved.url,
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+          Accept: '*/*',
+          Referer: 'https://music.youtube.com/',
+          Origin: 'https://music.youtube.com',
+        },
+        allowDownload: true,
+        sourceId: `ytm:${cleanId}`,
+      });
+      res.json({
+        ok: true,
+        url: `/api/ytm/stream/${encodeURIComponent(cleanId)}?ticket=${encodeURIComponent(ticket)}`,
+        codec: resolved.codec || 'OPUS',
+        container: resolved.container || 'WEBM',
+        bitrateKbps: resolved.bitrateKbps || 160,
+        sampleRateHz: resolved.sampleRateHz || 48000,
+        channels: resolved.channels || 2,
+        mimeType: resolved.mimeType || 'audio/webm',
+        clientUsed: resolved.clientUsed,
+        deciphered: resolved.deciphered,
+      });
+    } catch (err) {
+      console.error('[GET /api/ytm/resolve/:videoId] Error:', err);
+      res.status(502).json({
+        ok: false,
+        error: 'Unable to resolve YouTube Music audio stream right now.',
+      });
+    }
+  });
+
+  app.get('/api/ytm/stream/:videoId', async (req, res) => {
+    try {
+      const rawId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
+      const cleanId = rawId.replace(/^ytm:/i, '').trim();
+      if (!/^[a-zA-Z0-9_-]{8,16}$/.test(cleanId)) {
+        res.status(400).json({ error: 'Invalid YouTube video ID.' });
+        return;
+      }
+
+      let targetUrl: string | null = null;
+      let fallbackMimeType = 'audio/webm';
+      const ticketToken = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+
+      if (ticketToken) {
+        const ticketEntry = resolveStreamTicket(ticketToken);
+        if (!ticketEntry || ticketEntry.sourceId !== `ytm:${cleanId}`) {
+          res.status(403).json({ error: 'Invalid or expired audio stream ticket.' });
+          return;
+        }
+        targetUrl = ticketEntry.targetUrl;
+      } else {
+        // Without a signed stream ticket, strictly use unauthenticated public catalog resolution
+        const resolved = await resolveInnertubeAudioStream(cleanId, null);
+        if (!resolved.ok || !resolved.url) {
+          res.status(404).json({
+            error: resolved.error || 'Playable audio stream unavailable for this track.',
+          });
+          return;
+        }
+        targetUrl = resolved.url;
+        if (resolved.mimeType) {
+          fallbackMimeType = resolved.mimeType.split(';')[0].trim();
+        }
+      }
+
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: '*/*',
+        Referer: 'https://music.youtube.com/',
+        Origin: 'https://music.youtube.com',
+      };
+      const rangeHeader = req.headers.range;
+      if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
+        upstreamHeaders.Range = rangeHeader.trim();
+      }
+
+      const upstream = await fetch(targetUrl, {
+        method: 'GET',
+        headers: upstreamHeaders,
+      });
+
+      if (!upstream.ok && upstream.status !== 206) {
+        res.status(upstream.status === 401 || upstream.status === 403 ? 403 : 502).json({
+          error: `Upstream YouTube audio stream returned HTTP ${upstream.status}.`,
+        });
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || fallbackMimeType;
+      const contentLength = upstream.headers.get('content-length');
+      const contentRange = upstream.headers.get('content-range');
+      const acceptRanges = upstream.headers.get('accept-ranges') || 'bytes';
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', acceptRanges);
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.setHeader('Cache-Control', 'private, no-store');
+
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+
+      const reader = upstream.body.getReader();
+      req.on('close', () => {
+        reader.cancel().catch(() => {});
+      });
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          res.end();
+          break;
+        }
+        if (value) {
+          const ok = res.write(Buffer.from(value));
+          if (!ok) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+      }
+    } catch (err) {
+      console.error('[GET /api/ytm/stream/:videoId] Error:', err);
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Unable to stream YouTube Music audio.' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  // Optional Official Spotify OAuth & API Endpoints (Protected by Verified Firebase Auth)
+  app.get('/api/spotify/status', requireFirebaseAuth, async (req, res) => {
     try {
       const status = await getSpotifyConnectionStatus(req);
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json(status);
     } catch (err) {
       console.error('[GET /api/spotify/status] Error:', err);
@@ -336,16 +821,17 @@ async function startServer() {
     }
   });
 
-  app.get('/api/spotify/auth/url', (req, res) => {
+  app.get('/api/spotify/auth/url', requireFirebaseAuth, (req, res) => {
     const authData = createSpotifyAuthUrl(req);
     if (!authData.ok) {
       res.status(400).json(authData);
       return;
     }
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(authData);
   });
 
-  app.post('/api/spotify/auth/exchange', async (req, res) => {
+  app.post('/api/spotify/auth/exchange', requireFirebaseAuth, async (req, res) => {
     try {
       const result = await exchangeAndroidSpotifyCallback(req, {
         code: typeof req.body?.code === 'string' ? req.body.code : undefined,
@@ -358,6 +844,7 @@ async function startServer() {
         return;
       }
       setSessionCookie(req, res, 'wc_spotify_session', result.sessionId, 2592000);
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json({
         ok: true,
         sessionToken: result.sessionId,
@@ -397,13 +884,13 @@ async function startServer() {
   app.get('/auth/spotify/callback', spotifyCallbackHandler);
   app.get('/auth/spotify/callback/', spotifyCallbackHandler);
 
-  app.post('/api/spotify/disconnect', (req, res) => {
+  app.post('/api/spotify/disconnect', requireFirebaseAuth, (req, res) => {
     disconnectSpotifySession(req);
     setSessionCookie(req, res, 'wc_spotify_session', '', 0);
     res.json({ ok: true });
   });
 
-  app.get('/api/spotify/token', async (req, res) => {
+  app.get('/api/spotify/token', requireFirebaseAuth, async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
       res.status(401).json({ error: 'Spotify account is not connected.' });
@@ -416,6 +903,7 @@ async function startServer() {
       });
       return;
     }
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       accessToken: session.accessToken,
       expiresAt: session.expiresAt,
@@ -423,7 +911,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/spotify/search', async (req, res) => {
+  app.get('/api/spotify/search', requireFirebaseAuth, async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
       res.status(401).json({ error: 'Spotify account is not connected.' });
@@ -438,7 +926,7 @@ async function startServer() {
     res.json({ tracks });
   });
 
-  app.post('/api/spotify/sync', async (req, res) => {
+  app.post('/api/spotify/sync', requireFirebaseAuth, async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
       res.status(401).json({ expired: true, error: 'Spotify account is not connected.' });
@@ -457,13 +945,14 @@ async function startServer() {
         });
         return;
       }
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json(result.library);
     } catch {
       res.status(502).json({ error: 'Unable to synchronize Spotify library right now.' });
     }
   });
 
-  app.get('/api/spotify/playlists', async (req, res) => {
+  app.get('/api/spotify/playlists', requireFirebaseAuth, async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
       res.status(401).json({ error: 'Spotify account is not connected.' });
@@ -471,6 +960,7 @@ async function startServer() {
     }
     try {
       const playlists = await getSpotifyPlaylists(session.accessToken, session.profile.isPremium);
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json({ playlists });
     } catch (err: any) {
       if (err?.status === 401) {
@@ -483,7 +973,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/spotify/playlists/:id', async (req, res) => {
+  app.get('/api/spotify/playlists/:id', requireFirebaseAuth, async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
       res.status(401).json({ error: 'Spotify account is not connected.' });
@@ -495,6 +985,7 @@ async function startServer() {
         session.accessToken,
         session.profile.isPremium
       );
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json({ tracks });
     } catch (err: any) {
       if (err?.status === 401) {
@@ -507,7 +998,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/spotify/saved-tracks', async (req, res) => {
+  app.get('/api/spotify/saved-tracks', requireFirebaseAuth, async (req, res) => {
     const session = await getSpotifySessionFromRequest(req);
     if (!session) {
       res.status(401).json({ error: 'Spotify account is not connected.' });
@@ -515,6 +1006,7 @@ async function startServer() {
     }
     try {
       const tracks = await getSpotifySavedTracks(session.accessToken, session.profile.isPremium, 50);
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json({ tracks });
     } catch (err: any) {
       if (err?.status === 401) {
@@ -527,165 +1019,13 @@ async function startServer() {
     }
   });
 
-  // One-Click YouTube Music Google OAuth & YouTube Data API v3 Library Sync
-  app.get('/api/ytmusic/status', async (req, res) => {
-    try {
-      const status = await getYouTubeMusicAuthStatus(req);
-      res.json(status);
-    } catch (err) {
-      console.error('[GET /api/ytmusic/status] Error:', err);
-      res.status(502).json({
-        connected: false,
-        authPending: false,
-        deviceCode: null,
-        activeProfile: null,
-        availableProfiles: [],
-        supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
-        error: 'Unable to check YouTube Music account status.',
-      });
-    }
-  });
-
-  app.get('/api/ytmusic/auth/url', (req, res) => {
-    const authData = createYouTubeOAuthUrl(req);
-    res.json(authData);
-  });
-
-  const youtubeCallbackHandler = async (req: express.Request, res: express.Response) => {
-    try {
-      const result = await handleYouTubeOAuthCallback({
-        code: typeof req.query.code === 'string' ? req.query.code : undefined,
-        state: typeof req.query.state === 'string' ? req.query.state : undefined,
-        error: typeof req.query.error === 'string' ? req.query.error : undefined,
-      });
-
-      if (result.ok && result.sessionId) {
-        setSessionCookie(req, res, 'wc_ytm_session', result.sessionId, 2592000);
-      }
-
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.status(result.ok ? 200 : 400).send(renderYouTubeCallbackHtml(result));
-    } catch (err) {
-      console.error('[GET /auth/youtube/callback] Error:', err);
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.status(500).send(
-        renderYouTubeCallbackHtml({
-          ok: false,
-          error: 'Google authorization failed due to an unexpected server error.',
-        })
-      );
-    }
-  };
-
-  app.get('/auth/youtube/callback', youtubeCallbackHandler);
-  app.get('/auth/youtube/callback/', youtubeCallbackHandler);
-
-  app.post('/api/ytmusic/auth/exchange', async (req, res) => {
-    try {
-      const result = await exchangeAndroidYouTubeCallback(req, {
-        code: typeof req.body?.code === 'string' ? req.body.code : undefined,
-        state: typeof req.body?.state === 'string' ? req.body.state : undefined,
-        codeVerifier: typeof req.body?.codeVerifier === 'string' ? req.body.codeVerifier : undefined,
-        redirectUri: typeof req.body?.redirectUri === 'string' ? req.body.redirectUri : undefined,
-      });
-      if (!result.ok || !result.sessionId) {
-        res.status(400).json({ ok: false, error: result.error || 'Google authorization failed.' });
-        return;
-      }
-      setSessionCookie(req, res, 'wc_ytm_session', result.sessionId, 2592000);
-      res.json({
-        ok: true,
-        sessionToken: result.sessionId,
-        activeProfile: result.activeProfile,
-        availableProfiles: result.availableProfiles,
-        apiNotice: result.apiNotice,
-      });
-    } catch {
-      res.status(502).json({ ok: false, error: 'Unable to complete YouTube Music sign-in.' });
-    }
-  });
-
-  app.post('/api/ytmusic/auth/google-token', async (req, res) => {
-    try {
-      const accessToken =
-        typeof req.body?.accessToken === 'string' ? req.body.accessToken.trim().slice(0, 2048) : '';
-      if (!accessToken) {
-        res.status(400).json({ error: 'Valid Google OAuth access token is required.' });
-        return;
-      }
-      const result = await createYtmSessionFromGoogleToken(req, {
-        accessToken,
-        displayName:
-          typeof req.body?.displayName === 'string' ? req.body.displayName.trim().slice(0, 120) : undefined,
-        email: typeof req.body?.email === 'string' ? req.body.email.trim().slice(0, 200) : undefined,
-        photoURL:
-          typeof req.body?.photoURL === 'string' ? req.body.photoURL.trim().slice(0, 1000) : undefined,
-        expiresIn: typeof req.body?.expiresIn === 'number' ? req.body.expiresIn : undefined,
-      });
-      if (!result.ok || !result.sessionId) {
-        res.status(401).json(result.status);
-        return;
-      }
-      setSessionCookie(req, res, 'wc_ytm_session', result.sessionId, 2592000);
-      res.json({
-        sessionToken: result.sessionId,
-        status: result.status,
-      });
-    } catch (err) {
-      console.error('[POST /api/ytmusic/auth/google-token] Error:', err);
-      res.status(502).json({ error: 'Unable to authorize YouTube Music session right now.' });
-    }
-  });
-
-  app.post('/api/ytmusic/auth/profile', async (req, res) => {
-    try {
-      const profileId =
-        typeof req.body?.profileId === 'string' ? req.body.profileId.trim().slice(0, 120) : undefined;
-      const status = await switchYouTubeMusicProfile(req, profileId);
-      res.json(status);
-    } catch (err) {
-      console.error('[POST /api/ytmusic/auth/profile] Error:', err);
-      res.status(502).json({ error: 'Unable to switch YouTube Music profile.' });
-    }
-  });
-
-  app.post('/api/ytmusic/auth/disconnect', async (req, res) => {
-    try {
-      const status = await disconnectYouTubeMusic(req);
-      setSessionCookie(req, res, 'wc_ytm_session', '', 0);
-      res.json(status);
-    } catch (err) {
-      console.error('[POST /api/ytmusic/auth/disconnect] Error:', err);
-      res.status(502).json({ error: 'Unable to disconnect YouTube Music account.' });
-    }
-  });
-
-  app.post('/api/ytmusic/library', async (req, res) => {
-    try {
-      const result = await syncYouTubeMusicLibrary(req);
-      if (!result.ok || !result.library) {
-        if (result.expired) {
-          setSessionCookie(req, res, 'wc_ytm_session', '', 0);
-        }
-        res.status(401).json({
-          expired: Boolean(result.expired),
-          error: result.error || 'Sign in to YouTube Music to synchronize your library.',
-        });
-        return;
-      }
-      res.json(result.library);
-    } catch (err) {
-      console.error('[POST /api/ytmusic/library] Error:', err);
-      res.status(502).json({ error: 'Unable to synchronize YouTube Music library right now.' });
-    }
-  });
-
-  // ListenBrainz, Last.fm & Discord Integrations (Cookie-Backed Sessions, Zero Client Secrets)
-  app.get('/api/integrations/listenbrainz/status', (req, res) => {
+  // ListenBrainz, Last.fm & Discord Integrations (Verified Firebase Auth + Cookie-Backed Sessions)
+  app.get('/api/integrations/listenbrainz/status', requireFirebaseAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(getListenBrainzStatus(req));
   });
 
-  app.post('/api/integrations/listenbrainz/validate', async (req, res) => {
+  app.post('/api/integrations/listenbrainz/validate', requireFirebaseAuth, async (req, res) => {
     try {
       const token = typeof req.body?.token === 'string' ? req.body.token : '';
       const result = await connectListenBrainzSession(req, res, token);
@@ -699,12 +1039,12 @@ async function startServer() {
     }
   });
 
-  app.post('/api/integrations/listenbrainz/disconnect', (req, res) => {
+  app.post('/api/integrations/listenbrainz/disconnect', requireFirebaseAuth, (req, res) => {
     disconnectListenBrainzSession(req, res);
     res.json({ ok: true, connected: false });
   });
 
-  app.post('/api/integrations/listenbrainz/scrobble', async (req, res) => {
+  app.post('/api/integrations/listenbrainz/scrobble', requireFirebaseAuth, async (req, res) => {
     try {
       const title = typeof req.body?.title === 'string' ? req.body.title : '';
       const artist = typeof req.body?.artist === 'string' ? req.body.artist : '';
@@ -728,16 +1068,18 @@ async function startServer() {
   });
 
   // Last.fm Official Web Authentication & Scrobbling
-  app.get('/api/integrations/lastfm/status', (req, res) => {
+  app.get('/api/integrations/lastfm/status', requireFirebaseAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(getLastFmStatus(req));
   });
 
-  app.get('/api/integrations/lastfm/auth/url', (req, res) => {
+  app.get('/api/integrations/lastfm/auth/url', requireFirebaseAuth, (req, res) => {
     const authData = createLastFmAuthUrl(req, res);
     if (!authData.ok) {
       res.status(400).json(authData);
       return;
     }
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(authData);
   });
 
@@ -754,12 +1096,12 @@ async function startServer() {
   app.get('/auth/lastfm/callback', lastFmCallbackHandler);
   app.get('/auth/lastfm/callback/', lastFmCallbackHandler);
 
-  app.post('/api/integrations/lastfm/disconnect', (req, res) => {
+  app.post('/api/integrations/lastfm/disconnect', requireFirebaseAuth, (req, res) => {
     disconnectLastFmSession(req, res);
     res.json({ ok: true, connected: false });
   });
 
-  app.post('/api/integrations/lastfm/scrobble', async (req, res) => {
+  app.post('/api/integrations/lastfm/scrobble', requireFirebaseAuth, async (req, res) => {
     try {
       const title = typeof req.body?.title === 'string' ? req.body.title : '';
       const artist = typeof req.body?.artist === 'string' ? req.body.artist : '';
@@ -783,16 +1125,18 @@ async function startServer() {
   });
 
   // Discord Official OAuth2
-  app.get('/api/integrations/discord/status', (req, res) => {
+  app.get('/api/integrations/discord/status', requireFirebaseAuth, (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(getDiscordStatus(req));
   });
 
-  app.get('/api/integrations/discord/auth/url', (req, res) => {
+  app.get('/api/integrations/discord/auth/url', requireFirebaseAuth, (req, res) => {
     const authData = createDiscordAuthUrl(req, res);
     if (!authData.ok) {
       res.status(400).json(authData);
       return;
     }
+    res.setHeader('Cache-Control', 'private, no-store');
     res.json(authData);
   });
 
@@ -809,12 +1153,12 @@ async function startServer() {
   app.get('/auth/discord/callback', discordCallbackHandler);
   app.get('/auth/discord/callback/', discordCallbackHandler);
 
-  app.post('/api/integrations/discord/disconnect', (req, res) => {
+  app.post('/api/integrations/discord/disconnect', requireFirebaseAuth, (req, res) => {
     disconnectDiscordSession(req, res);
     res.json({ ok: true, connected: false });
   });
 
-  // Audio Source Registry & Live Health Checks (BitChord Multi-Source Architecture)
+  // Audio Source Registry & Live Health Checks
   app.post('/api/sources/registry', async (req, res) => {
     try {
       const body = req.body || {};
@@ -830,18 +1174,20 @@ async function startServer() {
       const webdavSources = Array.isArray(body.webdavSources)
         ? (body.webdavSources as WebDavSourceConfig[]).slice(0, 6)
         : [];
+      const smbSources = Array.isArray(body.smbSources)
+        ? (body.smbSources as SmbSourceConfig[]).slice(0, 6)
+        : [];
       const refresh = Boolean(body.refresh);
       const localTrackCount = typeof body.localTrackCount === 'number' ? Math.max(0, Math.floor(body.localTrackCount)) : 0;
-      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
 
       const sources = await getSourceRegistryDescriptors({
         sourceOrder,
         disabledSources,
         customAddons,
         webdavSources,
+        smbSources,
         refresh,
         localTrackCount,
-        spotifySession,
       });
       res.json({ sources, timestamp: Date.now() });
     } catch (err) {
@@ -850,7 +1196,7 @@ async function startServer() {
     }
   });
 
-  // Validate Custom BitChord-Compatible Audio Addon Manifest (SSRF-Protected)
+  // Validate Custom Compatible Audio Addon Manifest (SSRF-Protected)
   app.post('/api/sources/addons/validate', async (req, res) => {
     try {
       const body = req.body || {};
@@ -912,7 +1258,55 @@ async function startServer() {
     }
   });
 
-  // Multi-Source Audio Playback Resolver (POST with source order, addons, WebDAV, failover exclusions)
+  // Test SMB Share via User-Controlled HTTPS Gateway (No Direct Raw LAN Proxying)
+  app.post('/api/sources/smb/test', async (req, res) => {
+    try {
+      const body = req.body || {};
+      const host = typeof body.host === 'string' ? body.host.trim().slice(0, 256) : '';
+      const port =
+        typeof body.port === 'number' && Number.isFinite(body.port)
+          ? Math.max(1, Math.min(65535, Math.floor(body.port)))
+          : 445;
+      const shareName = typeof body.shareName === 'string' ? body.shareName.trim().slice(0, 128) : '';
+      const folderPath = typeof body.folderPath === 'string' ? body.folderPath.trim().slice(0, 256) : '';
+      const username = typeof body.username === 'string' ? body.username.trim().slice(0, 128) : undefined;
+      const password = typeof body.password === 'string' ? body.password.slice(0, 256) : undefined;
+      const gatewayUrl = typeof body.gatewayUrl === 'string' ? body.gatewayUrl.trim().slice(0, 1024) : undefined;
+
+      if (!host || !shareName) {
+        res.status(400).json({
+          ok: false,
+          health: 'invalid_manifest',
+          message: 'SMB host and share name are required.',
+        });
+        return;
+      }
+
+      const result = await testSmbGatewayConnection({
+        id: 'smb_test',
+        name: `${host}/${shareName}`,
+        host,
+        port,
+        shareName,
+        folderPath,
+        username,
+        password,
+        gatewayUrl,
+        allowDownloads: true,
+        addedAt: Date.now(),
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      console.error('[POST /api/sources/smb/test] Error:', err);
+      res.status(502).json({
+        ok: false,
+        health: 'unavailable',
+        message: 'Unable to test SMB gateway connection right now.',
+      });
+    }
+  });
+
+  // Multi-Source Audio Playback Resolver (POST with source order, addons, WebDAV, SMB, tolerance, failover)
   app.post('/api/playback/resolve', async (req, res) => {
     try {
       const body = req.body || {};
@@ -927,8 +1321,11 @@ async function startServer() {
       const preferredQuality: AudioQualityPreference = allowedQualities.has(body.preferredQuality)
         ? body.preferredQuality
         : 'high';
-
-      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
+      const rawTolerance = Number(body.trackLengthToleranceSec);
+      const trackLengthToleranceSec =
+        Number.isFinite(rawTolerance) && rawTolerance >= 1 && rawTolerance <= 15
+          ? Math.round(rawTolerance)
+          : 5;
 
       const payload = await resolvePlaybackAcrossSources({
         title,
@@ -939,7 +1336,9 @@ async function startServer() {
         isrc: typeof body.isrc === 'string' ? body.isrc.trim().slice(0, 24) : undefined,
         language: typeof body.language === 'string' ? body.language.trim().slice(0, 40) : undefined,
         videoId: typeof body.videoId === 'string' ? body.videoId.trim().slice(0, 32) : undefined,
+        mode: body.mode === 'download' ? 'download' : 'playback',
         preferredQuality,
+        trackLengthToleranceSec,
         sourceOrder: Array.isArray(body.sourceOrder)
           ? body.sourceOrder.filter((s: unknown): s is string => typeof s === 'string').slice(0, 30)
           : undefined,
@@ -955,9 +1354,11 @@ async function startServer() {
         webdavSources: Array.isArray(body.webdavSources)
           ? (body.webdavSources as WebDavSourceConfig[]).slice(0, 6)
           : [],
+        smbSources: Array.isArray(body.smbSources)
+          ? (body.smbSources as SmbSourceConfig[]).slice(0, 6)
+          : [],
         sourceConfigs:
           body.sourceConfigs && typeof body.sourceConfigs === 'object' ? body.sourceConfigs : undefined,
-        spotifySession,
       });
 
       res.json(payload);
@@ -989,7 +1390,6 @@ async function startServer() {
         return;
       }
 
-      const spotifySession = await getSpotifySessionFromRequest(req).catch(() => null);
       const payload = await resolvePlaybackAcrossSources({
         title,
         artist,
@@ -998,7 +1398,6 @@ async function startServer() {
         language,
         isrc,
         videoId,
-        spotifySession,
       });
       res.json(payload);
     } catch (err) {
@@ -1226,46 +1625,253 @@ async function startServer() {
     }
   });
 
-  // SSRF-Protected Proxy for Explicitly Downloadable Licensed Audio (Audius / Jamendo)
+  // SSRF-Protected Proxy for Explicitly Downloadable Licensed Audio (Saavn / Audius / Jamendo / Permitted Custom Sources)
   app.get('/api/offline/download', async (req, res) => {
     try {
       const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-      if (!rawUrl || !isAllowedDownloadUrl(rawUrl)) {
-        res.status(403).json({ error: 'Offline download is only permitted for explicitly licensed Audius or Jamendo audio streams.' });
-        return;
+      const requestedQuality =
+        req.query.quality === 'standard' || req.query.quality === 'lossless'
+          ? req.query.quality
+          : 'high';
+
+      let targetUrl = rawUrl;
+      let extraHeaders: Record<string, string> = {};
+      let qualityLabel = '320 kbps';
+      let codec = 'MP3';
+      let bitrate = 320;
+      let isLossless = false;
+
+      // Support ephemeral ticket-backed custom sources ONLY when allowDownload is explicitly true
+      if (rawUrl.startsWith('/api/sources/stream-proxy?')) {
+        const ticketParam = new URL(rawUrl, 'http://localhost').searchParams.get('ticket') || '';
+        const ticketEntry = resolveStreamTicket(ticketParam);
+        if (!ticketEntry || !ticketEntry.allowDownload) {
+          res.status(403).json({
+            error: 'Offline download is not permitted for this stream ticket.',
+          });
+          return;
+        }
+        targetUrl = ticketEntry.targetUrl;
+        extraHeaders = { ...ticketEntry.headers };
+        if (/\.flac(\?|$)/i.test(targetUrl)) {
+          codec = 'FLAC';
+          bitrate = 950;
+          isLossless = true;
+          qualityLabel = 'FLAC Lossless';
+        } else if (/\.wav(\?|$)/i.test(targetUrl)) {
+          codec = 'WAV';
+          bitrate = 1411;
+          isLossless = true;
+          qualityLabel = 'WAV Lossless';
+        }
+      } else {
+        if (!rawUrl || !isAllowedDownloadUrl(rawUrl)) {
+          res.status(403).json({
+            error:
+              'Offline download is only permitted for explicitly licensed catalog streams (JioSaavn, Audius, Jamendo).',
+          });
+          return;
+        }
+
+        // Apply genuine source-provided quality variants without falsifying lossless
+        const parsedUrl = new URL(rawUrl);
+        const host = parsedUrl.hostname.toLowerCase();
+        if (host.endsWith('.saavncdn.com')) {
+          const targetBr = requestedQuality === 'standard' ? 160 : 320;
+          targetUrl = rawUrl.replace(
+            /_(320|160|96)\.(mp4|m4a)(\?.*)?$/i,
+            `_${targetBr}.$2$3`
+          );
+          codec = 'AAC';
+          bitrate = targetBr;
+          isLossless = false;
+          qualityLabel =
+            requestedQuality === 'lossless'
+              ? `${targetBr} kbps AAC (Source max · lossless unavailable)`
+              : `${targetBr} kbps AAC`;
+        } else if (host.endsWith('.jamendo.com')) {
+          const hasFlac = /audioformat=flac|\.flac(\?|$)/i.test(rawUrl);
+          if (requestedQuality === 'lossless' && hasFlac) {
+            codec = 'FLAC';
+            bitrate = 950;
+            isLossless = true;
+            qualityLabel = 'FLAC Lossless';
+          } else {
+            const fmt = requestedQuality === 'standard' ? 'mp31' : 'mp32';
+            bitrate = requestedQuality === 'standard' ? 96 : 192;
+            codec = 'MP3';
+            isLossless = false;
+            targetUrl = rawUrl.replace(/audioformat=(mp31|mp32)/i, `audioformat=${fmt}`);
+            qualityLabel =
+              requestedQuality === 'lossless'
+                ? `${bitrate} kbps MP3 (Source max · lossless unavailable)`
+                : `${bitrate} kbps MP3`;
+          }
+        } else if (host.endsWith('.audius.co')) {
+          codec = 'MP3';
+          bitrate = 320;
+          isLossless = false;
+          qualityLabel =
+            requestedQuality === 'lossless'
+              ? '320 kbps MP3 (Source max · lossless unavailable)'
+              : '320 kbps MP3';
+        }
       }
 
-      const upstream = await safeFetch(rawUrl, {
-        headers: { 'User-Agent': 'WaveChord/1.0' },
-        timeoutMs: 18000,
+      const upstreamHeaders: Record<string, string> = {
+        'User-Agent': 'WaveChord/1.0',
+        ...extraHeaders,
+      };
+
+      const rangeHeader = req.headers.range;
+      if (typeof rangeHeader === 'string' && /^bytes=\d+-\d*$/i.test(rangeHeader.trim())) {
+        upstreamHeaders.Range = rangeHeader.trim();
+      }
+
+      const upstream = await safeFetch(targetUrl, {
+        headers: upstreamHeaders,
+        timeoutMs: 22000,
       });
 
-      if (!upstream.ok || !upstream.body) {
-        res.status(502).json({ error: 'Unable to fetch licensed audio stream for offline storage.' });
+      if ((!upstream.ok && upstream.status !== 206) || !upstream.body) {
+        res.status(upstream.status === 416 ? 416 : 502).json({
+          error: 'Unable to fetch licensed audio stream for offline storage.',
+        });
         return;
       }
 
       const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
       const contentLength = upstream.headers.get('content-length');
+      const contentRange = upstream.headers.get('content-range');
+      const acceptRanges =
+        upstream.headers.get('accept-ranges') || (upstream.status === 206 ? 'bytes' : 'none');
+
+      res.status(upstream.status === 206 ? 206 : 200);
       res.setHeader('Content-Type', contentType);
+      res.setHeader('Accept-Ranges', acceptRanges);
       if (contentLength) res.setHeader('Content-Length', contentLength);
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      res.setHeader('X-WaveChord-Quality-Label', qualityLabel);
+      res.setHeader('X-WaveChord-Codec', codec);
+      res.setHeader('X-WaveChord-Bitrate', String(bitrate));
+      res.setHeader('X-WaveChord-Lossless', isLossless ? 'true' : 'false');
+      res.setHeader('Cache-Control', 'private, no-store');
 
       const reader = upstream.body.getReader();
-      const pump = async (): Promise<void> => {
+      let clientClosed = false;
+      req.on('close', () => {
+        clientClosed = true;
+        reader.cancel().catch(() => {});
+      });
+
+      while (!clientClosed) {
         const { done, value } = await reader.read();
         if (done) {
           res.end();
-          return;
+          break;
         }
-        res.write(Buffer.from(value));
-        await pump();
-      };
-      await pump();
+        if (value) {
+          const ok = res.write(Buffer.from(value));
+          if (!ok && !clientClosed) {
+            await new Promise<void>((resolve) => res.once('drain', resolve));
+          }
+        }
+      }
     } catch (err) {
       console.error('[GET /api/offline/download] Error:', err);
       if (!res.headersSent) {
         res.status(502).json({ error: 'Download interrupted.' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  // SSRF-Protected Artwork Proxy for Offline Track Cover Caching
+  app.get('/api/offline/artwork', async (req, res) => {
+    try {
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      if (!rawUrl || rawUrl.length > 1500) {
+        res.status(400).json({ error: 'Artwork URL is required.' });
+        return;
+      }
+
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        res.status(400).json({ error: 'Invalid artwork URL.' });
+        return;
+      }
+      if (parsed.protocol !== 'https:') {
+        res.status(403).json({ error: 'Only HTTPS artwork URLs are permitted.' });
+        return;
+      }
+
+      const host = parsed.hostname.toLowerCase();
+      const allowedArtworkDomain =
+        host.endsWith('.saavncdn.com') ||
+        host.endsWith('.audius.co') ||
+        host.endsWith('.jamendo.com') ||
+        host.endsWith('.mzstatic.com') ||
+        host.endsWith('.dzcdn.net') ||
+        host.endsWith('.ytimg.com') ||
+        host.endsWith('.ggpht.com') ||
+        host.endsWith('.googleusercontent.com') ||
+        host.endsWith('.scdn.co') ||
+        host.endsWith('.spotifycdn.com') ||
+        host.endsWith('.unsplash.com') ||
+        host.endsWith('.wikimedia.org');
+
+      if (!allowedArtworkDomain) {
+        res.status(403).json({ error: 'Artwork host is not in the permitted allowlist.' });
+        return;
+      }
+
+      const upstream = await safeFetch(rawUrl, {
+        headers: { 'User-Agent': 'WaveChord/1.0' },
+        timeoutMs: 10000,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        res.status(502).json({ error: 'Unable to fetch artwork image.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/')) {
+        res.status(415).json({ error: 'Upstream resource is not a valid image.' });
+        return;
+      }
+
+      const maxArtworkBytes = 5 * 1024 * 1024; // 5 MB cap
+      const reader = upstream.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxArtworkBytes) {
+            await reader.cancel().catch(() => {});
+            res.status(413).json({ error: 'Artwork exceeds maximum allowed size.' });
+            return;
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+
+      const fullBuffer = Buffer.concat(chunks);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Length', String(fullBuffer.byteLength));
+      res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.send(fullBuffer);
+    } catch (err) {
+      console.error('[GET /api/offline/artwork] Error:', err);
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Unable to cache artwork.' });
       } else {
         res.end();
       }

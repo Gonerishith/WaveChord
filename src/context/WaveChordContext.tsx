@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
+import type { User } from 'firebase/auth';
 import { audioEngine, EQ_PRESETS } from '../lib/audioEngine';
 import {
   extractArtworkPalette,
@@ -9,7 +9,10 @@ import {
   type DynamicPalette,
 } from '../lib/colorExtract';
 import {
+  checkPersistentStorage,
   clearHistoryLocal,
+  clearYtmLibraryCachesForAccount,
+  clearYtmPlaylistDetailCachesForAccount,
   DEFAULT_PREFERENCES,
   deleteAudioFile,
   deletePlaylistLocal,
@@ -18,65 +21,99 @@ import {
   getCustomLyrics,
   getStorageStats,
   getTrackLyricsSource,
+  importLegacyRecoveryToAccount,
+  inspectLegacyRecoveryArchive,
+  isQuotaExceededError,
   listAudioFiles,
   loadAccountIntegrationCache,
+  loadDevicePreferences,
+  loadDownloadQueueState,
   loadFavoriteArtists,
   loadHistory,
   loadLikedTracks,
   loadListeningStats,
+  loadOfflineSubscribedPlaylistIds,
   loadPlaylists,
   loadPreferences,
-  loadProfileLibrarySnapshot,
   loadQueueState,
   loadRecentSearches,
   loadSavedAlbums,
+  loadYtmLibraryCache,
+  loadYtmPlaylistDetailCache,
+  normalizeVerifiedUid,
+  preserveLegacyDataInRecoveryVault,
   recordActivePlaybackDelta,
   recordHistoryLocal,
+  requestPersistentStorage,
   resetListeningStatsLocal,
   saveAccountIntegrationCache,
+  saveAllPlaylists,
   saveAudioFile,
   saveCustomLyrics,
+  saveDownloadQueueState,
+  saveOfflineSubscribedPlaylistIds,
   savePlaylist,
   savePreferences,
-  saveProfileLibrarySnapshot,
   saveQueueState,
   saveRecentSearches,
   saveTrackLyricsSource,
+  saveYtmLibraryCache,
+  saveYtmPlaylistDetailCache,
   setFavoriteArtistLocal,
   setLikedTrackLocal,
   setSavedAlbumLocal,
+  stripAccountScopedPreferences,
+  type LegacyRecoverySummary,
   type ListeningStats,
+  type StorageStatsSummary,
   type StoredAudioFile,
 } from '../lib/db';
 import {
-  auth,
-  clearCloudHistory,
-  deletePlaylistFromCloud,
-  ensureUserProfileDoc,
-  isFirebaseConfigured,
-  logoutUser,
-  pullCloudLibrary,
-  signInWithEmail,
-  signInWithGooglePopup,
-  signInYouTubeMusicWithGooglePopup,
-  signOutYouTubeMusicGoogle,
-  signUpWithEmail,
-  syncFavoriteArtistToCloud,
-  syncHistoryToCloud,
-  syncLikedTrackToCloud,
-  syncPlaylistToCloud,
-  syncPreferencesToCloud,
-  syncSavedAlbumToCloud,
-} from '../lib/firebase';
+  checkTrackDownloadEligibility,
+  evaluateWifiDownloadConstraint,
+  extractValidTrackYoutubeVideoId,
+  prepareAudioBlobForExport,
+  resolveSourceDownloadUrlAndQuality,
+  selectVerifiedDownloadCandidateFromPayload,
+  serializeLyricsPayloadToLrc,
+  validateStoredAudioAssociation,
+  verifyDownloadCandidateMatch,
+} from '../lib/audioMetadataExport';
+import { mergeListeningHistory, mergeUniqueTracks } from '../lib/libraryHelpers';
+import { isFirebaseConfigured } from '../lib/firebase';
+import {
+  getVerifiedFirebaseIdToken,
+  signInWithGoogleAccount,
+  signOutAppAccount,
+  subscribeToAppAuth,
+} from '../services/appAuthService';
+import {
+  disconnectYtm,
+  getYtmHomeFeedOnDevice,
+  getYtmLibraryPage,
+  getYtmPlaylistDetails,
+  getYtmStatus,
+  getYtmUpNextOnDevice,
+  isAbortError,
+  onYtmSessionExpired,
+  resolveYtmAudioStreamUrl,
+  selectYtmProfile,
+  startYtmDeviceLogin,
+  syncYtmLibraryOnDevice,
+} from '../services/ytmClient';
 import { parseClientLrc } from '../lib/lrcParser';
 import type {
   AlbumSummary,
   ArtistSummary,
+  AudioCodec,
   AudioSourceDescriptor,
   AudioStreamInfo,
   CustomAddonConfig,
   DiscordConnectionStatus,
+  DownloadQualityTier,
+  DownloadTaskItem,
   ExploreCategory,
+  HistoryEntry,
   HomeFeedPayload,
   LastFmConnectionStatus,
   ListenBrainzConnectionStatus,
@@ -91,6 +128,7 @@ import type {
   ResolvedPlaybackPayload,
   ResolvedStreamCandidate,
   SettingsSubView,
+  SmbSourceConfig,
   SourceHealthState,
   SourceResolutionAttempt,
   SpotifyConnectionStatus,
@@ -100,6 +138,7 @@ import type {
   WebDavSourceConfig,
   YouTubeMusicAccountStatus,
   YouTubeMusicLibrarySync,
+  YouTubeMusicPlaylistDetail,
 } from '../types/music';
 import {
   DEFAULT_AUDIO_SOURCE_ORDER,
@@ -110,12 +149,17 @@ import {
   buildSyncPlaybackPayload,
   createListenTogetherSession,
   endListenTogetherSession,
+  extractInviteCodeFromInput,
+  inspectListenTogetherSession,
   isRemotePlaybackCompatible,
   joinListenTogetherSession,
   leaveListenTogetherSession,
+  parseListenTogetherInviteFromLocation,
   playbackStateToTrack,
+  resolveInviteBaseUrl,
   subscribeListenTogetherSession,
   updateSessionPlayback,
+  type ListenTogetherInspectionResult,
 } from '../lib/listenTogether';
 import { spotifyPlayer } from '../lib/spotifyPlayer';
 import { LYRICS_PROVIDER_CATALOG } from '../lib/lyricsProviders';
@@ -184,14 +228,15 @@ interface WaveChordContextValue {
   quickSearchQuery: string;
   triggerQuickSearch: (q: string) => void;
 
-  // Auth
+  // Auth (Official Firebase Google Authentication — separate from YouTube Music authorization)
   user: User | null;
   authReady: boolean;
+  authSigningIn: boolean;
   isGuestMode: boolean;
   firebaseAvailable: boolean;
-  loginGoogle: () => Promise<void>;
-  loginEmail: (email: string, password: string) => Promise<void>;
-  registerEmail: (email: string, password: string, displayName: string) => Promise<void>;
+  sessionExpiredNotice: string | null;
+  clearSessionExpiredNotice: () => void;
+  signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
 
   // Home & Providers
@@ -201,7 +246,7 @@ interface WaveChordContextValue {
   refreshHomeFeed: () => Promise<void>;
   providerStatuses: ProviderStatus[];
 
-  // Multi-Source Audio Architecture (BitChord)
+  // Multi-Source Audio Architecture
   audioSources: AudioSourceDescriptor[];
   audioSourcesLoading: boolean;
   refreshAudioSources: (forceRefresh?: boolean) => Promise<void>;
@@ -209,6 +254,8 @@ interface WaveChordContextValue {
   removeCustomAddon: (addonId: string) => Promise<void>;
   addWebDavSource: (source: WebDavSourceConfig) => Promise<void>;
   removeWebDavSource: (sourceId: string) => Promise<void>;
+  addSmbSource: (source: SmbSourceConfig) => Promise<void>;
+  removeSmbSource: (sourceId: string) => Promise<void>;
   restoreDefaultAudioSourceOrder: () => Promise<void>;
   activeAudioInfo: AudioStreamInfo | null;
   sourceResolutionAttempts: SourceResolutionAttempt[];
@@ -225,6 +272,15 @@ interface WaveChordContextValue {
   openAudioSourcesSettings: () => void;
 
   // Listen Together (Firestore Real-Time Sync)
+  publicAppOrigin: string | null;
+  pendingInviteCode: string | null;
+  setPendingInviteCode: (code: string | null) => void;
+  joinPartySheetOpen: boolean;
+  setJoinPartySheetOpen: (open: boolean) => void;
+  openJoinPartySheet: (code?: string) => void;
+  dismissJoinPartySheet: () => void;
+  requestJoinAfterAuth: (code: string) => void;
+  inspectListenTogetherRoom: (code: string) => Promise<ListenTogetherInspectionResult>;
   listenTogetherSession: ListenTogetherSessionData | null;
   listenTogetherParticipants: ListenTogetherParticipantData[];
   listenTogetherRole: 'host' | 'guest' | null;
@@ -352,13 +408,23 @@ interface WaveChordContextValue {
   isArtistFavorited: (artistId: string) => boolean;
   toggleFavoriteArtist: (artist: ArtistSummary) => Promise<void>;
   playlists: Playlist[];
+  loadingRemotePlaylistId: string | null;
+  loadingMorePlaylistId: string | null;
+  loadingMoreLiked: boolean;
+  loadingMoreHistory: boolean;
+  remotePlaylistErrors: Record<string, string>;
+  loadRemotePlaylistTracks: (playlistId: string, forceRefresh?: boolean) => Promise<void>;
+  loadMoreRemotePlaylistTracks: (playlistId: string) => Promise<void>;
+  loadMoreYtmLikedTracks: () => Promise<void>;
+  loadMoreYtmHistoryTracks: () => Promise<void>;
   createPlaylist: (name: string, description?: string, initialTracks?: Track[]) => Promise<Playlist>;
   renamePlaylist: (id: string, name: string, description: string) => Promise<void>;
   deletePlaylist: (id: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<void>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   reorderPlaylistTracks: (playlistId: string, fromIdx: number, toIdx: number) => Promise<void>;
-  history: { track: Track; playedAt: number }[];
+  history: HistoryEntry[];
+  combinedHistory: HistoryEntry[];
   listeningStats: ListeningStats;
   clearHistory: () => Promise<void>;
   resetListeningStats: () => Promise<void>;
@@ -367,15 +433,39 @@ interface WaveChordContextValue {
   removeRecentSearch: (q: string) => void;
   clearRecentSearches: () => void;
 
-  // Local & Offline files
+  // Local & Offline files + Advanced Download Manager
   localFiles: StoredAudioFile[];
   offlineFiles: StoredAudioFile[];
   downloadProgress: Record<string, number>;
-  storageStats: { localCount: number; offlineCount: number; totalBytes: number; quotaBytes?: number; usageBytes?: number };
+  downloadQueue: DownloadTaskItem[];
+  offlineSubscribedPlaylistIds: string[];
+  storageStats: StorageStatsSummary;
+  requestStoragePersistence: () => Promise<boolean>;
   importLocalAudioFiles: (files: FileList | File[]) => Promise<void>;
-  downloadTrackForOffline: (track: Track) => Promise<void>;
+  downloadTrackForOffline: (
+    track: Track,
+    options?: { silent?: boolean; batchLabel?: string; batchId?: string }
+  ) => Promise<void>;
+  downloadPlaylistForOffline: (
+    playlist: Playlist,
+    options?: { subscribeForUpdates?: boolean }
+  ) => Promise<void>;
+  downloadAlbumForOffline: (
+    albumTitle: string,
+    artist: string,
+    tracks: Track[]
+  ) => Promise<void>;
+  pauseDownload: (trackId: string) => void;
+  resumeDownload: (trackId: string) => void;
+  cancelDownload: (trackId: string) => void;
+  retryDownload: (trackId: string) => void;
+  clearCompletedAndFailedDownloads: () => void;
+  togglePlaylistOfflineSubscription: (playlistId: string) => Promise<void>;
+  isPlaylistSubscribedForOffline: (playlistId: string) => boolean;
   removeStoredAudio: (id: string) => Promise<void>;
   clearOfflineDownloads: () => Promise<void>;
+  exportPlaylistsJson: () => void;
+  importPlaylistsJson: (file: File) => Promise<number>;
   restoreBackupData: (payload: {
     playlists?: Playlist[];
     likedTracks?: Track[];
@@ -384,6 +474,8 @@ interface WaveChordContextValue {
     recentSearches?: string[];
     preferences?: Partial<UserPreferences>;
   }) => Promise<{ restoredItems: number }>;
+  legacyRecovery: LegacyRecoverySummary | null;
+  recoverLegacyDeviceData: () => Promise<{ importedItems: number }>;
 
   // Preferences
   preferences: UserPreferences;
@@ -433,9 +525,92 @@ function parseFilenameMetadata(filename: string): { title: string; artist: strin
   return { title: base || 'Local Audio Track', artist: 'Local Library' };
 }
 
+const PENDING_LT_INVITE_KEY = 'wc_pending_lt_invite';
+const PENDING_LT_RESUME_KEY = 'wc_pending_lt_resume';
+
+function savePendingInviteToSession(code: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(PENDING_LT_INVITE_KEY, JSON.stringify({ code }));
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function readPendingInviteFromSession(): { code: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_LT_INVITE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { code?: unknown };
+    return { code: typeof parsed?.code === 'string' ? parsed.code : '' };
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingInviteStorage() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(PENDING_LT_INVITE_KEY);
+    window.sessionStorage.removeItem(PENDING_LT_RESUME_KEY);
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+function clearInviteParamsFromBrowserUrl() {
+  if (typeof window === 'undefined') return;
+  try {
+    const url = new URL(window.location.href);
+    let mutated = false;
+    for (const key of ['join', 'code', 'party', 'invite', 'session', 'listenTogether']) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        mutated = true;
+      }
+    }
+    const pathLower = url.pathname.toLowerCase();
+    if (
+      pathLower.startsWith('/listen-together') ||
+      pathLower.startsWith('/party') ||
+      pathLower.startsWith('/join')
+    ) {
+      url.pathname = '/';
+      mutated = true;
+    }
+    if (mutated) {
+      const next = `${url.pathname}${url.search}${url.hash}` || '/';
+      window.history.replaceState(window.history.state, '', next);
+    }
+  } catch {
+    // Ignore history error
+  }
+}
+
+function readInitialListenTogetherBootState(): { open: boolean; code: string | null } {
+  const fromUrl = parseListenTogetherInviteFromLocation();
+  if (fromUrl.openListenTogether) {
+    savePendingInviteToSession(fromUrl.code || '');
+    return { open: true, code: fromUrl.code || '' };
+  }
+  const fromStorage = readPendingInviteFromSession();
+  if (fromStorage) {
+    return { open: true, code: fromStorage.code };
+  }
+  return { open: false, code: null };
+}
+
 export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initialInviteBootRef = useRef<{ open: boolean; code: string | null } | null>(null);
+  if (!initialInviteBootRef.current) {
+    initialInviteBootRef.current = readInitialListenTogetherBootState();
+  }
+
   // Navigation
-  const [activeSection, setActiveSection] = useState<NavSection>('home');
+  const [activeSection, setActiveSection] = useState<NavSection>(() =>
+    initialInviteBootRef.current?.open ? 'settings' : 'home'
+  );
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [selectedAlbum, setSelectedAlbum] = useState<{ title: string; artist: string; artwork?: string } | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<{ name: string; artwork?: string } | null>(null);
@@ -474,9 +649,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [playlistModalTrack, setPlaylistModalTrack] = useState<Track | null>(null);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
 
-  // Auth
+  // Auth (Official Firebase Google Authentication — separate from YouTube Music authorization)
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [authSigningIn, setAuthSigningIn] = useState(false);
+  const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(null);
+  const clearSessionExpiredNotice = useCallback(() => {
+    setSessionExpiredNotice(null);
+  }, []);
 
   // Feed & Providers
   const [homeFeed, setHomeFeed] = useState<HomeFeedPayload | null>(null);
@@ -534,19 +714,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [savedAlbums, setSavedAlbums] = useState<AlbumSummary[]>([]);
   const [favoriteArtists, setFavoriteArtists] = useState<ArtistSummary[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [history, setHistory] = useState<{ track: Track; playedAt: number }[]>([]);
+  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [listeningStats, setListeningStats] = useState<ListeningStats>(EMPTY_LISTENING_STATS);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [localFiles, setLocalFiles] = useState<StoredAudioFile[]>([]);
   const [offlineFiles, setOfflineFiles] = useState<StoredAudioFile[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({});
-  const [storageStats, setStorageStats] = useState<{
-    localCount: number;
-    offlineCount: number;
-    totalBytes: number;
-    quotaBytes?: number;
-    usageBytes?: number;
-  }>({ localCount: 0, offlineCount: 0, totalBytes: 0 });
+  const [downloadQueue, setDownloadQueue] = useState<DownloadTaskItem[]>([]);
+  const [offlineSubscribedPlaylistIds, setOfflineSubscribedPlaylistIds] = useState<string[]>([]);
+  const [storageStats, setStorageStats] = useState<StorageStatsSummary>({
+    localCount: 0,
+    offlineCount: 0,
+    totalBytes: 0,
+    audioBytes: 0,
+    offlineAudioBytes: 0,
+    localAudioBytes: 0,
+    artworkBytes: 0,
+    lyricsBytes: 0,
+  });
+  const [legacyRecovery, setLegacyRecovery] = useState<LegacyRecoverySummary | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>(() => {
     try {
       const savedTheme = localStorage.getItem('wc_theme');
@@ -582,9 +768,18 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [availableStreamCandidates, setAvailableStreamCandidates] = useState<ResolvedStreamCandidate[]>([]);
   const [activeOfficialVideoCandidate, setActiveOfficialVideoCandidate] = useState<OfficialVideoCandidate | null>(null);
   const [officialVideoModal, setOfficialVideoModal] = useState<OfficialVideoCandidate | null>(null);
-  const [settingsSubView, setSettingsSubView] = useState<SettingsSubView>('main');
+  const [settingsSubView, setSettingsSubView] = useState<SettingsSubView>(() =>
+    initialInviteBootRef.current?.open ? 'listenTogether' : 'main'
+  );
 
   // Real Firestore Listen Together session state
+  const [publicAppOrigin, setPublicAppOrigin] = useState<string | null>(() => resolveInviteBaseUrl(null));
+  const [pendingInviteCode, setPendingInviteCode] = useState<string | null>(() =>
+    initialInviteBootRef.current?.open ? initialInviteBootRef.current.code : null
+  );
+  const [joinPartySheetOpen, setJoinPartySheetOpen] = useState<boolean>(() =>
+    Boolean(initialInviteBootRef.current?.open)
+  );
   const [activeSessionCode, setActiveSessionCode] = useState<string | null>(null);
   const [listenTogetherSession, setListenTogetherSession] = useState<ListenTogetherSessionData | null>(null);
   const [listenTogetherParticipants, setListenTogetherParticipants] = useState<ListenTogetherParticipantData[]>([]);
@@ -594,17 +789,36 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const isGuestSyncingRef = useRef(false);
   const lastGuestSyncedKeyRef = useRef('');
   const lastHostBroadcastKeyRef = useRef('');
+  const resumingPendingInviteRef = useRef(false);
   const listenTogetherSessionRef = useRef<ListenTogetherSessionData | null>(null);
   useEffect(() => {
     listenTogetherSessionRef.current = listenTogetherSession;
   }, [listenTogetherSession]);
 
-  // YouTube Music Account & Library Sync state
+  // YouTube Music Account & Library Sync state (authenticated Express backend + per-UID cache)
   const [ytMusicStatus, setYtMusicStatus] = useState<YouTubeMusicAccountStatus | null>(null);
   const [ytMusicConnecting, setYtMusicConnecting] = useState(false);
   const [ytMusicSyncing, setYtMusicSyncing] = useState(false);
   const [ytMusicLibrary, setYtMusicLibrary] = useState<YouTubeMusicLibrarySync | null>(null);
-  const [ytMusicSessionToken, setYtMusicSessionToken] = useState<string | null>(null);
+  const [ytmPlaylistDetailsByKey, setYtmPlaylistDetailsByKey] = useState<
+    Record<string, YouTubeMusicPlaylistDetail>
+  >({});
+  const [loadingRemotePlaylistId, setLoadingRemotePlaylistId] = useState<string | null>(null);
+  const [loadingMorePlaylistId, setLoadingMorePlaylistId] = useState<string | null>(null);
+  const [loadingMoreLiked, setLoadingMoreLiked] = useState(false);
+  const [loadingMoreHistory, setLoadingMoreHistory] = useState(false);
+  const [remotePlaylistErrors, setRemotePlaylistErrors] = useState<Record<string, string>>({});
+  const ytmPlaylistDetailsRef = useRef<Record<string, YouTubeMusicPlaylistDetail>>({});
+  useEffect(() => {
+    ytmPlaylistDetailsRef.current = ytmPlaylistDetailsByKey;
+  }, [ytmPlaylistDetailsByKey]);
+  const ytmPlaylistInFlightRef = useRef<Set<string>>(new Set());
+  const ytmAutoSyncAttemptKeyRef = useRef<string>('');
+  const ytmProfileGenRef = useRef<number>(0);
+  const ytmLibraryPageInFlightRef = useRef<{ liked: boolean; history: boolean }>({
+    liked: false,
+    history: false,
+  });
 
   // Optional Spotify OAuth state
   const [spotifyStatus, setSpotifyStatus] = useState<SpotifyConnectionStatus | null>(null);
@@ -637,11 +851,35 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const currentTimeRef = useRef(0);
   const spotifyStatusRef = useRef<SpotifyConnectionStatus | null>(spotifyStatus);
   const spotifySessionTokenRef = useRef<string | null>(spotifySessionToken);
-  const ytMusicSessionTokenRef = useRef<string | null>(ytMusicSessionToken);
   const listenBrainzStatusRef = useRef<ListenBrainzConnectionStatus | null>(listenBrainzStatus);
   const lastFmStatusRef = useRef<LastFmConnectionStatus | null>(lastFmStatus);
-  const activeLibraryScopeRef = useRef<string>('default');
-  const switchingScopeRef = useRef(false);
+  const activeUidRef = useRef<string | null>(null);
+  const hydratedUidRef = useRef<string | null>(null);
+  const accountSessionGenRef = useRef(0);
+  const accountAbortControllerRef = useRef<AbortController | null>(null);
+  const homeFeedAbortRef = useRef<AbortController | null>(null);
+  const downloadAbortControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const downloadQueueRef = useRef<DownloadTaskItem[]>(downloadQueue);
+  const offlineSubscribedPlaylistIdsRef = useRef<string[]>(offlineSubscribedPlaylistIds);
+  const activeDownloadIdsRef = useRef<Set<string>>(new Set());
+  const downloadActionIntentRef = useRef<Map<string, 'pause' | 'cancel' | 'account_switch'>>(new Map());
+  const partialDownloadBuffersRef = useRef<
+    Map<
+      string,
+      {
+        chunks: Uint8Array[];
+        receivedBytes: number;
+        totalBytes: number | null;
+        contentType: string;
+        supportsRangeResume: boolean;
+        actualQualityLabel?: string;
+        actualCodec?: AudioCodec;
+        actualBitrateKbps?: number;
+        isLossless?: boolean;
+      }
+    >
+  >(new Map());
+  const isProcessingDownloadQueueRef = useRef(false);
   const playlistsRef = useRef(playlists);
   const likedTracksRef = useRef(likedTracks);
   const savedAlbumsRef = useRef(savedAlbums);
@@ -654,8 +892,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const repeatRef = useRef(repeatMode);
   const autoplayRef = useRef(autoplay);
   const prefsRef = useRef(preferences);
-  const userRef = useRef(user);
+  const userRef = useRef<User | null>(user);
   const localFilesRef = useRef(localFiles);
+  const offlineFilesRef = useRef(offlineFiles);
   const currentTrack = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
   const currentTrackRef = useRef(currentTrack);
 
@@ -668,6 +907,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => { prefsRef.current = preferences; }, [preferences]);
   useEffect(() => { userRef.current = user; }, [user]);
   useEffect(() => { localFilesRef.current = localFiles; }, [localFiles]);
+  useEffect(() => { offlineFilesRef.current = offlineFiles; }, [offlineFiles]);
+  useEffect(() => { downloadQueueRef.current = downloadQueue; }, [downloadQueue]);
+  useEffect(() => { offlineSubscribedPlaylistIdsRef.current = offlineSubscribedPlaylistIds; }, [offlineSubscribedPlaylistIds]);
   useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
   useEffect(() => { currentTimeRef.current = currentTime; }, [currentTime]);
   useEffect(() => { spotifyStatusRef.current = spotifyStatus; }, [spotifyStatus]);
@@ -682,47 +924,37 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     spotifySessionTokenRef.current = spotifySessionToken;
     spotifyPlayer.setSessionToken(spotifySessionToken);
   }, [spotifySessionToken]);
-  useEffect(() => {
-    ytMusicSessionTokenRef.current = ytMusicSessionToken;
-  }, [ytMusicSessionToken]);
 
-  // Keep per-profile library snapshot synced whenever active scope is a dedicated Personal/Brand profile
-  useEffect(() => {
-    if (switchingScopeRef.current) return;
-    const scope = activeLibraryScopeRef.current;
-    if (!scope || scope === 'default') return;
-    const timer = window.setTimeout(() => {
-      if (activeLibraryScopeRef.current !== scope || switchingScopeRef.current) return;
-      saveProfileLibrarySnapshot(scope, {
-        playlists,
-        likedTracks,
-        savedAlbums,
-        favoriteArtists,
-        history,
-      }).catch(() => {});
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [playlists, likedTracks, savedAlbums, favoriteArtists, history]);
+  const getAccountOwnerKey = useCallback(
+    () => normalizeVerifiedUid(activeUidRef.current || userRef.current?.uid) || '',
+    []
+  );
 
-  const getAccountOwnerKey = useCallback(() => userRef.current?.uid || 'guest', []);
+  const isActiveAccountSession = useCallback(
+    (expectedUid: string | null | undefined, expectedGen: number) => {
+      const normalized = normalizeVerifiedUid(expectedUid);
+      if (!normalized) return false;
+      return activeUidRef.current === normalized && accountSessionGenRef.current === expectedGen;
+    },
+    []
+  );
 
   const buildIntegrationHeaders = useCallback(
-    (includeJsonContentType = false): Record<string, string> => {
-      const headers: Record<string, string> = {
-        'x-wc-account': getAccountOwnerKey(),
-      };
+    async (includeJsonContentType = false): Promise<Record<string, string>> => {
+      const headers: Record<string, string> = {};
+      const idToken = await getVerifiedFirebaseIdToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
       if (includeJsonContentType) {
         headers['Content-Type'] = 'application/json';
       }
       if (spotifySessionTokenRef.current) {
         headers['x-spotify-session'] = spotifySessionTokenRef.current;
       }
-      if (ytMusicSessionTokenRef.current) {
-        headers['x-ytmusic-session'] = ytMusicSessionTokenRef.current;
-      }
       return headers;
     },
-    [getAccountOwnerKey]
+    []
   );
 
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
@@ -733,16 +965,89 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }, 3600);
   }, []);
 
-  const refreshStorageState = useCallback(async () => {
-    const [locals, offlines, stats] = await Promise.all([
-      listAudioFiles('local'),
-      listAudioFiles('offline'),
-      getStorageStats(),
-    ]);
-    setLocalFiles(locals.sort((a, b) => b.addedAt - a.addedAt));
-    setOfflineFiles(offlines.sort((a, b) => b.addedAt - a.addedAt));
-    setStorageStats(stats);
-  }, []);
+  const refreshStorageState = useCallback(
+    async (explicitUid?: string | null, expectedGen?: number) => {
+      const uid = normalizeVerifiedUid(explicitUid ?? getAccountOwnerKey());
+      const gen = expectedGen ?? accountSessionGenRef.current;
+      if (!uid) {
+        setLocalFiles([]);
+        setOfflineFiles([]);
+        setStorageStats({
+          localCount: 0,
+          offlineCount: 0,
+          totalBytes: 0,
+          audioBytes: 0,
+          offlineAudioBytes: 0,
+          localAudioBytes: 0,
+          artworkBytes: 0,
+          lyricsBytes: 0,
+        });
+        return;
+      }
+      const [locals, offlines, stats] = await Promise.all([
+        listAudioFiles('local', uid),
+        listAudioFiles('offline', uid),
+        getStorageStats(uid),
+      ]);
+      if (!isActiveAccountSession(uid, gen)) return;
+
+      const validOfflines: StoredAudioFile[] = [];
+      let invalidatedCount = 0;
+      for (const record of offlines) {
+        const validation = validateStoredAudioAssociation(record);
+        if (!validation.valid) {
+          invalidatedCount++;
+          await deleteAudioFile(record.id, uid).catch(() => {});
+          continue;
+        }
+        validOfflines.push(record);
+      }
+      if (!isActiveAccountSession(uid, gen)) return;
+
+      const updatedStats = invalidatedCount > 0 ? await getStorageStats(uid) : stats;
+      if (!isActiveAccountSession(uid, gen)) return;
+
+      const hydratedOfflines = validOfflines
+        .map((record) =>
+          record.artworkDataUrl
+            ? {
+                ...record,
+                track: {
+                  ...record.track,
+                  artwork: record.artworkDataUrl,
+                },
+              }
+            : record
+        )
+        .sort((a, b) => b.addedAt - a.addedAt);
+      setLocalFiles(locals.sort((a, b) => b.addedAt - a.addedAt));
+      setOfflineFiles(hydratedOfflines);
+      setStorageStats(updatedStats);
+    },
+    [getAccountOwnerKey, isActiveAccountSession]
+  );
+
+  const requestStoragePersistence = useCallback(async (): Promise<boolean> => {
+    const uid = getAccountOwnerKey();
+    const gen = accountSessionGenRef.current;
+    const res = await requestPersistentStorage();
+    if (uid && isActiveAccountSession(uid, gen)) {
+      await refreshStorageState(uid, gen);
+    }
+    if (!res.supported) {
+      pushToast('Persistent storage API is not supported by this browser.', 'info');
+      return false;
+    }
+    if (res.granted) {
+      pushToast('Persistent browser storage granted for your offline music library.', 'success');
+    } else {
+      pushToast(
+        'Browser kept storage in best-effort mode. Bookmark or install WaveChord as a PWA to grant persistence.',
+        'info'
+      );
+    }
+    return res.granted;
+  }, [getAccountOwnerKey, isActiveAccountSession, pushToast, refreshStorageState]);
 
   // Apply theme (including live System preference), AMOLED, accent, Liquid Glass, and reduced motion classes cleanly to <html>
   useEffect(() => {
@@ -810,128 +1115,100 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [preferences, dynamicPalette]);
 
-  // Boot: hydrate IndexedDB state (works offline & in Guest Mode)
+  // Boot: hydrate device-shared preferences only (theme, accent, EQ, sources)
+  // Personal library data is strictly hydrated per verified Firebase UID after authReady.
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const [prefs, liked, albums, artists, pls, hist, stats, searches, savedQueue] = await Promise.all([
-          loadPreferences(),
-          loadLikedTracks(),
-          loadSavedAlbums(),
-          loadFavoriteArtists(),
-          loadPlaylists(),
-          loadHistory(),
-          loadListeningStats(),
-          loadRecentSearches(),
-          loadQueueState(),
+        const [devicePrefs] = await Promise.all([
+          loadDevicePreferences(),
+          preserveLegacyDataInRecoveryVault().catch(() => null),
         ]);
         if (!active) return;
-        setPreferences(prefs);
-        try {
-          localStorage.setItem('wc_theme', prefs.theme);
-          localStorage.setItem('wc_accent', prefs.accentColor);
-        } catch {}
-        setLikedTracks(liked);
-        setSavedAlbums(albums);
-        setFavoriteArtists(artists);
-        setPlaylists(pls);
-        setHistory(hist);
-        setListeningStats(stats);
-        setRecentSearches(searches);
-        await refreshStorageState();
-
-        if (savedQueue && Array.isArray(savedQueue.queue) && savedQueue.queue.length > 0) {
-          setQueue(savedQueue.queue);
-          const safeIdx = Math.min(savedQueue.currentIndex, savedQueue.queue.length - 1);
-          setCurrentIndex(safeIdx);
-          setVolumeState(savedQueue.volume ?? 0.85);
-          audioEngine.setVolume(savedQueue.volume ?? 0.85);
-          setShuffle(Boolean(savedQueue.shuffle));
-          setRepeatMode(savedQueue.repeatMode || 'off');
-          if (typeof savedQueue.autoplay === 'boolean') {
-            setAutoplay(savedQueue.autoplay);
-          }
-          setPlaybackSpeedState(savedQueue.playbackSpeed || 1);
-          audioEngine.setPlaybackSpeed(savedQueue.playbackSpeed || 1);
+        // Only apply device preferences before an account has hydrated its merged preferences
+        if (!hydratedUidRef.current) {
+          setPreferences(devicePrefs);
         }
+        try {
+          localStorage.setItem('wc_theme', devicePrefs.theme);
+          localStorage.setItem('wc_accent', devicePrefs.accentColor);
+        } catch {}
       } catch (err) {
-        console.warn('IndexedDB hydration warning:', err);
+        console.warn('Device preferences hydration warning:', err);
       }
     })();
     return () => {
       active = false;
     };
-  }, [refreshStorageState]);
-
-  // Firebase Auth listener + optional cloud sync pull
-  useEffect(() => {
-    if (!auth) {
-      setAuthReady(true);
-      return;
-    }
-    const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-      if (nextUser && prefsRef.current.cloudSyncEnabled) {
-        try {
-          if (nextUser.emailVerified) {
-            await ensureUserProfileDoc(nextUser, prefsRef.current);
-          }
-          const cloud = await pullCloudLibrary(nextUser);
-          if (cloud) {
-            if (cloud.playlists.length > 0) {
-              setPlaylists((prev) => {
-                const map = new Map<string, Playlist>();
-                for (const p of prev) map.set(p.id, p);
-                for (const p of cloud.playlists) map.set(p.id, p);
-                return Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
-              });
-            }
-            if (cloud.likedTracks.length > 0) {
-              setLikedTracks((prev) => {
-                const map = new Map<string, Track>();
-                for (const t of prev) map.set(t.id, t);
-                for (const t of cloud.likedTracks) map.set(t.id, t);
-                return Array.from(map.values());
-              });
-            }
-            if (cloud.savedAlbums.length > 0) {
-              setSavedAlbums((prev) => {
-                const map = new Map<string, AlbumSummary>();
-                for (const a of prev) map.set(a.id, a);
-                for (const a of cloud.savedAlbums) map.set(a.id, a);
-                return Array.from(map.values());
-              });
-            }
-            if (cloud.favoriteArtists.length > 0) {
-              setFavoriteArtists((prev) => {
-                const map = new Map<string, ArtistSummary>();
-                for (const a of prev) map.set(a.id, a);
-                for (const a of cloud.favoriteArtists) map.set(a.id, a);
-                return Array.from(map.values());
-              });
-            }
-          }
-        } catch (err) {
-          console.warn('Cloud sync deferred:', err);
-        }
-      }
-    });
-    return unsub;
   }, []);
 
-  // Fetch provider statuses & home feed
+  // Boot: subscribe to official Firebase Authentication state and listen for YouTube Music session expiry
+  useEffect(() => {
+    let active = true;
+    const unsubExpired = onYtmSessionExpired((reason) => {
+      if (!active || !activeUidRef.current) return;
+      setSessionExpiredNotice(
+        reason || 'Your YouTube Music session has expired. Please reconnect in Settings.'
+      );
+      setYtMusicStatus((prev) => ({
+        connected: false,
+        expired: true,
+        authMode: 'innertube-device',
+        authPending: false,
+        deviceCode: null,
+        activeProfile: null,
+        availableProfiles: [],
+        supportedQualityLabel: prev?.supportedQualityLabel || 'High (256 kbps AAC / 160 kbps Opus)',
+        error: reason || 'Your YouTube Music session has expired. Please reconnect in Settings.',
+      }));
+    });
+
+    const unsubAuth = subscribeToAppAuth((firebaseUser) => {
+      if (!active) return;
+      userRef.current = firebaseUser;
+      setUser(firebaseUser);
+      setAuthReady(true);
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+      unsubExpired();
+    };
+  }, []);
+
+  // Fetch provider statuses & home feed (enriched with YouTube Music feed when available)
   const refreshHomeFeed = useCallback(async () => {
+    homeFeedAbortRef.current?.abort();
+    const controller = new AbortController();
+    homeFeedAbortRef.current = controller;
+    const reqGen = accountSessionGenRef.current;
+    const reqProfileGen = ytmProfileGenRef.current;
+    const reqUid = activeUidRef.current;
+
     setHomeLoading(true);
     setHomeError(null);
     try {
       const langs = prefsRef.current.preferredLanguages.join(',');
       const explicit = prefsRef.current.explicitFilter ? 'true' : 'false';
-      const [statusRes, homeRes] = await Promise.all([
-        fetch('/api/providers/status'),
-        fetch(`/api/home?languages=${encodeURIComponent(langs)}&explicitFilter=${explicit}`),
+      const [statusRes, homeRes, onDeviceYtmHome] = await Promise.all([
+        fetch('/api/providers/status', { signal: controller.signal }),
+        fetch(`/api/home?languages=${encodeURIComponent(langs)}&explicitFilter=${explicit}`, {
+          signal: controller.signal,
+        }),
+        reqUid
+          ? getYtmHomeFeedOnDevice({ signal: controller.signal }).catch(() => null)
+          : Promise.resolve(null),
       ]);
+      if (
+        controller.signal.aborted ||
+        reqGen !== accountSessionGenRef.current ||
+        reqProfileGen !== ytmProfileGenRef.current ||
+        reqUid !== activeUidRef.current
+      ) {
+        return;
+      }
       if (statusRes.ok) {
         const sData = await statusRes.json();
         setProviderStatuses(sData.providers || []);
@@ -940,8 +1217,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         throw new Error('Could not reach music catalog providers.');
       }
       const feedData = (await homeRes.json()) as HomeFeedPayload;
+      if (
+        controller.signal.aborted ||
+        reqGen !== accountSessionGenRef.current ||
+        reqProfileGen !== ytmProfileGenRef.current ||
+        reqUid !== activeUidRef.current
+      ) {
+        return;
+      }
+      if (onDeviceYtmHome && onDeviceYtmHome.songs.length > 0) {
+        const seen = new Set(feedData.recommended.map((t) => t.id));
+        const ytmRecs = onDeviceYtmHome.songs.filter((t) => !seen.has(t.id)).slice(0, 12);
+        feedData.recommended = [...ytmRecs, ...feedData.recommended].slice(0, 24);
+      }
       setHomeFeed(feedData);
-      if (queueRef.current.length === 0) {
+      if (
+        reqUid &&
+        hydratedUidRef.current === reqUid &&
+        queueRef.current.length === 0
+      ) {
         const initialQueue = [
           ...(feedData.trending || []),
           ...(feedData.recommended || []),
@@ -953,9 +1247,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       }
     } catch (err) {
+      if (isAbortError(err) || controller.signal.aborted) return;
       setHomeError(err instanceof Error ? err.message : 'Unable to load discovery feed.');
     } finally {
-      setHomeLoading(false);
+      if (reqGen === accountSessionGenRef.current && homeFeedAbortRef.current === controller) {
+        setHomeLoading(false);
+      }
     }
   }, []);
 
@@ -990,38 +1287,87 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     refreshExploreCategories();
   }, [refreshHomeFeed, refreshExploreCategories]);
 
-  // Persist queue/player preferences (debounced)
+  // Fetch canonical production origin for Listen Together invitations (never localhost/BitChord)
   useEffect(() => {
+    let active = true;
+    fetch('/api/listen-together/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { appUrl?: string | null } | null) => {
+        if (!active) return;
+        const resolved = resolveInviteBaseUrl(data?.appUrl || null);
+        if (resolved) {
+          setPublicAppOrigin(resolved);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Listen for browser popstate changes containing Listen Together invitation parameters
+  useEffect(() => {
+    const handlePopState = () => {
+      const parsed = parseListenTogetherInviteFromLocation();
+      if (!parsed.openListenTogether) return;
+      const code = parsed.code || '';
+      savePendingInviteToSession(code);
+      setListenTogetherError(null);
+      setPendingInviteCode(code);
+      setActiveSection('settings');
+      setSettingsSubView('listenTogether');
+      setJoinPartySheetOpen(true);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  // Persist queue/player state strictly under the active verified UID after hydration
+  useEffect(() => {
+    const uid = normalizeVerifiedUid(user?.uid);
+    if (!uid || hydratedUidRef.current !== uid) return;
     if (queue.length === 0) return;
+    const gen = accountSessionGenRef.current;
     const timer = window.setTimeout(() => {
-      saveQueueState({
-        id: 'current',
-        queue: queue.slice(0, 120),
-        currentIndex,
-        currentTime,
-        volume,
-        shuffle,
-        repeatMode,
-        autoplay,
-        playbackSpeed,
-      }).catch(() => {});
+      if (!isActiveAccountSession(uid, gen) || hydratedUidRef.current !== uid) return;
+      saveQueueState(
+        {
+          id: 'current',
+          queue: queue.slice(0, 120),
+          currentIndex,
+          currentTime: currentTimeRef.current,
+          volume,
+          shuffle,
+          repeatMode,
+          autoplay,
+          playbackSpeed,
+        },
+        uid
+      ).catch(() => {});
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [queue, currentIndex, volume, shuffle, repeatMode, autoplay, playbackSpeed]);
+  }, [user?.uid, queue, currentIndex, volume, shuffle, repeatMode, autoplay, playbackSpeed, isActiveAccountSession]);
 
-  // Genuine active listening telemetry (counts strictly active playback seconds, never track durations on click)
-  const flushTelemetry = useCallback(async (forceIncrementPlay = false) => {
-    const tr = sessionTrackRef.current;
-    const pending = pendingStatsSecRef.current;
-    if (!tr || (pending <= 0 && !forceIncrementPlay)) return;
-    pendingStatsSecRef.current = 0;
-    try {
-      const updated = await recordActivePlaybackDelta(tr, pending, forceIncrementPlay);
-      setListeningStats(updated);
-    } catch {
-      // Ignore transient IndexedDB write issue
-    }
-  }, []);
+  // Genuine active listening telemetry (strictly UID-isolated, counts active playback seconds)
+  const flushTelemetry = useCallback(
+    async (forceIncrementPlay = false, explicitUid?: string | null) => {
+      const uid = normalizeVerifiedUid(explicitUid ?? activeUidRef.current ?? userRef.current?.uid);
+      const gen = accountSessionGenRef.current;
+      const tr = sessionTrackRef.current;
+      const pending = pendingStatsSecRef.current;
+      if (!uid || !tr || (pending <= 0 && !forceIncrementPlay)) return;
+      pendingStatsSecRef.current = 0;
+      try {
+        const updated = await recordActivePlaybackDelta(tr, pending, forceIncrementPlay, uid);
+        if (isActiveAccountSession(uid, gen)) {
+          setListeningStats(updated);
+        }
+      } catch {
+        // Ignore transient IndexedDB write issue
+      }
+    },
+    [isActiveAccountSession]
+  );
 
   useEffect(() => {
     if (!isPlaying || isBuffering || isResolvingPlayback || !currentTrack) return;
@@ -1053,21 +1399,30 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (scrobbleTargetSec > 0 && activeSessionSecRef.current >= scrobbleTargetSec) {
           sessionScrobbledRef.current = true;
           const sid = playSessionIdRef.current;
+          const scrobbleUid = activeUidRef.current;
+          const scrobbleGen = accountSessionGenRef.current;
+          const scrobbleSignal = accountAbortControllerRef.current?.signal;
           if (prefsRef.current.listenBrainzEnabled && listenBrainzStatusRef.current?.connected) {
-            fetch('/api/integrations/listenbrainz/scrobble', {
-              method: 'POST',
-              headers: buildIntegrationHeaders(true),
-              credentials: 'include',
-              body: JSON.stringify({
-                title: tr.title,
-                artist: tr.artist,
-                album: tr.album,
-                duration: tr.duration,
-                listenType: 'single',
-                playSessionId: sid,
-              }),
-            })
+            void buildIntegrationHeaders(true)
+              .then((headers) => {
+                if (!isActiveAccountSession(scrobbleUid, scrobbleGen)) return null;
+                return fetch('/api/integrations/listenbrainz/scrobble', {
+                  method: 'POST',
+                  headers,
+                  credentials: 'include',
+                  signal: scrobbleSignal,
+                  body: JSON.stringify({
+                    title: tr.title,
+                    artist: tr.artist,
+                    album: tr.album,
+                    duration: tr.duration,
+                    listenType: 'single',
+                    playSessionId: sid,
+                  }),
+                });
+              })
               .then(async (r) => {
+                if (!r || !isActiveAccountSession(scrobbleUid, scrobbleGen)) return;
                 if (r.status === 401) {
                   setListenBrainzStatus({ connected: false });
                   updatePreferences({ listenBrainzEnabled: false, listenBrainzUsername: '' }).catch(() => {});
@@ -1076,20 +1431,26 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               .catch(() => {});
           }
           if (prefsRef.current.lastFmEnabled && lastFmStatusRef.current?.connected) {
-            fetch('/api/integrations/lastfm/scrobble', {
-              method: 'POST',
-              headers: buildIntegrationHeaders(true),
-              credentials: 'include',
-              body: JSON.stringify({
-                title: tr.title,
-                artist: tr.artist,
-                album: tr.album,
-                duration: tr.duration,
-                listenType: 'single',
-                playSessionId: sid,
-              }),
-            })
+            void buildIntegrationHeaders(true)
+              .then((headers) => {
+                if (!isActiveAccountSession(scrobbleUid, scrobbleGen)) return null;
+                return fetch('/api/integrations/lastfm/scrobble', {
+                  method: 'POST',
+                  headers,
+                  credentials: 'include',
+                  signal: scrobbleSignal,
+                  body: JSON.stringify({
+                    title: tr.title,
+                    artist: tr.artist,
+                    album: tr.album,
+                    duration: tr.duration,
+                    listenType: 'single',
+                    playSessionId: sid,
+                  }),
+                });
+              })
               .then(async (r) => {
+                if (!r || !isActiveAccountSession(scrobbleUid, scrobbleGen)) return;
                 if (r.status === 401) {
                   setLastFmStatus((prev) => (prev ? { ...prev, connected: false, username: undefined } : prev));
                   updatePreferences({ lastFmEnabled: false, lastFmUsername: '' }).catch(() => {});
@@ -1159,8 +1520,19 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (targetIndex: number, list: Track[]) => {
       const initialTrack = list[targetIndex];
       if (!initialTrack) return;
+      console.log('[DEBUG LOG] Step 1 - Requested Track:', {
+        id: initialTrack.id,
+        videoId: initialTrack.videoId,
+        title: initialTrack.title,
+        artist: initialTrack.artist,
+      });
 
-      await flushTelemetry(false);
+      const reqUid = activeUidRef.current;
+      const reqGen = accountSessionGenRef.current;
+      const accountSignal = accountAbortControllerRef.current?.signal;
+
+      await flushTelemetry(false, reqUid);
+      if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return;
       const attemptId = ++playbackAttemptRef.current;
       activeSessionSecRef.current = 0;
       pendingStatsSecRef.current = 0;
@@ -1198,21 +1570,62 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const sourceOrder = prefs.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER;
       const localEnabled = !disabledSources.has('local');
 
-      // 1. Check exact stored offline/local file or Local Device Library match if 'local' source is enabled
+      // 1. Check exact stored offline/local file or Local Device Library match for this UID only
       let matchedLocalBlob: Blob | null = null;
       let matchedLocalInfo: AudioStreamInfo | null = null;
 
-      const directStored = await getAudioFile(track.id);
-      if (attemptId !== playbackAttemptRef.current) return;
-      if (directStored?.blob) {
-        matchedLocalBlob = directStored.blob;
-        matchedLocalInfo = await inspectLocalAudioBlob(directStored.blob, track.title, track.duration);
+      const directStored = await getAudioFile(track.id, reqUid);
+      console.log('[DEBUG LOG] Step 2 - IndexedDB Audio Check:', {
+        hit: Boolean(directStored?.blob),
+        storedId: directStored?.id,
+        storedTitle: directStored?.track?.title,
+      });
+      if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
+      let validDirectStored = directStored;
+      if (validDirectStored?.blob) {
+        const associationCheck = validateStoredAudioAssociation(validDirectStored, track);
+        if (!associationCheck.valid) {
+          validDirectStored = undefined;
+          await deleteAudioFile(track.id, reqUid).catch(() => {});
+          void refreshStorageState(reqUid, reqGen);
+        }
+      }
+      if (validDirectStored?.blob) {
+        matchedLocalBlob = validDirectStored.blob;
+        matchedLocalInfo = await inspectLocalAudioBlob(validDirectStored.blob, track.title, track.duration);
+        if (validDirectStored.actualCodec) {
+          matchedLocalInfo = {
+            ...matchedLocalInfo,
+            codec: validDirectStored.actualCodec,
+            bitrateKbps: validDirectStored.actualBitrateKbps || matchedLocalInfo.bitrateKbps,
+            isLossless: Boolean(validDirectStored.isLossless),
+          };
+        }
+        // Use locally cached offline artwork data URL so cover art and dynamic palette work 100% offline
+        if (validDirectStored.artworkDataUrl) {
+          const cachedArtUrl = validDirectStored.artworkDataUrl;
+          track = {
+            ...track,
+            artwork: cachedArtUrl,
+            isOfflineCached: true,
+          };
+          setQueue((prevQueue) => {
+            if (targetIndex < 0 || targetIndex >= prevQueue.length) return prevQueue;
+            if (prevQueue[targetIndex]?.id !== track.id) return prevQueue;
+            if (prevQueue[targetIndex]?.artwork === cachedArtUrl) return prevQueue;
+            const copy = [...prevQueue];
+            copy[targetIndex] = { ...copy[targetIndex], artwork: cachedArtUrl, isOfflineCached: true };
+            return copy;
+          });
+          applyTrackPaletteImmediately(track);
+        }
       } else if (localEnabled && sourceOrder[0] === 'local') {
         const localMatch = await matchLocalLibraryTrack(
           track,
-          localFilesRef.current.map((f) => f.track)
+          localFilesRef.current.map((f) => f.track),
+          reqUid
         );
-        if (attemptId !== playbackAttemptRef.current) return;
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
         if (localMatch) {
           matchedLocalBlob = localMatch.blob;
           matchedLocalInfo = localMatch.audioInfo;
@@ -1221,9 +1634,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       // 2. Multi-Source Audio Resolution:
-      // Resolve catalog-only / preview-only tracks, YouTube song entries,
-      // Spotify tracks when user isn't Premium, OR whenever an enabled higher-priority source
-      // (including custom addons, WebDAV, Spotify, Audius, Jamendo) sits ahead of the track's origin source.
+      // When a track has a valid YouTube Music videoId, prioritize that exact recording through
+      // the existing permitted YouTube playback integration instead of replacing it with third-party search results.
+      const knownYtVideoId = extractValidTrackYoutubeVideoId(track);
+      const hasPinnedYoutubeRecording =
+        Boolean(knownYtVideoId) && !disabledSources.has('youtube_music');
+      if (knownYtVideoId && !track.videoId) {
+        track = { ...track, videoId: knownYtVideoId };
+      }
+
       const isExplicitMusicVideo =
         track.provider === 'youtube' &&
         track.capabilities.requiresVisibleVideo &&
@@ -1233,8 +1652,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const currentPriorityIdx = sourceOrder.indexOf(currentTrackSourceId);
       const hasHigherPriorityAudioSource = sourceOrder.some((id, idx) => {
         if (id === 'local' || id === 'youtube_music' || disabledSources.has(id)) return false;
-        if (id === 'spotify' && !spotifyStatusRef.current?.isPremium) return false;
-        if (currentPriorityIdx === -1) return true;
+        if (currentPriorityIdx === -1) {
+          return !(track.provider === 'spotify' && spotifyStatusRef.current?.isPremium);
+        }
         return idx < currentPriorityIdx;
       });
 
@@ -1244,6 +1664,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const shouldResolveAcrossSources =
         !matchedLocalBlob &&
         !isExplicitMusicVideo &&
+        !hasPinnedYoutubeRecording &&
         (!track.audioInfo ||
           track.provider === 'itunes' ||
           track.provider === 'deezer' ||
@@ -1252,6 +1673,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           spotifyNeedsAudioFallback ||
           hasHigherPriorityAudioSource ||
           disabledSources.has(currentTrackSourceId));
+
+      console.log('[DEBUG LOG] Step 2b - startTrackAtIndex Decision:', {
+        shouldResolveAcrossSources,
+        provider: track.provider,
+        id: track.id,
+        videoId: track.videoId,
+      });
 
       let resolvedCandidates: ResolvedStreamCandidate[] = [];
 
@@ -1265,11 +1693,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           // Ignore
         }
         try {
-          const resolveHeaders = buildIntegrationHeaders(true);
+          const resolveHeaders = await buildIntegrationHeaders(true);
+          if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
           const res = await fetch('/api/playback/resolve', {
             method: 'POST',
             headers: resolveHeaders,
             credentials: 'include',
+            signal: accountSignal,
             body: JSON.stringify({
               title: track.title,
               artist: track.artist,
@@ -1280,14 +1710,16 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               language: track.language,
               videoId: track.videoId,
               preferredQuality: prefs.audioQuality,
+              trackLengthToleranceSec: prefs.trackLengthToleranceSec ?? 5,
               sourceOrder: prefs.audioSourceOrder,
               disabledSources: prefs.disabledAudioSources,
               customAddons: prefs.customAudioAddons || [],
               webdavSources: prefs.webdavSources || [],
+              smbSources: prefs.smbSources || [],
               sourceConfigs: prefs.sourceConfigs || {},
             }),
           });
-          if (attemptId !== playbackAttemptRef.current) return;
+          if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
 
           if (res.ok) {
             const payload = (await res.json()) as ResolvedPlaybackPayload;
@@ -1304,6 +1736,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
 
             if (payload.resolved && payload.track) {
+              console.log('[DEBUG LOG] Step 3 - Resolver Response:', {
+                provider: payload.track.provider,
+                trackId: payload.track.id,
+                videoId: payload.track.videoId,
+                title: payload.track.title,
+                playbackRef: payload.track.playbackRef,
+              });
               const activeAudioInfo = payload.audioInfo || payload.track.audioInfo || null;
               const isOfficialVideo =
                 payload.sourceType === 'official-video' ||
@@ -1349,9 +1788,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               if (localEnabled) {
                 const localFallback = await matchLocalLibraryTrack(
                   track,
-                  localFilesRef.current.map((f) => f.track)
+                  localFilesRef.current.map((f) => f.track),
+                  reqUid
                 );
-                if (attemptId !== playbackAttemptRef.current) return;
+                if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
                 if (localFallback) {
                   matchedLocalBlob = localFallback.blob;
                   matchedLocalInfo = localFallback.audioInfo;
@@ -1404,19 +1844,22 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               }
             }
           }
-        } catch {
+        } catch (err) {
+          if (isAbortError(err) || attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) {
+            return;
+          }
           setIsPlaying(false);
           setPlayerError('Audio unavailable for this track across enabled sources.');
           pushToast('Audio unavailable for this track across enabled sources.', 'info');
           return;
         } finally {
-          if (attemptId === playbackAttemptRef.current) {
+          if (attemptId === playbackAttemptRef.current && (!reqUid || isActiveAccountSession(reqUid, reqGen))) {
             setIsResolvingPlayback(false);
           }
         }
       }
 
-      if (attemptId !== playbackAttemptRef.current) return;
+      if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
       sessionTrackRef.current = track;
 
       // Update palette only if stream resolution supplied a newer artwork URL
@@ -1424,27 +1867,27 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         applyTrackPaletteImmediately(track);
       }
 
-      // Record listening history locally & optionally in cloud
-      if (activeLibraryScopeRef.current === 'default') {
-        recordHistoryLocal(track)
-          .then(() => loadHistory().then(setHistory))
+      // Record listening history strictly under the active verified UID
+      if (reqUid) {
+        recordHistoryLocal(track, reqUid)
+          .then(() => loadHistory(reqUid))
+          .then((items) => {
+            if (isActiveAccountSession(reqUid, reqGen)) {
+              setHistory(items);
+            }
+          })
           .catch(() => {});
-      } else {
-        setHistory((prev) => [
-          { track, playedAt: Date.now() },
-          ...prev.filter((item) => item.track.id !== track.id),
-        ].slice(0, 200));
-      }
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncHistoryToCloud(userRef.current, track, prefsRef.current).catch(() => {});
       }
 
-      // Optional ListenBrainz & Last.fm Now Playing submission (server cookie session — zero frontend tokens)
+      // Optional ListenBrainz & Last.fm Now Playing submission (verified Firebase token + server session)
       if (prefsRef.current.listenBrainzEnabled && listenBrainzStatusRef.current?.connected) {
+        const scrobbleHeaders = await buildIntegrationHeaders(true);
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
         fetch('/api/integrations/listenbrainz/scrobble', {
           method: 'POST',
-          headers: buildIntegrationHeaders(true),
+          headers: scrobbleHeaders,
           credentials: 'include',
+          signal: accountSignal,
           body: JSON.stringify({
             title: track.title,
             artist: track.artist,
@@ -1455,6 +1898,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }),
         })
           .then((r) => {
+            if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return;
             if (r.status === 401) {
               setListenBrainzStatus({ connected: false });
               updatePreferences({ listenBrainzEnabled: false, listenBrainzUsername: '' }).catch(() => {});
@@ -1463,10 +1907,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .catch(() => {});
       }
       if (prefsRef.current.lastFmEnabled && lastFmStatusRef.current?.connected) {
+        const scrobbleHeaders = await buildIntegrationHeaders(true);
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
         fetch('/api/integrations/lastfm/scrobble', {
           method: 'POST',
-          headers: buildIntegrationHeaders(true),
+          headers: scrobbleHeaders,
           credentials: 'include',
+          signal: accountSignal,
           body: JSON.stringify({
             title: track.title,
             artist: track.artist,
@@ -1477,6 +1924,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           }),
         })
           .then((r) => {
+            if (reqUid && !isActiveAccountSession(reqUid, reqGen)) return;
             if (r.status === 401) {
               setLastFmStatus((prev) => (prev ? { ...prev, connected: false, username: undefined } : prev));
               updatePreferences({ lastFmEnabled: false, lastFmUsername: '' }).catch(() => {});
@@ -1485,11 +1933,72 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .catch(() => {});
       }
 
-      const isDirectStreamUrl =
+      let isDirectStreamUrl =
         Boolean(track.playbackRef) &&
         (track.playbackRef.startsWith('/api/sources/stream-proxy') ||
           track.playbackRef.startsWith('http://') ||
           track.playbackRef.startsWith('https://'));
+
+      // Backend YouTube audio URL resolution & deciphering (ticket-backed stream)
+      const targetYtVideoId =
+        track.provider === 'youtube' || track.playbackStatus === 'official-video'
+          ? (track.videoId || (!isDirectStreamUrl ? track.playbackRef : undefined) || '').replace(/^ytm_/, '')
+          : '';
+      if (!isDirectStreamUrl && !isExplicitMusicVideo && /^[a-zA-Z0-9_-]{6,20}$/.test(targetYtVideoId)) {
+        let ytmStream: Awaited<ReturnType<typeof resolveYtmAudioStreamUrl>>;
+        try {
+          ytmStream = await resolveYtmAudioStreamUrl(targetYtVideoId, { signal: accountSignal });
+        } catch (err) {
+          if (isAbortError(err)) return;
+          ytmStream = { ok: false, error: 'Unable to resolve YouTube Music audio stream.' };
+        }
+        if (attemptId !== playbackAttemptRef.current || (reqUid && !isActiveAccountSession(reqUid, reqGen))) return;
+        if (ytmStream.ok && ytmStream.url) {
+          const ytmAudioInfo: AudioStreamInfo = {
+            codec: ytmStream.codec || 'AAC',
+            container: ytmStream.container || 'M4A/MP4',
+            bitrateKbps: ytmStream.bitrateKbps || 160,
+            sampleRateHz: ytmStream.sampleRateHz || 44100,
+            channels: ytmStream.channels || 2,
+            isLossless: false,
+            sourceId: 'youtube_music',
+            sourceName: 'YouTube Music',
+          };
+          const updatedTrack: Track = {
+            ...track,
+            provider: 'youtube',
+            videoId: targetYtVideoId,
+            playbackRef: ytmStream.url,
+            sourceId: 'youtube_music',
+            sourceName: 'YouTube Music',
+            audioInfo: ytmAudioInfo,
+            playbackStatus: 'full-audio',
+            capabilities: {
+              ...track.capabilities,
+              audioOnly: true,
+              requiresVisibleVideo: false,
+              supportsEqualizer: true,
+              supportsVisualizer: true,
+              supportsCrossfade: true,
+              supportsPlaybackSpeed: true,
+              isPreviewOnly: false,
+              qualityLabel: `${ytmAudioInfo.bitrateKbps} kbps · ${ytmAudioInfo.codec} · On-Device`,
+            },
+          };
+          track = updatedTrack;
+          isDirectStreamUrl = true;
+          sessionTrackRef.current = updatedTrack;
+          setActiveAudioInfo(ytmAudioInfo);
+          setQueue((prev) => prev.map((qItem, idx) => (idx === targetIndex ? updatedTrack : qItem)));
+        }
+      }
+
+      console.log('[DEBUG LOG] Step 5 - Final URL given to audio element:', {
+        provider: track.provider,
+        id: track.id,
+        videoId: track.videoId,
+        playbackRef: track.playbackRef,
+      });
 
       // Unified YouTube Playback Mode (when no direct audio stream URL was extracted)
       if (
@@ -1654,16 +2163,40 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             activeOfficialVideoCandidate ||
             resolvedCandidates.find((c) => c.track.provider === 'youtube' || c.track.videoId)?.track;
           const fallbackVideoId =
-            ytCand?.videoId || (ytCand && 'playbackRef' in ytCand ? ytCand.playbackRef : undefined);
-          if (fallbackVideoId) {
-            setOfficialVideoModal({
+            track.videoId ||
+            initialTrack.videoId ||
+            ytCand?.videoId ||
+            (ytCand && 'playbackRef' in ytCand ? ytCand.playbackRef : undefined);
+          if (fallbackVideoId && /^[a-zA-Z0-9_-]{6,20}$/.test(fallbackVideoId)) {
+            const embedTrack: Track = {
+              ...initialTrack,
               videoId: fallbackVideoId,
-              title: track.title,
-              artist: track.artist,
-              duration: track.duration,
-              artwork: track.artwork,
-            });
-            pushToast('Direct stream unavailable; switched to Official Video mode.', 'info');
+              playbackRef: fallbackVideoId,
+              provider: 'youtube',
+              playbackStatus: 'official-video',
+              capabilities: {
+                ...initialTrack.capabilities,
+                audioOnly: false,
+                requiresVisibleVideo: true,
+                isPreviewOnly: false,
+                qualityLabel: 'YouTube Official · Embedded',
+              },
+            };
+            sessionTrackRef.current = embedTrack;
+            setQueue((prev) =>
+              prev.map((qItem, idx) => (idx === targetIndex ? embedTrack : qItem))
+            );
+            audioEngine.stop();
+            spotifyPlayer.pause().catch(() => {});
+            setActivePlaybackEngine('youtube');
+            activePlaybackEngineRef.current = 'youtube';
+            setIsPlaying(true);
+            setIsBuffering(true);
+            try {
+              ytControllerRef.current?.play();
+            } catch {
+              // Controller will start when ready
+            }
             return;
           }
           throw lastErr || new Error('Unable to start audio stream from available sources.');
@@ -1737,7 +2270,16 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const existingIds = new Set(q.map((t) => t.id));
       let addedTracks: Track[] = [];
 
-      if (curTrack?.artist) {
+      if (curTrack?.videoId) {
+        try {
+          const upNextTracks = await getYtmUpNextOnDevice(curTrack.videoId, 12);
+          addedTracks = upNextTracks.filter((t) => !existingIds.has(t.id)).slice(0, 8);
+        } catch {
+          // Fall back to catalog search / discovery pool
+        }
+      }
+
+      if (addedTracks.length === 0 && curTrack?.artist) {
         try {
           const res = await fetch(
             `/api/search?q=${encodeURIComponent(curTrack.artist)}&filter=songs`
@@ -1995,6 +2537,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const activeSourceId = cur.sourceId || cur.provider;
       if (activeSourceId) {
         failedSourceIdsRef.current.add(activeSourceId);
+        if (activeSourceId === 'youtube' || activeSourceId === 'youtube_music') {
+          failedSourceIdsRef.current.add('youtube');
+          failedSourceIdsRef.current.add('youtube_music');
+        }
       }
 
       try {
@@ -2010,7 +2556,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         if (nextCandidates.length === 0) {
           const prefs = prefsRef.current;
-          const headers = buildIntegrationHeaders(true);
+          const headers = await buildIntegrationHeaders(true);
           const res = await fetch('/api/playback/resolve', {
             method: 'POST',
             headers,
@@ -2025,11 +2571,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               language: cur.language,
               videoId: cur.videoId,
               preferredQuality: prefs.audioQuality,
+              trackLengthToleranceSec: prefs.trackLengthToleranceSec ?? 5,
               sourceOrder: prefs.audioSourceOrder,
               disabledSources: prefs.disabledAudioSources,
               excludeSourceIds: Array.from(failedSet),
               customAddons: prefs.customAudioAddons || [],
               webdavSources: prefs.webdavSources || [],
+              smbSources: prefs.smbSources || [],
               sourceConfigs: prefs.sourceConfigs || {},
             }),
           });
@@ -2096,6 +2644,96 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           } catch {
             failedSourceIdsRef.current.add(cand.sourceId);
           }
+        }
+
+        const fallbackVideoId = cur.videoId || (cur.id?.startsWith('ytm_') ? cur.id.slice(4) : undefined);
+        if (fallbackVideoId && /^[a-zA-Z0-9_-]{6,20}$/.test(fallbackVideoId)) {
+          // Try on-device YouTube direct stream URL first if not already failed
+          if (!failedSet.has('youtube_music')) {
+            const ytmFallbackStream = await resolveYtmAudioStreamUrl(fallbackVideoId);
+            if (attemptId !== playbackAttemptRef.current) return;
+            if (ytmFallbackStream.ok && ytmFallbackStream.url) {
+              try {
+                spotifyPlayer.pause().catch(() => {});
+                await audioEngine.loadAndPlay(ytmFallbackStream.url, {
+                  isBlob: false,
+                  startTime: resumePos,
+                  crossfadeSeconds: 0,
+                  autoplay: true,
+                });
+                const ytmAudioInfo: AudioStreamInfo = {
+                  codec: ytmFallbackStream.codec || 'AAC',
+                  container: ytmFallbackStream.container || 'M4A/MP4',
+                  bitrateKbps: ytmFallbackStream.bitrateKbps || 160,
+                  sampleRateHz: ytmFallbackStream.sampleRateHz || 44100,
+                  channels: ytmFallbackStream.channels || 2,
+                  isLossless: false,
+                  sourceId: 'youtube_music',
+                  sourceName: 'YouTube Music',
+                };
+                const mergedYtmTrack: Track = {
+                  ...cur,
+                  provider: 'youtube',
+                  videoId: fallbackVideoId,
+                  playbackRef: ytmFallbackStream.url,
+                  sourceId: 'youtube_music',
+                  sourceName: 'YouTube Music',
+                  audioInfo: ytmAudioInfo,
+                  playbackStatus: 'full-audio',
+                  capabilities: {
+                    ...cur.capabilities,
+                    audioOnly: true,
+                    requiresVisibleVideo: false,
+                    supportsEqualizer: true,
+                    supportsVisualizer: true,
+                    supportsCrossfade: true,
+                    isPreviewOnly: false,
+                    qualityLabel: `${ytmAudioInfo.bitrateKbps} kbps · ${ytmAudioInfo.codec} · On-Device`,
+                  },
+                };
+                sessionTrackRef.current = mergedYtmTrack;
+                setActiveAudioInfo(ytmAudioInfo);
+                setPlayerError(null);
+                setQueue((prev) =>
+                  prev.map((qItem, idx) => (idx === curIdx ? mergedYtmTrack : qItem))
+                );
+                pushToast('Switched to on-device YouTube Music stream.', 'info');
+                return;
+              } catch {
+                failedSourceIdsRef.current.add('youtube_music');
+              }
+            }
+          }
+
+          const embedTrack: Track = {
+            ...cur,
+            videoId: fallbackVideoId,
+            playbackRef: fallbackVideoId,
+            provider: 'youtube',
+            playbackStatus: 'official-video',
+            capabilities: {
+              ...cur.capabilities,
+              audioOnly: false,
+              requiresVisibleVideo: true,
+              isPreviewOnly: false,
+              qualityLabel: 'YouTube Official · Embedded',
+            },
+          };
+          sessionTrackRef.current = embedTrack;
+          setQueue((prev) => prev.map((qItem, idx) => (idx === curIdx ? embedTrack : qItem)));
+          audioEngine.stop();
+          spotifyPlayer.pause().catch(() => {});
+          setActivePlaybackEngine('youtube');
+          activePlaybackEngineRef.current = 'youtube';
+          setPlayerError(null);
+          setIsPlaying(true);
+          setIsBuffering(true);
+          try {
+            ytControllerRef.current?.play();
+          } catch {
+            // Controller will start when ready
+          }
+          return;
         }
 
         setPlayerError(reasonMsg || 'Audio stream unavailable across enabled sources.');
@@ -2231,10 +2869,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (
       track: Track,
       overrideSource?: 'auto' | LyricsProviderId,
-      prefsOverride?: UserPreferences
+      prefsOverride?: UserPreferences,
+      signal?: AbortSignal
     ): Promise<LyricsPayload> => {
       const effectivePrefs = prefsOverride || prefsRef.current;
-      const savedSource = overrideSource ?? (await getTrackLyricsSource(track.id));
+      const uid = getAccountOwnerKey();
+      const savedSource = overrideSource ?? (await getTrackLyricsSource(track.id, uid));
       const params = new URLSearchParams({
         title: track.title,
         artist: track.artist,
@@ -2252,80 +2892,140 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (effectivePrefs.disabledLyricsProviders && effectivePrefs.disabledLyricsProviders.length > 0) {
         params.set('disabled', effectivePrefs.disabledLyricsProviders.join(','));
       }
-      const res = await fetch(`/api/lyrics?${params.toString()}`);
+      const res = await fetch(`/api/lyrics?${params.toString()}`, { signal });
       if (!res.ok) throw new Error('Lyrics lookup failed');
       return (await res.json()) as LyricsPayload;
     },
-    []
+    [getAccountOwnerKey]
   );
 
-  // Fetch synced lyrics whenever currentTrack or global lyrics preferences change
+  // Fetch synced lyrics whenever currentTrack, active account, or global lyrics preferences change
   useEffect(() => {
-    if (!currentTrack) {
+    const reqUid = normalizeVerifiedUid(user?.uid);
+    if (!currentTrack || !reqUid) {
       setLyrics(null);
       setTrackLyricsSource('auto');
       return;
     }
+    console.log('[DEBUG LOG] Step 6 - Lyrics Request Identity:', {
+      currentTrackId: currentTrack.id,
+      videoId: currentTrack.videoId,
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+    });
     let cancelled = false;
+    const reqGen = accountSessionGenRef.current;
+    const controller = new AbortController();
     setLyricsLoading(true);
 
     (async () => {
       try {
-        const savedSource = await getTrackLyricsSource(currentTrack.id);
-        if (!cancelled) setTrackLyricsSource(savedSource);
+        const savedSource = await getTrackLyricsSource(currentTrack.id, reqUid);
+        if (cancelled || !isActiveAccountSession(reqUid, reqGen)) return;
+        setTrackLyricsSource(savedSource);
 
-        // 1. Check user-imported .lrc in IndexedDB first (unless explicitly testing a remote provider)
-        const custom = await getCustomLyrics(currentTrack.id);
-        if (custom?.lrcText && savedSource === 'auto' && !cancelled) {
-          const parsed = parseClientLrc(custom.lrcText);
-          if (parsed.lines.length > 0) {
-            setLyrics({
-              status: 'synced',
-              source: 'local-lrc',
-              sourceLabel: 'Imported .LRC',
-              selectedMode: 'auto',
-              syncType: parsed.hasWordTimestamps ? 'word' : 'line',
-              lines: parsed.lines,
-              hasWordTimestamps: parsed.hasWordTimestamps,
-            });
+        // 1. Check user-imported .lrc or offline-cached lyrics in UID-scoped IndexedDB first
+        const custom = await getCustomLyrics(currentTrack.id, reqUid);
+        if (cancelled || !isActiveAccountSession(reqUid, reqGen)) return;
+        if (custom && savedSource === 'auto') {
+          if (custom.lyricsPayload && (custom.lyricsPayload.status === 'synced' || custom.lyricsPayload.status === 'plain')) {
+            setLyrics(custom.lyricsPayload);
             setLyricsLoading(false);
             return;
           }
+          if (custom.lrcText) {
+            const parsed = parseClientLrc(custom.lrcText);
+            if (parsed.lines.length > 0) {
+              setLyrics({
+                status: 'synced',
+                source: custom.isOfflineCached ? (custom.lyricsPayload?.source || 'lrclib') : 'local-lrc',
+                sourceLabel: custom.isOfflineCached
+                  ? `${custom.lyricsPayload?.sourceLabel || 'Cached Lyrics'} (Offline)`
+                  : 'Imported .LRC',
+                selectedMode: 'auto',
+                syncType: parsed.hasWordTimestamps ? 'word' : 'line',
+                lines: parsed.lines,
+                hasWordTimestamps: parsed.hasWordTimestamps,
+              });
+              setLyricsLoading(false);
+              return;
+            }
+            if (custom.lrcText.trim().length > 0) {
+              setLyrics({
+                status: 'plain',
+                source: custom.isOfflineCached ? (custom.lyricsPayload?.source || 'lrclib') : 'local-lrc',
+                sourceLabel: custom.isOfflineCached
+                  ? `${custom.lyricsPayload?.sourceLabel || 'Cached Lyrics'} (Offline)`
+                  : 'Imported Lyrics',
+                selectedMode: 'auto',
+                syncType: 'plain',
+                lines: [],
+                plainLyrics: custom.lrcText.trim(),
+              });
+              setLyricsLoading(false);
+              return;
+            }
+          }
         }
 
-        // 2. Query backend multi-provider BitChord lyrics engine
-        const data = await fetchLyricsForTrack(currentTrack, savedSource, preferences);
-        if (!cancelled) setLyrics(data);
-      } catch {
-        if (!cancelled) {
-          setLyrics({
-            status: 'unavailable',
-            source: 'none',
-            lines: [],
-            message: 'Lyrics providers are temporarily unreachable. You can attach a local .lrc file.',
-          });
+        // Also check if lyricsPayload is attached directly to the stored offline audio record
+        const storedAudio = await getAudioFile(currentTrack.id, reqUid);
+        if (cancelled || !isActiveAccountSession(reqUid, reqGen)) return;
+        if (
+          storedAudio?.lyricsPayload &&
+          savedSource === 'auto' &&
+          (storedAudio.lyricsPayload.status === 'synced' || storedAudio.lyricsPayload.status === 'plain')
+        ) {
+          setLyrics(storedAudio.lyricsPayload);
+          setLyricsLoading(false);
+          return;
         }
+
+        // 2. Query backend multi-provider lyrics engine
+        const data = await fetchLyricsForTrack(currentTrack, savedSource, preferences, controller.signal);
+        if (!cancelled && isActiveAccountSession(reqUid, reqGen)) {
+          setLyrics(data);
+        }
+      } catch (err) {
+        if (cancelled || isAbortError(err) || !isActiveAccountSession(reqUid, reqGen)) return;
+        setLyrics({
+          status: 'unavailable',
+          source: 'none',
+          lines: [],
+          message:
+            typeof navigator !== 'undefined' && navigator.onLine === false
+              ? 'You are offline and no cached lyrics were stored for this track.'
+              : 'Lyrics providers are temporarily unreachable. You can attach a local .lrc file.',
+        });
       } finally {
-        if (!cancelled) setLyricsLoading(false);
+        if (!cancelled && isActiveAccountSession(reqUid, reqGen)) {
+          setLyricsLoading(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [
+    user?.uid,
     currentTrack?.id,
     preferences.lyricsAutoSelect,
     preferences.lyricsSourceOrder,
     preferences.disabledLyricsProviders,
     fetchLyricsForTrack,
+    isActiveAccountSession,
   ]);
 
   const selectTrackLyricsSource = useCallback(
     async (source: 'auto' | LyricsProviderId) => {
       const track = currentTrackRef.current;
-      if (!track) return;
-      await saveTrackLyricsSource(track.id, source);
+      const uid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!track || !uid) return;
+      await saveTrackLyricsSource(track.id, source, uid);
+      if (!isActiveAccountSession(uid, gen)) return;
       setTrackLyricsSource(source);
 
       // Instant optimistic switch if providers array is already available for manual provider
@@ -2360,43 +3060,70 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       setLyricsLoading(true);
       try {
-        const data = await fetchLyricsForTrack(track, source, prefsRef.current);
+        const data = await fetchLyricsForTrack(
+          track,
+          source,
+          prefsRef.current,
+          accountAbortControllerRef.current?.signal
+        );
+        if (!isActiveAccountSession(uid, gen)) return;
         setLyrics(data);
         const label = source === 'auto' ? 'Automatic' : LYRICS_PROVIDER_CATALOG[source]?.name || source;
         pushToast(`Lyrics source set to ${label} for this song.`, 'success');
-      } catch {
-        pushToast('Unable to switch lyrics source right now.', 'error');
+      } catch (err) {
+        if (!isAbortError(err) && isActiveAccountSession(uid, gen)) {
+          pushToast('Unable to switch lyrics source right now.', 'error');
+        }
       } finally {
-        setLyricsLoading(false);
+        if (isActiveAccountSession(uid, gen)) {
+          setLyricsLoading(false);
+        }
       }
     },
-    [fetchLyricsForTrack, lyrics?.providers, pushToast]
+    [fetchLyricsForTrack, getAccountOwnerKey, isActiveAccountSession, lyrics?.providers, pushToast]
   );
 
   const refreshTrackLyrics = useCallback(async () => {
     const track = currentTrackRef.current;
-    if (!track) return;
+    const uid = getAccountOwnerKey();
+    const gen = accountSessionGenRef.current;
+    if (!track || !uid) return;
     setLyricsLoading(true);
     try {
-      const savedSource = await getTrackLyricsSource(track.id);
-      const data = await fetchLyricsForTrack(track, savedSource, prefsRef.current);
-      setLyrics(data);
-    } catch {
-      pushToast('Unable to refresh lyrics providers right now.', 'error');
+      const savedSource = await getTrackLyricsSource(track.id, uid);
+      const data = await fetchLyricsForTrack(
+        track,
+        savedSource,
+        prefsRef.current,
+        accountAbortControllerRef.current?.signal
+      );
+      if (isActiveAccountSession(uid, gen)) {
+        setLyrics(data);
+      }
+    } catch (err) {
+      if (!isAbortError(err) && isActiveAccountSession(uid, gen)) {
+        pushToast('Unable to refresh lyrics providers right now.', 'error');
+      }
     } finally {
-      setLyricsLoading(false);
+      if (isActiveAccountSession(uid, gen)) {
+        setLyricsLoading(false);
+      }
     }
-  }, [fetchLyricsForTrack, pushToast]);
+  }, [fetchLyricsForTrack, getAccountOwnerKey, isActiveAccountSession, pushToast]);
 
   const importTrackLrc = useCallback(
     async (trackId: string, lrcFile: File) => {
+      const uid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!uid) return;
       const text = await lrcFile.text();
       const parsed = parseClientLrc(text);
       if (parsed.lines.length === 0) {
         pushToast('No valid [mm:ss.xx] timestamps found in that .lrc file.', 'error');
         return;
       }
-      await saveCustomLyrics(trackId, text);
+      await saveCustomLyrics(trackId, text, uid);
+      if (!isActiveAccountSession(uid, gen)) return;
       if (currentTrackRef.current?.id === trackId) {
         setLyrics({
           status: 'synced',
@@ -2407,7 +3134,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       pushToast('Synchronized .lrc lyrics attached.', 'success');
     },
-    [pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   // Queue operations
@@ -2491,79 +3218,175 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setDuration(0);
   }, []);
 
-  // Library operations (isolated per active Personal/Brand profile when switched)
+  // Combine device-local likes/albums/artists with read-only synced YouTube Music library
+  // scoped strictly to (verifiedUid, activeProfileId) so YTM data never pollutes local storage.
+  const activeYtmLibraryForProfile = useMemo<YouTubeMusicLibrarySync | null>(() => {
+    const verifiedUid = normalizeVerifiedUid(user?.uid);
+    if (!verifiedUid || ytMusicStatus?.connected === false || !ytMusicLibrary) {
+      return null;
+    }
+    const statusProfileId = ytMusicStatus?.activeProfile?.id || '';
+    const libProfileId = ytMusicLibrary.activeProfile?.id || '';
+    if (statusProfileId && libProfileId && statusProfileId !== libProfileId) {
+      return null;
+    }
+    return ytMusicLibrary;
+  }, [user?.uid, ytMusicStatus?.connected, ytMusicStatus?.activeProfile?.id, ytMusicLibrary]);
+
+  const combinedLikedTracks = useMemo<Track[]>(() => {
+    const remote = activeYtmLibraryForProfile?.likedTracks || [];
+    if (remote.length === 0) return likedTracks;
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const t of likedTracks) {
+      if (t?.id && !seen.has(t.id)) {
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+    for (const t of remote) {
+      if (t?.id && !seen.has(t.id)) {
+        seen.add(t.id);
+        out.push(t);
+      }
+    }
+    return out;
+  }, [likedTracks, activeYtmLibraryForProfile]);
+
+  const combinedSavedAlbums = useMemo<AlbumSummary[]>(() => {
+    const remote = activeYtmLibraryForProfile?.savedAlbums || [];
+    if (remote.length === 0) return savedAlbums;
+    const seen = new Set<string>();
+    const out: AlbumSummary[] = [];
+    for (const a of savedAlbums) {
+      if (a?.id && !seen.has(a.id)) {
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    for (const a of remote) {
+      if (a?.id && !seen.has(a.id)) {
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    return out;
+  }, [savedAlbums, activeYtmLibraryForProfile]);
+
+  const combinedFavoriteArtists = useMemo<ArtistSummary[]>(() => {
+    const remote = activeYtmLibraryForProfile?.followedArtists || [];
+    if (remote.length === 0) return favoriteArtists;
+    const seen = new Set<string>();
+    const out: ArtistSummary[] = [];
+    for (const a of favoriteArtists) {
+      if (a?.id && !seen.has(a.id)) {
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    for (const a of remote) {
+      if (a?.id && !seen.has(a.id)) {
+        seen.add(a.id);
+        out.push(a);
+      }
+    }
+    return out;
+  }, [favoriteArtists, activeYtmLibraryForProfile]);
+
+  const combinedHistory = useMemo<HistoryEntry[]>(() => {
+    const remoteTracks = activeYtmLibraryForProfile?.historyTracks || [];
+    const profileScope =
+      ytMusicStatus?.activeProfile?.id || activeYtmLibraryForProfile?.activeProfile?.id || 'default';
+    return mergeListeningHistory(history, remoteTracks, profileScope);
+  }, [history, activeYtmLibraryForProfile, ytMusicStatus?.activeProfile?.id]);
+
+  // Library operations (strictly isolated per verified Firebase UID on this device)
   const isTrackLiked = useCallback(
-    (trackId: string) => likedTracks.some((t) => t.id === trackId),
-    [likedTracks]
+    (trackId: string) => combinedLikedTracks.some((t) => t.id === trackId),
+    [combinedLikedTracks]
   );
 
   const toggleLikeTrack = useCallback(
     async (track: Track) => {
-      const exists = likedTracks.some((t) => t.id === track.id);
-      const nextLiked = !exists;
-      if (activeLibraryScopeRef.current === 'default') {
-        await setLikedTrackLocal(track, nextLiked);
+      const uid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!uid) return;
+      const inLocal = likedTracks.some((t) => t.id === track.id);
+      const inCombined = combinedLikedTracks.some((t) => t.id === track.id);
+      if (inCombined && !inLocal) {
+        pushToast('This song is liked in your connected YouTube Music account.', 'info');
+        return;
       }
+      const nextLiked = !inLocal;
+      await setLikedTrackLocal(track, nextLiked, uid);
+      if (!isActiveAccountSession(uid, gen)) return;
       setLikedTracks((prev) =>
         nextLiked ? [track, ...prev.filter((t) => t.id !== track.id)] : prev.filter((t) => t.id !== track.id)
       );
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncLikedTrackToCloud(userRef.current, track, nextLiked, prefsRef.current).catch(() => {});
-      }
       pushToast(nextLiked ? `Saved "${track.title}" to Liked Songs.` : `Removed "${track.title}" from Liked Songs.`);
     },
-    [likedTracks, pushToast]
+    [combinedLikedTracks, getAccountOwnerKey, isActiveAccountSession, likedTracks, pushToast]
   );
 
   const isAlbumSaved = useCallback(
-    (albumId: string) => savedAlbums.some((a) => a.id === albumId),
-    [savedAlbums]
+    (albumId: string) => combinedSavedAlbums.some((a) => a.id === albumId),
+    [combinedSavedAlbums]
   );
 
   const toggleSaveAlbum = useCallback(
     async (album: AlbumSummary) => {
-      const exists = savedAlbums.some((a) => a.id === album.id);
-      const nextSaved = !exists;
-      if (activeLibraryScopeRef.current === 'default') {
-        await setSavedAlbumLocal(album, nextSaved);
+      const uid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!uid) return;
+      const inLocal = savedAlbums.some((a) => a.id === album.id);
+      const inCombined = combinedSavedAlbums.some((a) => a.id === album.id);
+      if (inCombined && !inLocal) {
+        pushToast('This album is saved in your connected YouTube Music account.', 'info');
+        return;
       }
+      const nextSaved = !inLocal;
+      await setSavedAlbumLocal(album, nextSaved, uid);
+      if (!isActiveAccountSession(uid, gen)) return;
       setSavedAlbums((prev) =>
         nextSaved ? [album, ...prev.filter((a) => a.id !== album.id)] : prev.filter((a) => a.id !== album.id)
       );
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncSavedAlbumToCloud(userRef.current, album, nextSaved, prefsRef.current).catch(() => {});
-      }
       pushToast(nextSaved ? `Saved album "${album.title}".` : `Removed album "${album.title}".`);
     },
-    [savedAlbums, pushToast]
+    [combinedSavedAlbums, getAccountOwnerKey, isActiveAccountSession, savedAlbums, pushToast]
   );
 
   const isArtistFavorited = useCallback(
-    (artistId: string) => favoriteArtists.some((a) => a.id === artistId),
-    [favoriteArtists]
+    (artistId: string) => combinedFavoriteArtists.some((a) => a.id === artistId),
+    [combinedFavoriteArtists]
   );
 
   const toggleFavoriteArtist = useCallback(
     async (artist: ArtistSummary) => {
-      const exists = favoriteArtists.some((a) => a.id === artist.id);
-      const nextSaved = !exists;
-      if (activeLibraryScopeRef.current === 'default') {
-        await setFavoriteArtistLocal(artist, nextSaved);
+      const uid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!uid) return;
+      const inLocal = favoriteArtists.some((a) => a.id === artist.id);
+      const inCombined = combinedFavoriteArtists.some((a) => a.id === artist.id);
+      if (inCombined && !inLocal) {
+        pushToast('This artist is followed in your connected YouTube Music account.', 'info');
+        return;
       }
+      const nextSaved = !inLocal;
+      await setFavoriteArtistLocal(artist, nextSaved, uid);
+      if (!isActiveAccountSession(uid, gen)) return;
       setFavoriteArtists((prev) =>
         nextSaved ? [artist, ...prev.filter((a) => a.id !== artist.id)] : prev.filter((a) => a.id !== artist.id)
       );
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncFavoriteArtistToCloud(userRef.current, artist, nextSaved, prefsRef.current).catch(() => {});
-      }
       pushToast(nextSaved ? `Following ${artist.name}.` : `Unfollowed ${artist.name}.`);
     },
-    [favoriteArtists, pushToast]
+    [combinedFavoriteArtists, favoriteArtists, getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   const createPlaylist = useCallback(
     async (name: string, description = '', initialTracks: Track[] = []): Promise<Playlist> => {
       const now = Date.now();
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
       const playlist: Playlist = {
         id: `pl_${now}_${Math.random().toString(36).slice(2, 7)}`,
         name: name.trim().slice(0, 120) || 'Untitled Playlist',
@@ -2572,61 +3395,78 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         tracks: initialTracks.slice(0, 100),
         createdAt: now,
         updatedAt: now,
+        source: 'local',
+        ownerUid: ownerUid || undefined,
       };
-      if (activeLibraryScopeRef.current === 'default') {
-        await savePlaylist(playlist);
-      }
-      setPlaylists((prev) => [playlist, ...prev]);
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPlaylistToCloud(userRef.current, playlist, prefsRef.current).catch(() => {});
+      if (ownerUid) {
+        await savePlaylist(playlist, ownerUid);
+        if (isActiveAccountSession(ownerUid, gen)) {
+          setPlaylists((prev) => [playlist, ...prev]);
+        }
       }
       pushToast(`Created playlist "${playlist.name}".`, 'success');
       return playlist;
     },
-    [pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   const renamePlaylist = useCallback(
     async (id: string, name: string, description: string) => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return;
       const existing = playlists.find((p) => p.id === id);
-      if (!existing) return;
+      if (!existing) {
+        if (id.startsWith('ytm_lib_pl_')) {
+          pushToast('Imported YouTube Music playlists are read-only.', 'info');
+        }
+        return;
+      }
       const updated: Playlist = {
         ...existing,
         name: name.trim().slice(0, 120) || existing.name,
         description: description.trim().slice(0, 500),
         updatedAt: Date.now(),
+        ownerUid,
       };
-      if (activeLibraryScopeRef.current === 'default') {
-        await savePlaylist(updated);
-      }
+      await savePlaylist(updated, ownerUid);
+      if (!isActiveAccountSession(ownerUid, gen)) return;
       setPlaylists((prev) => prev.map((p) => (p.id === id ? updated : p)));
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPlaylistToCloud(userRef.current, updated, prefsRef.current).catch(() => {});
-      }
       pushToast('Playlist updated.', 'success');
     },
-    [playlists, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, playlists, pushToast]
   );
 
   const deletePlaylist = useCallback(
     async (id: string) => {
-      if (activeLibraryScopeRef.current === 'default') {
-        await deletePlaylistLocal(id);
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return;
+      if (id.startsWith('ytm_lib_pl_') && !playlists.some((p) => p.id === id)) {
+        pushToast('Imported YouTube Music playlists are read-only.', 'info');
+        return;
       }
+      await deletePlaylistLocal(id, ownerUid);
+      if (!isActiveAccountSession(ownerUid, gen)) return;
       setPlaylists((prev) => prev.filter((p) => p.id !== id));
       if (selectedPlaylistId === id) setSelectedPlaylistId(null);
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        deletePlaylistFromCloud(userRef.current, id).catch(() => {});
-      }
       pushToast('Playlist deleted.');
     },
-    [selectedPlaylistId, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, playlists, selectedPlaylistId, pushToast]
   );
 
   const addTrackToPlaylist = useCallback(
     async (playlistId: string, track: Track) => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return;
       const target = playlists.find((p) => p.id === playlistId);
-      if (!target) return;
+      if (!target) {
+        if (playlistId.startsWith('ytm_lib_pl_')) {
+          pushToast('Imported YouTube Music playlists are read-only.', 'info');
+        }
+        return;
+      }
       if (target.tracks.some((t) => t.id === track.id)) {
         pushToast(`"${track.title}" is already in ${target.name}.`);
         return;
@@ -2636,112 +3476,127 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         tracks: [...target.tracks, track].slice(0, 100),
         artwork: target.artwork || track.artwork,
         updatedAt: Date.now(),
+        ownerUid,
       };
-      if (activeLibraryScopeRef.current === 'default') {
-        await savePlaylist(updated);
-      }
+      await savePlaylist(updated, ownerUid);
+      if (!isActiveAccountSession(ownerUid, gen)) return;
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPlaylistToCloud(userRef.current, updated, prefsRef.current).catch(() => {});
-      }
       pushToast(`Added "${track.title}" to ${target.name}.`, 'success');
     },
-    [playlists, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, playlists, pushToast]
   );
 
   const removeTrackFromPlaylist = useCallback(
     async (playlistId: string, trackId: string) => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return;
       const target = playlists.find((p) => p.id === playlistId);
       if (!target) return;
       const updated: Playlist = {
         ...target,
         tracks: target.tracks.filter((t) => t.id !== trackId),
         updatedAt: Date.now(),
+        ownerUid,
       };
-      if (activeLibraryScopeRef.current === 'default') {
-        await savePlaylist(updated);
-      }
+      await savePlaylist(updated, ownerUid);
+      if (!isActiveAccountSession(ownerUid, gen)) return;
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPlaylistToCloud(userRef.current, updated, prefsRef.current).catch(() => {});
-      }
     },
-    [playlists]
+    [getAccountOwnerKey, isActiveAccountSession, playlists]
   );
 
   const reorderPlaylistTracks = useCallback(
     async (playlistId: string, fromIdx: number, toIdx: number) => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return;
       const target = playlists.find((p) => p.id === playlistId);
       if (!target) return;
       if (fromIdx < 0 || toIdx < 0 || fromIdx >= target.tracks.length || toIdx >= target.tracks.length) return;
       const tracks = [...target.tracks];
       const [moved] = tracks.splice(fromIdx, 1);
       tracks.splice(toIdx, 0, moved);
-      const updated: Playlist = { ...target, tracks, updatedAt: Date.now() };
-      if (activeLibraryScopeRef.current === 'default') {
-        await savePlaylist(updated);
-      }
+      const updated: Playlist = { ...target, tracks, updatedAt: Date.now(), ownerUid };
+      await savePlaylist(updated, ownerUid);
+      if (!isActiveAccountSession(ownerUid, gen)) return;
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPlaylistToCloud(userRef.current, updated, prefsRef.current).catch(() => {});
-      }
     },
-    [playlists]
+    [getAccountOwnerKey, isActiveAccountSession, playlists]
   );
 
   const clearHistory = useCallback(async () => {
-    if (activeLibraryScopeRef.current === 'default') {
-      await clearHistoryLocal();
-    }
+    const uid = getAccountOwnerKey();
+    const gen = accountSessionGenRef.current;
+    if (!uid) return;
+    await clearHistoryLocal(uid);
+    if (!isActiveAccountSession(uid, gen)) return;
     setHistory([]);
-    if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-      clearCloudHistory(userRef.current).catch(() => {});
-    }
     pushToast('Listening history cleared.');
-  }, [pushToast]);
+  }, [getAccountOwnerKey, isActiveAccountSession, pushToast]);
 
   const resetListeningStats = useCallback(async () => {
-    await resetListeningStatsLocal();
+    const uid = getAccountOwnerKey();
+    const gen = accountSessionGenRef.current;
+    if (!uid) return;
+    await resetListeningStatsLocal(uid);
+    if (!isActiveAccountSession(uid, gen)) return;
     activeSessionSecRef.current = 0;
     pendingStatsSecRef.current = 0;
     setListeningStats(EMPTY_LISTENING_STATS);
     pushToast('Listening statistics reset.');
-  }, [pushToast]);
+  }, [getAccountOwnerKey, isActiveAccountSession, pushToast]);
 
-  const addRecentSearch = useCallback((q: string) => {
-    const clean = q.trim();
-    if (!clean) return;
-    setRecentSearches((prev) => {
-      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 10);
-      saveRecentSearches(next).catch(() => {});
-      return next;
-    });
-  }, []);
+  const addRecentSearch = useCallback(
+    (q: string) => {
+      const uid = getAccountOwnerKey();
+      const clean = q.trim();
+      if (!clean || !uid) return;
+      setRecentSearches((prev) => {
+        const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 10);
+        saveRecentSearches(next, uid).catch(() => {});
+        return next;
+      });
+    },
+    [getAccountOwnerKey]
+  );
 
-  const removeRecentSearch = useCallback((q: string) => {
-    setRecentSearches((prev) => {
-      const next = prev.filter((item) => item.toLowerCase() !== q.toLowerCase());
-      saveRecentSearches(next).catch(() => {});
-      return next;
-    });
-  }, []);
+  const removeRecentSearch = useCallback(
+    (q: string) => {
+      const uid = getAccountOwnerKey();
+      if (!uid) return;
+      setRecentSearches((prev) => {
+        const next = prev.filter((item) => item.toLowerCase() !== q.toLowerCase());
+        saveRecentSearches(next, uid).catch(() => {});
+        return next;
+      });
+    },
+    [getAccountOwnerKey]
+  );
 
   const clearRecentSearches = useCallback(() => {
+    const uid = getAccountOwnerKey();
+    if (!uid) return;
     setRecentSearches([]);
-    saveRecentSearches([]).catch(() => {});
-  }, []);
+    saveRecentSearches([], uid).catch(() => {});
+  }, [getAccountOwnerKey]);
 
-  // Local audio file import (MP3, FLAC, WAV, OGG, M4A, AAC) -> IndexedDB
+  // Local audio file import (MP3, FLAC, WAV, OGG, M4A, AAC) -> UID-namespaced IndexedDB
   const importLocalAudioFiles = useCallback(
     async (files: FileList | File[]) => {
+      const reqUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      if (!reqUid) return;
       const arr = Array.from(files);
       let imported = 0;
 
       for (const file of arr) {
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         if (!file.type.startsWith('audio/') && !/\.(mp3|wav|flac|ogg|m4a|aac|opus|webm)$/i.test(file.name)) {
           continue;
         }
         const durationSec = await readAudioDuration(file);
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         const meta = parseFilenameMetadata(file.name);
         const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const ext = file.name.split('.').pop()?.toUpperCase() || 'AUDIO';
@@ -2768,104 +3623,1494 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             qualityLabel: `${ext} · Local Lossless/Direct`,
           },
         };
-        await saveAudioFile({
-          id,
-          track,
-          blob: file,
-          sizeBytes: file.size,
-          addedAt: Date.now(),
-          kind: 'local',
-        });
+        await saveAudioFile(
+          {
+            id,
+            track,
+            blob: file,
+            sizeBytes: file.size,
+            addedAt: Date.now(),
+            kind: 'local',
+          },
+          reqUid
+        );
         imported++;
       }
 
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
       if (imported > 0) {
-        await refreshStorageState();
+        await refreshStorageState(reqUid, reqGen);
         pushToast(`Imported ${imported} local audio ${imported === 1 ? 'file' : 'files'}.`, 'success');
       } else {
         pushToast('No supported audio files selected (.mp3, .flac, .wav, .ogg, .m4a).', 'error');
       }
     },
-    [refreshStorageState, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, refreshStorageState, pushToast]
   );
 
-  // Offline download ONLY for explicitly licensed downloadable tracks (Audius/Jamendo)
-  const downloadTrackForOffline = useCallback(
-    async (track: Track) => {
-      if (!track.capabilities.supportsOfflineDownload || !track.downloadUrl) {
-        pushToast('Offline download is only permitted for local files and explicitly licensed tracks.', 'error');
+  // ============================================================================
+  // Phase 5A — Advanced Device-Local Download Queue Manager (BitChord-Inspired)
+  // ============================================================================
+
+  const MAX_CONCURRENT_DOWNLOADS = 2;
+
+  const persistQueueForUid = useCallback((items: DownloadTaskItem[], uid: string) => {
+    if (!uid) return;
+    saveDownloadQueueState(items, uid).catch(() => {});
+  }, []);
+
+  const updateDownloadQueueForActiveUid = useCallback(
+    (updater: (prev: DownloadTaskItem[]) => DownloadTaskItem[], explicitUid?: string) => {
+      const uid = explicitUid || getAccountOwnerKey();
+      setDownloadQueue((prev) => {
+        const next = updater(prev);
+        downloadQueueRef.current = next;
+        if (uid) {
+          persistQueueForUid(next, uid);
+        }
+        return next;
+      });
+    },
+    [getAccountOwnerKey, persistQueueForUid]
+  );
+
+  const cacheArtworkForOfflineDownload = useCallback(
+    async (
+      artworkUrl: string | undefined,
+      signal: AbortSignal
+    ): Promise<{ blob?: Blob; dataUrl?: string; sizeBytes: number }> => {
+      if (!artworkUrl) return { sizeBytes: 0 };
+      if (artworkUrl.startsWith('data:image/')) {
+        return { dataUrl: artworkUrl, sizeBytes: artworkUrl.length };
+      }
+      if (!artworkUrl.startsWith('https://')) {
+        return { sizeBytes: 0 };
+      }
+      try {
+        const res = await fetch(`/api/offline/artwork?url=${encodeURIComponent(artworkUrl)}`, {
+          signal,
+        });
+        if (!res.ok) return { sizeBytes: 0 };
+        const blob = await res.blob();
+        if (!blob || blob.size === 0 || !blob.type.startsWith('image/')) {
+          return { sizeBytes: 0 };
+        }
+        const dataUrl = await new Promise<string | undefined>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            resolve(typeof reader.result === 'string' ? reader.result : undefined);
+          };
+          reader.onerror = () => resolve(undefined);
+          reader.readAsDataURL(blob);
+        });
+        return {
+          blob,
+          dataUrl,
+          sizeBytes: blob.size,
+        };
+      } catch {
+        return { sizeBytes: 0 };
+      }
+    },
+    []
+  );
+
+  const resolveTrackForOfflineDownload = useCallback(
+    async (
+      targetTrack: Track,
+      signal?: AbortSignal
+    ): Promise<{
+      eligible: boolean;
+      resolvedTrack?: Track;
+      matchedSourceName?: string;
+      reason?: string;
+      candidateMeta?: {
+        resolvedTrackTitle: string;
+        resolvedTrackArtist: string;
+        resolvedTrackAlbum?: string;
+        resolvedTrackDuration?: number;
+        resolvedSourceId?: string;
+        resolvedProvider?: string;
+      };
+    }> => {
+      const direct = checkTrackDownloadEligibility(targetTrack);
+      if (direct.eligible && targetTrack.downloadUrl) {
+        return {
+          eligible: true,
+          resolvedTrack: targetTrack,
+          candidateMeta: {
+            resolvedTrackTitle: targetTrack.title,
+            resolvedTrackArtist: targetTrack.artist,
+            resolvedTrackAlbum: targetTrack.album,
+            resolvedTrackDuration: targetTrack.duration,
+            resolvedSourceId: targetTrack.sourceId || targetTrack.provider,
+            resolvedProvider: targetTrack.provider,
+          },
+        };
+      }
+      if (!direct.needsResolution) {
+        return {
+          eligible: false,
+          reason: direct.reason || 'This track source does not permit offline downloads.',
+        };
+      }
+
+      const toleranceSec = prefsRef.current.trackLengthToleranceSec ?? 5;
+
+      // 1. Check if the currently playing track's resolved candidates already hold a verified downloadable stream
+      if (
+        currentTrackRef.current?.id === targetTrack.id &&
+        resolvedCandidatesRef.current.length > 0
+      ) {
+        const fromCurrent = selectVerifiedDownloadCandidateFromPayload(
+          targetTrack,
+          {
+            resolved: true,
+            sourceType: 'full-audio',
+            track: currentTrackRef.current,
+            candidates: resolvedCandidatesRef.current,
+            attempts: [],
+          },
+          toleranceSec
+        );
+        if (fromCurrent.eligible && fromCurrent.resolvedTrack) {
+          return fromCurrent;
+        }
+      }
+
+      // 2. Query /api/playback/resolve in download mode to check enabled downloadable providers for the exact recording
+      try {
+        const res = await fetch('/api/playback/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            title: targetTrack.title,
+            artist: targetTrack.artist,
+            album: targetTrack.album || undefined,
+            duration: targetTrack.duration > 40 ? targetTrack.duration : undefined,
+            releaseYear: targetTrack.releaseYear,
+            isrc: targetTrack.isrc,
+            language: targetTrack.language,
+            videoId: targetTrack.videoId,
+            mode: 'download',
+            preferredQuality:
+              prefsRef.current.downloadQuality || prefsRef.current.audioQuality || 'high',
+            trackLengthToleranceSec: toleranceSec,
+            sourceOrder: prefsRef.current.audioSourceOrder,
+            disabledSources: prefsRef.current.disabledAudioSources,
+            customAddons: prefsRef.current.customAudioAddons || [],
+            webdavSources: prefsRef.current.webdavSources || [],
+            smbSources: prefsRef.current.smbSources || [],
+            sourceConfigs: prefsRef.current.sourceConfigs || {},
+          }),
+        });
+
+        if (!res.ok) {
+          return {
+            eligible: false,
+            reason: `Audio source resolution failed (HTTP ${res.status}).`,
+          };
+        }
+
+        const payload = (await res.json()) as ResolvedPlaybackPayload;
+        return selectVerifiedDownloadCandidateFromPayload(targetTrack, payload, toleranceSec);
+      } catch (err) {
+        if (signal?.aborted) {
+          return { eligible: false, reason: 'Download resolution cancelled.' };
+        }
+        return {
+          eligible: false,
+          reason:
+            err instanceof Error && err.message
+              ? `Could not resolve downloadable source: ${err.message}`
+              : 'Could not reach the audio source resolver.',
+        };
+      }
+    },
+    []
+  );
+
+  const executeSingleDownloadTask = useCallback(
+    async (task: DownloadTaskItem, reqUid: string, reqGen: number): Promise<void> => {
+      const { trackId } = task;
+      const catalogTrack = task.track;
+      let activeTrack = task.track;
+      let resolvedCandidateMeta: {
+        resolvedTrackTitle: string;
+        resolvedTrackArtist: string;
+        resolvedTrackAlbum?: string;
+        resolvedTrackDuration?: number;
+        resolvedSourceId?: string;
+        resolvedProvider?: string;
+      } = {
+        resolvedTrackTitle: catalogTrack.title,
+        resolvedTrackArtist: catalogTrack.artist,
+        resolvedTrackAlbum: catalogTrack.album,
+        resolvedTrackDuration: catalogTrack.duration,
+        resolvedSourceId: catalogTrack.sourceId || catalogTrack.provider,
+        resolvedProvider: catalogTrack.provider,
+      };
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
+
+      const wifiCheck = evaluateWifiDownloadConstraint(prefsRef.current.downloadOverWifiOnly);
+      if (!wifiCheck.allowed) {
+        updateDownloadQueueForActiveUid(
+          (prev) =>
+            prev.map((item) =>
+              item.trackId === trackId
+                ? {
+                    ...item,
+                    status: 'paused',
+                    speedBytesPerSec: 0,
+                    etaSeconds: null,
+                    errorMessage: wifiCheck.reason || 'Waiting for Wi-Fi connection.',
+                    updatedAt: Date.now(),
+                  }
+                : item
+            ),
+          reqUid
+        );
         return;
       }
 
-      setDownloadProgress((prev) => ({ ...prev, [track.id]: 1 }));
-      try {
-        const res = await fetch(`/api/offline/download?url=${encodeURIComponent(track.downloadUrl)}`);
-        if (!res.ok || !res.body) {
-          throw new Error('Offline download stream unavailable.');
+      const dlController = new AbortController();
+      downloadAbortControllersRef.current.set(trackId, dlController);
+      downloadActionIntentRef.current.delete(trackId);
+
+      const initialEligibility = checkTrackDownloadEligibility(activeTrack);
+      if (!initialEligibility.eligible || !activeTrack.downloadUrl) {
+        if (!initialEligibility.needsResolution) {
+          const failReason =
+            initialEligibility.reason || 'Source does not permit offline downloads.';
+          updateDownloadQueueForActiveUid(
+            (prev) =>
+              prev.map((item) =>
+                item.trackId === trackId
+                  ? {
+                      ...item,
+                      status: 'failed',
+                      speedBytesPerSec: 0,
+                      etaSeconds: null,
+                      errorMessage: failReason,
+                      updatedAt: Date.now(),
+                    }
+                  : item
+              ),
+            reqUid
+          );
+          if (!task.batchId) {
+            pushToast(failReason, 'error');
+          }
+          return;
         }
 
-        const total = Number(res.headers.get('content-length')) || 0;
+        // Update queue status while resolving catalog track against authorized downloadable providers
+        updateDownloadQueueForActiveUid(
+          (prev) =>
+            prev.map((item) =>
+              item.trackId === trackId
+                ? {
+                    ...item,
+                    status: 'downloading',
+                    actualQualityLabel: 'Verifying downloadable source…',
+                    errorMessage: undefined,
+                    updatedAt: Date.now(),
+                  }
+                : item
+            ),
+          reqUid
+        );
+
+        const resolution = await resolveTrackForOfflineDownload(
+          activeTrack,
+          dlController.signal
+        );
+
+        const actionAfterResolve = downloadActionIntentRef.current.get(trackId);
+        if (
+          dlController.signal.aborted ||
+          actionAfterResolve ||
+          !isActiveAccountSession(reqUid, reqGen)
+        ) {
+          if (actionAfterResolve === 'pause') {
+            updateDownloadQueueForActiveUid(
+              (prev) =>
+                prev.map((item) =>
+                  item.trackId === trackId
+                    ? { ...item, status: 'paused', updatedAt: Date.now() }
+                    : item
+                ),
+              reqUid
+            );
+          } else if (actionAfterResolve === 'cancel') {
+            updateDownloadQueueForActiveUid(
+              (prev) => prev.filter((item) => item.trackId !== trackId),
+              reqUid
+            );
+          }
+          return;
+        }
+
+        if (!resolution.eligible || !resolution.resolvedTrack?.downloadUrl) {
+          const exactReason =
+            resolution.reason ||
+            initialEligibility.reason ||
+            'No verified downloadable audio source found for this track.';
+          updateDownloadQueueForActiveUid(
+            (prev) =>
+              prev.map((item) =>
+                item.trackId === trackId
+                  ? {
+                      ...item,
+                      status: 'failed',
+                      speedBytesPerSec: 0,
+                      etaSeconds: null,
+                      errorMessage: exactReason,
+                      updatedAt: Date.now(),
+                    }
+                  : item
+              ),
+            reqUid
+          );
+          if (!task.batchId) {
+            pushToast(exactReason, 'error');
+          }
+          return;
+        }
+
+        activeTrack = resolution.resolvedTrack;
+        if (resolution.candidateMeta) {
+          resolvedCandidateMeta = resolution.candidateMeta;
+        }
+      }
+
+      const requestedTier: DownloadQualityTier =
+        prefsRef.current.downloadQuality || task.requestedQuality || 'high';
+      const qualityInfo = resolveSourceDownloadUrlAndQuality(
+        activeTrack.downloadUrl!,
+        activeTrack.provider,
+        requestedTier
+      );
+
+      const existingPartial = partialDownloadBuffersRef.current.get(trackId);
+      const canAttemptRangeResume = Boolean(
+        existingPartial &&
+          existingPartial.receivedBytes > 0 &&
+          existingPartial.supportsRangeResume
+      );
+      const startByte = canAttemptRangeResume && existingPartial ? existingPartial.receivedBytes : 0;
+
+      updateDownloadQueueForActiveUid(
+        (prev) =>
+          prev.map((item) =>
+            item.trackId === trackId
+              ? {
+                  ...item,
+                  track: catalogTrack,
+                  status: 'downloading',
+                  requestedQuality: requestedTier,
+                  actualQualityLabel: qualityInfo.actualQualityLabel,
+                  actualCodec: qualityInfo.actualCodec,
+                  actualBitrateKbps: qualityInfo.actualBitrateKbps,
+                  isLossless: qualityInfo.isLossless,
+                  errorMessage: undefined,
+                  updatedAt: Date.now(),
+                }
+              : item
+          ),
+        reqUid
+      );
+      setDownloadProgress((prev) => ({
+        ...prev,
+        [trackId]: Math.max(1, task.progressPct || 1),
+      }));
+
+      let chunks: Uint8Array[] =
+        canAttemptRangeResume && existingPartial ? [...existingPartial.chunks] : [];
+      let received = startByte;
+      let expectedTotalBytes: number | null =
+        canAttemptRangeResume && existingPartial ? existingPartial.totalBytes : null;
+      let supportsRangeResume = Boolean(existingPartial?.supportsRangeResume);
+      let contentType = existingPartial?.contentType || 'audio/mpeg';
+      let actualQualityLabel = qualityInfo.actualQualityLabel;
+      let actualCodec: AudioCodec = qualityInfo.actualCodec;
+      let actualBitrateKbps = qualityInfo.actualBitrateKbps;
+      let isLossless = qualityInfo.isLossless;
+
+      try {
+        const headers: Record<string, string> = {};
+        if (startByte > 0) {
+          headers.Range = `bytes=${startByte}-`;
+        }
+
+        const downloadEndpoint = `/api/offline/download?url=${encodeURIComponent(
+          activeTrack.downloadUrl!
+        )}&quality=${encodeURIComponent(requestedTier)}`;
+
+        const res = await fetch(downloadEndpoint, {
+          headers,
+          signal: dlController.signal,
+        });
+
+        if ((!res.ok && res.status !== 206) || !res.body) {
+          throw new Error(`Offline download stream unavailable (HTTP ${res.status}).`);
+        }
+
+        // If we requested a byte range but upstream returned 200 OK instead of 206 Partial Content,
+        // safely discard partial buffer and restart cleanly from byte 0 so we never save a corrupt file.
+        if (startByte > 0 && res.status !== 206) {
+          chunks = [];
+          received = 0;
+        }
+
+        contentType = res.headers.get('content-type') || contentType;
+        const acceptRangesHeader = (res.headers.get('accept-ranges') || '').toLowerCase();
+        supportsRangeResume = acceptRangesHeader.includes('bytes') || res.status === 206;
+
+        const contentRangeHeader = res.headers.get('content-range');
+        const contentLengthHeader = Number(res.headers.get('content-length')) || 0;
+        if (contentRangeHeader && /\/(\d+)$/.test(contentRangeHeader)) {
+          const match = contentRangeHeader.match(/\/(\d+)$/);
+          expectedTotalBytes = match ? Number(match[1]) : null;
+        } else if (contentLengthHeader > 0) {
+          expectedTotalBytes =
+            res.status === 206 ? startByte + contentLengthHeader : contentLengthHeader;
+        }
+
+        const headerQualityLabel = res.headers.get('x-wavechord-quality-label');
+        const headerCodec = res.headers.get('x-wavechord-codec') as AudioCodec | null;
+        const headerBitrate = Number(res.headers.get('x-wavechord-bitrate')) || 0;
+        const headerLossless = res.headers.get('x-wavechord-lossless');
+
+        if (headerQualityLabel) actualQualityLabel = headerQualityLabel;
+        if (headerCodec) actualCodec = headerCodec;
+        if (headerBitrate > 0) actualBitrateKbps = headerBitrate;
+        if (headerLossless !== null) isLossless = headerLossless === 'true';
+
         const reader = res.body.getReader();
-        const chunks: BlobPart[] = [];
-        let received = 0;
+        let lastUiUpdateMs = Date.now();
+        let speedWindowStartMs = Date.now();
+        let speedWindowBytes = 0;
+        let currentSpeedBps = 0;
 
         while (true) {
+          if (dlController.signal.aborted || !isActiveAccountSession(reqUid, reqGen)) {
+            await reader.cancel().catch(() => {});
+            break;
+          }
           const { done, value } = await reader.read();
           if (done) break;
-          if (value) {
-            chunks.push(value);
-            received += value.length;
-            const pct = total > 0 ? Math.min(99, Math.round((received / total) * 100)) : Math.min(95, Math.round(received / 40000));
-            setDownloadProgress((prev) => ({ ...prev, [track.id]: Math.max(5, pct) }));
+          if (value && value.byteLength > 0) {
+            const copyChunk = new Uint8Array(value);
+            chunks.push(copyChunk);
+            received += copyChunk.byteLength;
+            speedWindowBytes += copyChunk.byteLength;
+
+            const now = Date.now();
+            const elapsedSec = (now - speedWindowStartMs) / 1000;
+            if (elapsedSec >= 0.35) {
+              currentSpeedBps = Math.round(speedWindowBytes / elapsedSec);
+              speedWindowStartMs = now;
+              speedWindowBytes = 0;
+            }
+
+            if (now - lastUiUpdateMs >= 160) {
+              lastUiUpdateMs = now;
+              const pct =
+                expectedTotalBytes && expectedTotalBytes > 0
+                  ? Math.min(99, Math.max(1, Math.round((received / expectedTotalBytes) * 100)))
+                  : Math.min(95, Math.max(5, Math.round(received / 45000)));
+              const eta =
+                expectedTotalBytes &&
+                expectedTotalBytes > received &&
+                currentSpeedBps > 0
+                  ? Math.max(1, Math.ceil((expectedTotalBytes - received) / currentSpeedBps))
+                  : null;
+
+              if (isActiveAccountSession(reqUid, reqGen)) {
+                setDownloadProgress((prev) => ({ ...prev, [trackId]: pct }));
+                setDownloadQueue((prev) => {
+                  const next = prev.map((item) =>
+                    item.trackId === trackId
+                      ? {
+                          ...item,
+                          status: 'downloading' as const,
+                          receivedBytes: received,
+                          totalBytes: expectedTotalBytes,
+                          progressPct: pct,
+                          speedBytesPerSec: currentSpeedBps,
+                          etaSeconds: eta,
+                          supportsRangeResume,
+                          actualQualityLabel,
+                          actualCodec,
+                          actualBitrateKbps,
+                          isLossless,
+                          updatedAt: now,
+                        }
+                      : item
+                  );
+                  downloadQueueRef.current = next;
+                  return next;
+                });
+              }
+            }
           }
         }
 
-        const blob = new Blob(chunks, { type: res.headers.get('content-type') || 'audio/mpeg' });
-        await saveAudioFile({
-          id: track.id,
-          track: { ...track, isOfflineCached: true },
-          blob,
-          sizeBytes: blob.size,
-          addedAt: Date.now(),
-          kind: 'offline',
-        });
-        await refreshStorageState();
-        pushToast(`Downloaded "${track.title}" for offline listening.`, 'success');
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : 'Download failed.', 'error');
-      } finally {
+        // Check if download was intentionally paused, cancelled, or interrupted by account switch
+        const actionIntent = downloadActionIntentRef.current.get(trackId);
+        if (dlController.signal.aborted || actionIntent || !isActiveAccountSession(reqUid, reqGen)) {
+          if (actionIntent === 'pause') {
+            partialDownloadBuffersRef.current.set(trackId, {
+              chunks,
+              receivedBytes: received,
+              totalBytes: expectedTotalBytes,
+              contentType,
+              supportsRangeResume,
+              actualQualityLabel,
+              actualCodec,
+              actualBitrateKbps,
+              isLossless,
+            });
+            const pct =
+              expectedTotalBytes && expectedTotalBytes > 0
+                ? Math.min(99, Math.round((received / expectedTotalBytes) * 100))
+                : Math.min(95, Math.round(received / 45000));
+            updateDownloadQueueForActiveUid(
+              (prev) =>
+                prev.map((item) =>
+                  item.trackId === trackId
+                    ? {
+                        ...item,
+                        status: 'paused',
+                        receivedBytes: received,
+                        totalBytes: expectedTotalBytes,
+                        progressPct: pct,
+                        speedBytesPerSec: 0,
+                        etaSeconds: null,
+                        supportsRangeResume,
+                        updatedAt: Date.now(),
+                      }
+                    : item
+                ),
+              reqUid
+            );
+          } else if (actionIntent === 'cancel') {
+            partialDownloadBuffersRef.current.delete(trackId);
+            updateDownloadQueueForActiveUid(
+              (prev) => prev.filter((item) => item.trackId !== trackId),
+              reqUid
+            );
+            setDownloadProgress((prev) => {
+              const copy = { ...prev };
+              delete copy[trackId];
+              return copy;
+            });
+          }
+          return;
+        }
+
+        // Integrity verification: never save empty or truncated audio files as completed downloads
+        if (received <= 0) {
+          throw new Error('Download stream returned 0 bytes.');
+        }
+        if (expectedTotalBytes && expectedTotalBytes > 0 && received < expectedTotalBytes) {
+          partialDownloadBuffersRef.current.set(trackId, {
+            chunks,
+            receivedBytes: received,
+            totalBytes: expectedTotalBytes,
+            contentType,
+            supportsRangeResume,
+            actualQualityLabel,
+            actualCodec,
+            actualBitrateKbps,
+            isLossless,
+          });
+          throw new Error(
+            `Download stream interrupted at ${Math.round(
+              (received / expectedTotalBytes) * 100
+            )}%. Tap Retry to resume.`
+          );
+        }
+
+        const audioBlob = new Blob(chunks as BlobPart[], { type: contentType });
+
+        // Fetch and store permitted offline artwork and lyrics alongside the audio file
+        const [cachedArtwork, cachedLyricsPayload] = await Promise.all([
+          cacheArtworkForOfflineDownload(activeTrack.artwork, dlController.signal),
+          fetchLyricsForTrack(activeTrack, 'auto', prefsRef.current, dlController.signal).catch(
+            () => null
+          ),
+        ]);
+
+        if (dlController.signal.aborted || !isActiveAccountSession(reqUid, reqGen)) {
+          return;
+        }
+
+        let validLyricsPayload: LyricsPayload | undefined;
+        let lyricsByteCount = 0;
+        if (
+          cachedLyricsPayload &&
+          (cachedLyricsPayload.status === 'synced' || cachedLyricsPayload.status === 'plain')
+        ) {
+          validLyricsPayload = cachedLyricsPayload;
+          const serializedLrc = serializeLyricsPayloadToLrc(cachedLyricsPayload);
+          if (serializedLrc) {
+            lyricsByteCount = new Blob([serializedLrc]).size;
+            await saveCustomLyrics(trackId, serializedLrc, reqUid, {
+              lyricsPayload: cachedLyricsPayload,
+              isOfflineCached: true,
+            }).catch(() => {});
+          }
+        }
+
+        // Preserve original catalog track identity (id, title, artist, album, videoId, provider, playbackRef)
+        // when storing offline download records so download resolution never mutates catalog playback identity.
+        const storedTrack: Track = {
+          ...catalogTrack,
+          artwork: cachedArtwork.dataUrl || catalogTrack.artwork,
+          isOfflineCached: true,
+          audioInfo: activeTrack.audioInfo || catalogTrack.audioInfo,
+          capabilities: {
+            ...catalogTrack.capabilities,
+            qualityLabel: actualQualityLabel,
+          },
+        };
+
+        await saveAudioFile(
+          {
+            id: trackId,
+            track: storedTrack,
+            blob: audioBlob,
+            sizeBytes: audioBlob.size,
+            addedAt: Date.now(),
+            kind: 'offline',
+            mimeType: contentType,
+            artworkBlob: cachedArtwork.blob,
+            artworkDataUrl: cachedArtwork.dataUrl,
+            artworkBytes: cachedArtwork.sizeBytes,
+            lyricsPayload: validLyricsPayload,
+            lyricsBytes: lyricsByteCount,
+            downloadQuality: requestedTier,
+            actualQualityLabel,
+            actualCodec,
+            actualBitrateKbps,
+            isLossless,
+            resolvedTrackTitle: resolvedCandidateMeta.resolvedTrackTitle,
+            resolvedTrackArtist: resolvedCandidateMeta.resolvedTrackArtist,
+            resolvedTrackAlbum: resolvedCandidateMeta.resolvedTrackAlbum,
+            resolvedTrackDuration: resolvedCandidateMeta.resolvedTrackDuration,
+            resolvedSourceId: resolvedCandidateMeta.resolvedSourceId,
+            resolvedProvider: resolvedCandidateMeta.resolvedProvider,
+          },
+          reqUid
+        );
+
+        partialDownloadBuffersRef.current.delete(trackId);
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
+
+        // Export compatible download if explicitly enabled by user preference
+        if (prefsRef.current.exportCompatibleDownloads) {
+          try {
+            const exported = await prepareAudioBlobForExport({
+              audioBlob,
+              track: storedTrack,
+              artworkBlob: cachedArtwork.blob,
+              contentTypeHint: contentType,
+            });
+            const url = URL.createObjectURL(exported.exportBlob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = exported.filename;
+            a.click();
+            window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+          } catch {
+            // Do not fail internal offline save if browser file export dialog was blocked
+          }
+        }
+
+        updateDownloadQueueForActiveUid(
+          (prev) =>
+            prev.map((item) =>
+              item.trackId === trackId
+                ? {
+                    ...item,
+                    track: storedTrack,
+                    status: 'completed',
+                    receivedBytes: audioBlob.size,
+                    totalBytes: audioBlob.size,
+                    progressPct: 100,
+                    speedBytesPerSec: 0,
+                    etaSeconds: 0,
+                    actualQualityLabel,
+                    actualCodec,
+                    actualBitrateKbps,
+                    isLossless,
+                    errorMessage: undefined,
+                    updatedAt: Date.now(),
+                  }
+                : item
+            ),
+          reqUid
+        );
+
         setDownloadProgress((prev) => {
           const copy = { ...prev };
-          delete copy[track.id];
+          delete copy[trackId];
           return copy;
         });
+
+        await refreshStorageState(reqUid, reqGen);
+      } catch (err) {
+        const actionIntent = downloadActionIntentRef.current.get(trackId);
+        if (actionIntent === 'pause' || actionIntent === 'cancel' || actionIntent === 'account_switch') {
+          return;
+        }
+        if (isAbortError(err) || !isActiveAccountSession(reqUid, reqGen)) {
+          return;
+        }
+
+        if (isQuotaExceededError(err)) {
+          // QuotaExceededError: never auto-delete existing user downloads. Pause remaining queued items and inform user.
+          updateDownloadQueueForActiveUid(
+            (prev) =>
+              prev.map((item) => {
+                if (item.trackId === trackId) {
+                  return {
+                    ...item,
+                    status: 'failed',
+                    speedBytesPerSec: 0,
+                    etaSeconds: null,
+                    errorMessage:
+                      'Browser storage quota exceeded. Free up space in Settings > Storage.',
+                    updatedAt: Date.now(),
+                  };
+                }
+                if (item.status === 'queued') {
+                  return {
+                    ...item,
+                    status: 'paused',
+                    speedBytesPerSec: 0,
+                    etaSeconds: null,
+                    errorMessage: 'Paused due to storage limit.',
+                    updatedAt: Date.now(),
+                  };
+                }
+                return item;
+              }),
+            reqUid
+          );
+          setDownloadProgress((prev) => {
+            const copy = { ...prev };
+            delete copy[trackId];
+            return copy;
+          });
+          pushToast(
+            'Browser storage quota reached. Existing downloads were preserved — free space in Settings > Storage.',
+            'error'
+          );
+          return;
+        }
+
+        const errMsg = err instanceof Error ? err.message : 'Download failed.';
+        updateDownloadQueueForActiveUid(
+          (prev) =>
+            prev.map((item) =>
+              item.trackId === trackId
+                ? {
+                    ...item,
+                    status: 'failed',
+                    speedBytesPerSec: 0,
+                    etaSeconds: null,
+                    errorMessage: errMsg,
+                    updatedAt: Date.now(),
+                  }
+                : item
+            ),
+          reqUid
+        );
+        setDownloadProgress((prev) => {
+          const copy = { ...prev };
+          delete copy[trackId];
+          return copy;
+        });
+        pushToast(`Download failed for "${activeTrack.title}": ${errMsg}`, 'error');
+      } finally {
+        if (downloadAbortControllersRef.current.get(trackId) === dlController) {
+          downloadAbortControllersRef.current.delete(trackId);
+        }
+        downloadActionIntentRef.current.delete(trackId);
       }
     },
-    [refreshStorageState, pushToast]
+    [
+      cacheArtworkForOfflineDownload,
+      fetchLyricsForTrack,
+      isActiveAccountSession,
+      pushToast,
+      refreshStorageState,
+      updateDownloadQueueForActiveUid,
+    ]
+  );
+
+  const processDownloadQueue = useCallback(() => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    if (!reqUid || !isActiveAccountSession(reqUid, reqGen)) return;
+    if (isProcessingDownloadQueueRef.current) return;
+
+    isProcessingDownloadQueueRef.current = true;
+    try {
+      while (activeDownloadIdsRef.current.size < MAX_CONCURRENT_DOWNLOADS) {
+        const nextTask = downloadQueueRef.current.find(
+          (item) =>
+            item.status === 'queued' && !activeDownloadIdsRef.current.has(item.trackId)
+        );
+        if (!nextTask) break;
+
+        activeDownloadIdsRef.current.add(nextTask.trackId);
+        void executeSingleDownloadTask(nextTask, reqUid, reqGen).finally(() => {
+          activeDownloadIdsRef.current.delete(nextTask.trackId);
+          if (isActiveAccountSession(reqUid, reqGen)) {
+            processDownloadQueue();
+          }
+        });
+      }
+    } finally {
+      isProcessingDownloadQueueRef.current = false;
+    }
+  }, [executeSingleDownloadTask, getAccountOwnerKey, isActiveAccountSession]);
+
+  const enqueueTracksForOfflineDownload = useCallback(
+    async (
+      tracksToQueue: Track[],
+      options?: {
+        silent?: boolean;
+        batchLabel?: string;
+        batchId?: string;
+      }
+    ): Promise<{ queuedCount: number; alreadyDownloadedCount: number; restrictedCount: number }> => {
+      const reqUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      if (!reqUid || !isActiveAccountSession(reqUid, reqGen)) {
+        return { queuedCount: 0, alreadyDownloadedCount: 0, restrictedCount: 0 };
+      }
+
+      // Request persistent browser storage automatically when user initiates offline downloads
+      checkPersistentStorage()
+        .then((status) => {
+          if (status.supported && !status.persisted) {
+            return requestPersistentStorage();
+          }
+          return null;
+        })
+        .catch(() => {});
+
+      const existingOfflineIds = new Set(offlineFilesRef.current.map((f) => f.id));
+      const requestedQuality: DownloadQualityTier =
+        prefsRef.current.downloadQuality || 'high';
+      const wifiCheck = evaluateWifiDownloadConstraint(prefsRef.current.downloadOverWifiOnly);
+
+      if (!wifiCheck.allowed && !options?.silent) {
+        pushToast(
+          wifiCheck.reason || 'Download paused: Wi-Fi-only restriction is enabled.',
+          'error'
+        );
+        return { queuedCount: 0, alreadyDownloadedCount: 0, restrictedCount: 0 };
+      }
+
+      let queuedCount = 0;
+      let alreadyDownloadedCount = 0;
+      let restrictedCount = 0;
+      let lastRestrictionReason = '';
+
+      const newItemsToAppend: DownloadTaskItem[] = [];
+      const trackIdsToResume = new Set<string>();
+      const seenInBatch = new Set<string>();
+
+      for (const track of tracksToQueue) {
+        if (!track?.id || seenInBatch.has(track.id)) continue;
+        seenInBatch.add(track.id);
+
+        if (existingOfflineIds.has(track.id)) {
+          alreadyDownloadedCount++;
+          continue;
+        }
+
+        const eligibility = checkTrackDownloadEligibility(track);
+        if (!eligibility.eligible && !eligibility.needsResolution) {
+          restrictedCount++;
+          if (eligibility.reason) lastRestrictionReason = eligibility.reason;
+          continue;
+        }
+
+        const existingQueueItem = downloadQueueRef.current.find(
+          (item) => item.trackId === track.id
+        );
+        if (existingQueueItem) {
+          if (
+            existingQueueItem.status === 'queued' ||
+            existingQueueItem.status === 'downloading'
+          ) {
+            continue;
+          }
+          trackIdsToResume.add(track.id);
+          queuedCount++;
+          continue;
+        }
+
+        const qualityInfo =
+          eligibility.eligible && track.downloadUrl
+            ? resolveSourceDownloadUrlAndQuality(
+                track.downloadUrl,
+                track.provider,
+                requestedQuality
+              )
+            : {
+                actualQualityLabel: 'Verifying downloadable source…',
+                actualCodec: 'AAC' as AudioCodec,
+                actualBitrateKbps: requestedQuality === 'standard' ? 160 : 320,
+                isLossless: false,
+              };
+        const now = Date.now();
+        newItemsToAppend.push({
+          trackId: track.id,
+          track,
+          status: wifiCheck.allowed ? 'queued' : 'paused',
+          requestedQuality,
+          actualQualityLabel: qualityInfo.actualQualityLabel,
+          actualCodec: qualityInfo.actualCodec,
+          actualBitrateKbps: qualityInfo.actualBitrateKbps,
+          isLossless: qualityInfo.isLossless,
+          receivedBytes: 0,
+          totalBytes: null,
+          progressPct: 0,
+          speedBytesPerSec: 0,
+          etaSeconds: null,
+          supportsRangeResume: false,
+          errorMessage: wifiCheck.allowed ? undefined : wifiCheck.reason,
+          batchLabel: options?.batchLabel,
+          batchId: options?.batchId,
+          createdAt: now,
+          updatedAt: now,
+        });
+        queuedCount++;
+      }
+
+      if (newItemsToAppend.length > 0 || trackIdsToResume.size > 0) {
+        updateDownloadQueueForActiveUid((prev) => {
+          const updated = prev.map((item) =>
+            trackIdsToResume.has(item.trackId)
+              ? {
+                  ...item,
+                  status: (wifiCheck.allowed ? 'queued' : 'paused') as DownloadTaskItem['status'],
+                  requestedQuality,
+                  errorMessage: wifiCheck.allowed ? undefined : wifiCheck.reason,
+                  batchLabel: options?.batchLabel || item.batchLabel,
+                  batchId: options?.batchId || item.batchId,
+                  updatedAt: Date.now(),
+                }
+              : item
+          );
+          return [...updated, ...newItemsToAppend];
+        }, reqUid);
+
+        if (wifiCheck.allowed) {
+          processDownloadQueue();
+        }
+      } else if (!options?.silent && tracksToQueue.length === 1) {
+        if (alreadyDownloadedCount > 0) {
+          pushToast(`"${tracksToQueue[0].title}" is already downloaded for offline listening.`, 'info');
+        } else if (restrictedCount > 0) {
+          pushToast(
+            lastRestrictionReason ||
+              'Offline download is only permitted for local files and explicitly licensed tracks.',
+            'error'
+          );
+        }
+      }
+
+      return { queuedCount, alreadyDownloadedCount, restrictedCount };
+    },
+    [
+      getAccountOwnerKey,
+      isActiveAccountSession,
+      processDownloadQueue,
+      pushToast,
+      updateDownloadQueueForActiveUid,
+    ]
+  );
+
+  const downloadTrackForOffline = useCallback(
+    async (
+      track: Track,
+      options?: { silent?: boolean; batchLabel?: string; batchId?: string }
+    ) => {
+      const res = await enqueueTracksForOfflineDownload([track], options);
+      if (res.queuedCount > 0 && !options?.silent) {
+        pushToast(`Queued "${track.title}" for offline download.`, 'info');
+      }
+    },
+    [enqueueTracksForOfflineDownload, pushToast]
+  );
+
+  const downloadPlaylistForOffline = useCallback(
+    async (playlist: Playlist, options?: { subscribeForUpdates?: boolean }) => {
+      const reqUid = getAccountOwnerKey();
+      if (!reqUid) return;
+      if (!playlist || playlist.tracks.length === 0) {
+        pushToast('This playlist has no tracks to download.', 'info');
+        return;
+      }
+
+      const shouldSubscribe =
+        options?.subscribeForUpdates ?? Boolean(prefsRef.current.keepPlaylistsUpdated);
+      if (shouldSubscribe && !offlineSubscribedPlaylistIdsRef.current.includes(playlist.id)) {
+        const nextIds = [...offlineSubscribedPlaylistIdsRef.current, playlist.id];
+        setOfflineSubscribedPlaylistIds(nextIds);
+        offlineSubscribedPlaylistIdsRef.current = nextIds;
+        await saveOfflineSubscribedPlaylistIds(nextIds, reqUid).catch(() => {});
+      }
+
+      const result = await enqueueTracksForOfflineDownload(playlist.tracks, {
+        batchId: playlist.id,
+        batchLabel: playlist.name,
+      });
+
+      if (result.queuedCount > 0) {
+        const skippedNote =
+          result.restrictedCount > 0
+            ? ` (${result.restrictedCount} stream-only ${
+                result.restrictedCount === 1 ? 'track' : 'tracks'
+              } skipped)`
+            : '';
+        pushToast(
+          `Queued ${result.queuedCount} ${
+            result.queuedCount === 1 ? 'track' : 'tracks'
+          } from "${playlist.name}"${skippedNote}.`,
+          'success'
+        );
+      } else if (result.alreadyDownloadedCount > 0 && result.restrictedCount === 0) {
+        pushToast(`All downloadable tracks in "${playlist.name}" are already saved offline.`, 'info');
+      } else if (result.restrictedCount > 0) {
+        pushToast(
+          `Tracks in "${playlist.name}" come from stream-only sources (YouTube Music / Spotify) that do not permit offline downloading.`,
+          'info'
+        );
+      }
+    },
+    [enqueueTracksForOfflineDownload, getAccountOwnerKey, pushToast]
+  );
+
+  const downloadAlbumForOffline = useCallback(
+    async (albumTitle: string, artist: string, tracks: Track[]) => {
+      if (!tracks || tracks.length === 0) {
+        pushToast('No tracks available to download for this album.', 'info');
+        return;
+      }
+      const label = artist ? `${albumTitle} — ${artist}` : albumTitle;
+      const result = await enqueueTracksForOfflineDownload(tracks, {
+        batchId: `album_${albumTitle}`,
+        batchLabel: label,
+      });
+      if (result.queuedCount > 0) {
+        const skippedNote =
+          result.restrictedCount > 0
+            ? ` (${result.restrictedCount} stream-only ${
+                result.restrictedCount === 1 ? 'track' : 'tracks'
+              } skipped)`
+            : '';
+        pushToast(
+          `Queued ${result.queuedCount} ${
+            result.queuedCount === 1 ? 'track' : 'tracks'
+          } from "${albumTitle}"${skippedNote}.`,
+          'success'
+        );
+      } else if (result.alreadyDownloadedCount > 0 && result.restrictedCount === 0) {
+        pushToast(`All tracks in "${albumTitle}" are already downloaded offline.`, 'info');
+      } else if (result.restrictedCount > 0) {
+        pushToast(
+          `"${albumTitle}" uses stream-only sources that do not permit offline downloads.`,
+          'info'
+        );
+      }
+    },
+    [enqueueTracksForOfflineDownload, pushToast]
+  );
+
+  const pauseDownload = useCallback(
+    (trackId: string) => {
+      const reqUid = getAccountOwnerKey();
+      if (!reqUid) return;
+      const activeCtrl = downloadAbortControllersRef.current.get(trackId);
+      if (activeCtrl) {
+        downloadActionIntentRef.current.set(trackId, 'pause');
+        activeCtrl.abort();
+        return;
+      }
+      updateDownloadQueueForActiveUid(
+        (prev) =>
+          prev.map((item) =>
+            item.trackId === trackId && (item.status === 'queued' || item.status === 'downloading')
+              ? {
+                  ...item,
+                  status: 'paused',
+                  speedBytesPerSec: 0,
+                  etaSeconds: null,
+                  updatedAt: Date.now(),
+                }
+              : item
+          ),
+        reqUid
+      );
+    },
+    [getAccountOwnerKey, updateDownloadQueueForActiveUid]
+  );
+
+  const resumeDownload = useCallback(
+    (trackId: string) => {
+      const reqUid = getAccountOwnerKey();
+      if (!reqUid) return;
+      const wifiCheck = evaluateWifiDownloadConstraint(prefsRef.current.downloadOverWifiOnly);
+      if (!wifiCheck.allowed) {
+        pushToast(
+          wifiCheck.reason || 'Cannot resume download while Wi-Fi-only restriction is active.',
+          'error'
+        );
+        return;
+      }
+      updateDownloadQueueForActiveUid(
+        (prev) =>
+          prev.map((item) =>
+            item.trackId === trackId && (item.status === 'paused' || item.status === 'failed')
+              ? {
+                  ...item,
+                  status: 'queued',
+                  errorMessage: undefined,
+                  updatedAt: Date.now(),
+                }
+              : item
+          ),
+        reqUid
+      );
+      processDownloadQueue();
+    },
+    [getAccountOwnerKey, processDownloadQueue, pushToast, updateDownloadQueueForActiveUid]
+  );
+
+  const cancelDownload = useCallback(
+    (trackId: string) => {
+      const reqUid = getAccountOwnerKey();
+      if (!reqUid) return;
+      const activeCtrl = downloadAbortControllersRef.current.get(trackId);
+      if (activeCtrl) {
+        downloadActionIntentRef.current.set(trackId, 'cancel');
+        activeCtrl.abort();
+      }
+      partialDownloadBuffersRef.current.delete(trackId);
+      updateDownloadQueueForActiveUid(
+        (prev) => prev.filter((item) => item.trackId !== trackId),
+        reqUid
+      );
+      setDownloadProgress((prev) => {
+        const copy = { ...prev };
+        delete copy[trackId];
+        return copy;
+      });
+    },
+    [getAccountOwnerKey, updateDownloadQueueForActiveUid]
+  );
+
+  const retryDownload = useCallback(
+    (trackId: string) => {
+      const reqUid = getAccountOwnerKey();
+      if (!reqUid) return;
+      const wifiCheck = evaluateWifiDownloadConstraint(prefsRef.current.downloadOverWifiOnly);
+      if (!wifiCheck.allowed) {
+        pushToast(
+          wifiCheck.reason || 'Cannot retry download while Wi-Fi-only restriction is active.',
+          'error'
+        );
+        return;
+      }
+      partialDownloadBuffersRef.current.delete(trackId);
+      updateDownloadQueueForActiveUid(
+        (prev) =>
+          prev.map((item) =>
+            item.trackId === trackId
+              ? {
+                  ...item,
+                  status: 'queued',
+                  receivedBytes: 0,
+                  progressPct: 0,
+                  speedBytesPerSec: 0,
+                  etaSeconds: null,
+                  errorMessage: undefined,
+                  updatedAt: Date.now(),
+                }
+              : item
+          ),
+        reqUid
+      );
+      processDownloadQueue();
+    },
+    [getAccountOwnerKey, processDownloadQueue, pushToast, updateDownloadQueueForActiveUid]
+  );
+
+  const clearCompletedAndFailedDownloads = useCallback(() => {
+    const reqUid = getAccountOwnerKey();
+    if (!reqUid) return;
+    updateDownloadQueueForActiveUid(
+      (prev) =>
+        prev.filter((item) => {
+          if (
+            item.status === 'completed' ||
+            item.status === 'failed' ||
+            item.status === 'cancelled'
+          ) {
+            partialDownloadBuffersRef.current.delete(item.trackId);
+            return false;
+          }
+          return true;
+        }),
+      reqUid
+    );
+  }, [getAccountOwnerKey, updateDownloadQueueForActiveUid]);
+
+  const isPlaylistSubscribedForOffline = useCallback(
+    (playlistId: string) => offlineSubscribedPlaylistIds.includes(playlistId),
+    [offlineSubscribedPlaylistIds]
+  );
+
+  const togglePlaylistOfflineSubscription = useCallback(
+    async (playlistId: string) => {
+      const reqUid = getAccountOwnerKey();
+      if (!reqUid || !playlistId) return;
+      const currentlySubscribed = offlineSubscribedPlaylistIdsRef.current.includes(playlistId);
+      const nextIds = currentlySubscribed
+        ? offlineSubscribedPlaylistIdsRef.current.filter((id) => id !== playlistId)
+        : [...offlineSubscribedPlaylistIdsRef.current, playlistId];
+      setOfflineSubscribedPlaylistIds(nextIds);
+      offlineSubscribedPlaylistIdsRef.current = nextIds;
+      await saveOfflineSubscribedPlaylistIds(nextIds, reqUid).catch(() => {});
+
+      const targetPl = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!currentlySubscribed && targetPl) {
+        await downloadPlaylistForOffline(targetPl, { subscribeForUpdates: true });
+      } else {
+        pushToast(
+          currentlySubscribed
+            ? 'Disabled automatic offline updates for this playlist.'
+            : 'Enabled automatic offline updates for this playlist.',
+          'info'
+        );
+      }
+    },
+    [downloadPlaylistForOffline, getAccountOwnerKey, pushToast]
   );
 
   const removeStoredAudio = useCallback(
     async (id: string) => {
-      await deleteAudioFile(id);
-      await refreshStorageState();
+      const uid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!uid) return;
+      await deleteAudioFile(id, uid);
+      if (!isActiveAccountSession(uid, gen)) return;
+      updateDownloadQueueForActiveUid((prev) => prev.filter((item) => item.trackId !== id), uid);
+      await refreshStorageState(uid, gen);
       pushToast('Removed track from device storage.');
     },
-    [refreshStorageState, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, refreshStorageState, pushToast, updateDownloadQueueForActiveUid]
   );
 
   const clearOfflineDownloads = useCallback(async () => {
-    const offlines = await listAudioFiles('offline');
-    for (const item of offlines) {
-      await deleteAudioFile(item.id);
+    const uid = getAccountOwnerKey();
+    const gen = accountSessionGenRef.current;
+    if (!uid) return;
+    for (const [trackId, ctrl] of downloadAbortControllersRef.current.entries()) {
+      downloadActionIntentRef.current.set(trackId, 'cancel');
+      ctrl.abort();
     }
-    await refreshStorageState();
+    downloadAbortControllersRef.current.clear();
+    partialDownloadBuffersRef.current.clear();
+    updateDownloadQueueForActiveUid(() => [], uid);
+    setDownloadProgress({});
+
+    const offlines = await listAudioFiles('offline', uid);
+    for (const item of offlines) {
+      await deleteAudioFile(item.id, uid);
+    }
+    if (!isActiveAccountSession(uid, gen)) return;
+    await refreshStorageState(uid, gen);
     pushToast(
       offlines.length > 0
         ? `Cleared ${offlines.length} offline ${offlines.length === 1 ? 'download' : 'downloads'}.`
-        : 'No offline downloads to clear.',
+        : 'Cleared offline download queue.',
       'info'
     );
-  }, [refreshStorageState, pushToast]);
+  }, [getAccountOwnerKey, isActiveAccountSession, refreshStorageState, pushToast, updateDownloadQueueForActiveUid]);
+
+  // Automatic "Download liked songs" setting sync
+  useEffect(() => {
+    const uid = normalizeVerifiedUid(user?.uid);
+    if (!uid || !preferences.downloadLikedSongs) return;
+    if (likedTracks.length === 0) return;
+
+    const existingOfflineIds = new Set(offlineFilesRef.current.map((f) => f.id));
+    const queuedOrFailedIds = new Set(downloadQueueRef.current.map((item) => item.trackId));
+    const eligibleToAutoDownload = likedTracks.filter(
+      (t) =>
+        t?.id &&
+        !existingOfflineIds.has(t.id) &&
+        !queuedOrFailedIds.has(t.id) &&
+        checkTrackDownloadEligibility(t).eligible
+    );
+    if (eligibleToAutoDownload.length > 0) {
+      void enqueueTracksForOfflineDownload(eligibleToAutoDownload, {
+        silent: true,
+        batchId: 'auto_liked_songs',
+        batchLabel: 'Liked Songs',
+      });
+    }
+  }, [user?.uid, preferences.downloadLikedSongs, likedTracks, enqueueTracksForOfflineDownload]);
+
+  // Automatic "Keep playlists updated" setting sync (startup + foreground interval while app is open; never auto-deletes)
+  useEffect(() => {
+    const uid = normalizeVerifiedUid(user?.uid);
+    if (!uid || !preferences.keepPlaylistsUpdated) return;
+    if (offlineSubscribedPlaylistIds.length === 0) return;
+
+    const syncSubscribedPlaylists = () => {
+      const activeUid = normalizeVerifiedUid(userRef.current?.uid);
+      if (!activeUid || !prefsRef.current.keepPlaylistsUpdated) return;
+      const subscribedSet = new Set(offlineSubscribedPlaylistIdsRef.current);
+      if (subscribedSet.size === 0) return;
+
+      const existingOfflineIds = new Set(offlineFilesRef.current.map((f) => f.id));
+      const queuedOrFailedIds = new Set(downloadQueueRef.current.map((item) => item.trackId));
+
+      for (const pl of playlistsRef.current) {
+        if (!subscribedSet.has(pl.id) || !Array.isArray(pl.tracks)) continue;
+        const missingEligible = pl.tracks.filter(
+          (t) =>
+            t?.id &&
+            !existingOfflineIds.has(t.id) &&
+            !queuedOrFailedIds.has(t.id) &&
+            checkTrackDownloadEligibility(t).eligible
+        );
+        if (missingEligible.length > 0) {
+          void enqueueTracksForOfflineDownload(missingEligible, {
+            silent: true,
+            batchId: pl.id,
+            batchLabel: pl.name,
+          });
+        }
+      }
+    };
+
+    syncSubscribedPlaylists();
+    const intervalId = window.setInterval(syncSubscribedPlaylists, 10 * 60 * 1000);
+    return () => window.clearInterval(intervalId);
+  }, [
+    user?.uid,
+    preferences.keepPlaylistsUpdated,
+    offlineSubscribedPlaylistIds,
+    playlists,
+    enqueueTracksForOfflineDownload,
+  ]);
+
+  const exportPlaylistsJson = useCallback(() => {
+    const payload = {
+      app: 'WaveChord',
+      type: 'playlists-backup',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      playlists: playlistsRef.current,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `wavechord-playlists-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast(
+      `Exported ${playlistsRef.current.length} ${
+        playlistsRef.current.length === 1 ? 'playlist' : 'playlists'
+      } to JSON.`,
+      'success'
+    );
+  }, [pushToast]);
+
+  const importPlaylistsJson = useCallback(
+    async (file: File): Promise<number> => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) {
+        throw new Error('Sign in before importing playlists.');
+      }
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const rawList = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as any).playlists)
+        ? (parsed as any).playlists
+        : null;
+
+      if (!rawList) {
+        throw new Error('Invalid playlists JSON file. Expected a playlists array.');
+      }
+
+      const now = Date.now();
+      const importedPlaylists: Playlist[] = [];
+      for (const item of rawList) {
+        if (!item || typeof item !== 'object') continue;
+        const name = String((item as any).name || '').trim();
+        if (!name) continue;
+        const rawId = String((item as any).id || '').trim();
+        const id = rawId || `pl_${now}_${Math.random().toString(36).slice(2, 7)}`;
+        const tracks = Array.isArray((item as any).tracks)
+          ? ((item as any).tracks as Track[]).filter((t) => Boolean(t && t.id && t.title)).slice(0, 100)
+          : [];
+        importedPlaylists.push({
+          id,
+          name: name.slice(0, 120),
+          description: String((item as any).description || '').slice(0, 500),
+          artwork: (item as any).artwork || tracks[0]?.artwork,
+          tracks,
+          createdAt: Number((item as any).createdAt) || now,
+          updatedAt: Number((item as any).updatedAt) || now,
+          source: 'local',
+          ownerUid,
+        });
+      }
+
+      if (importedPlaylists.length === 0) {
+        throw new Error('No valid playlists found in the selected JSON file.');
+      }
+
+      const existing = await loadPlaylists(ownerUid);
+      const mergedMap = new Map<string, Playlist>();
+      for (const p of existing) mergedMap.set(p.id, p);
+      for (const p of importedPlaylists) mergedMap.set(p.id, p);
+
+      const merged = Array.from(mergedMap.values()).sort(
+        (a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)
+      );
+      await saveAllPlaylists(merged, ownerUid);
+      if (isActiveAccountSession(ownerUid, gen)) {
+        setPlaylists(merged);
+        pushToast(
+          `Imported ${importedPlaylists.length} ${
+            importedPlaylists.length === 1 ? 'playlist' : 'playlists'
+          } into on-device storage.`,
+          'success'
+        );
+      }
+      return importedPlaylists.length;
+    },
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
+  );
 
   const restoreBackupData = useCallback(
     async (payload: {
@@ -2876,6 +5121,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       recentSearches?: string[];
       preferences?: Partial<UserPreferences>;
     }): Promise<{ restoredItems: number }> => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) {
+        return { restoredItems: 0 };
+      }
       let restoredItems = 0;
 
       if (Array.isArray(payload.playlists)) {
@@ -2887,13 +5137,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ...pl,
             tracks: Array.isArray(pl.tracks) ? pl.tracks.slice(0, 100) : [],
             updatedAt: Date.now(),
+            source: 'local',
+            ownerUid,
           };
-          await savePlaylist(cleanPl);
+          await savePlaylist(cleanPl, ownerUid);
           restoredItems++;
         }
-        if (validPlaylists.length > 0) {
-          const merged = await loadPlaylists();
-          setPlaylists(merged);
+        if (validPlaylists.length > 0 && isActiveAccountSession(ownerUid, gen)) {
+          const merged = await loadPlaylists(ownerUid);
+          if (isActiveAccountSession(ownerUid, gen)) setPlaylists(merged);
         }
       }
 
@@ -2902,11 +5154,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .filter((t): t is Track => Boolean(t && typeof t.id === 'string' && typeof t.title === 'string'))
           .slice(0, 250);
         for (const tr of validTracks) {
-          await setLikedTrackLocal(tr, true);
+          await setLikedTrackLocal(tr, true, ownerUid);
           restoredItems++;
         }
-        if (validTracks.length > 0) {
-          setLikedTracks(await loadLikedTracks());
+        if (validTracks.length > 0 && isActiveAccountSession(ownerUid, gen)) {
+          const nextLiked = await loadLikedTracks(ownerUid);
+          if (isActiveAccountSession(ownerUid, gen)) setLikedTracks(nextLiked);
         }
       }
 
@@ -2915,11 +5168,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .filter((a): a is AlbumSummary => Boolean(a && typeof a.id === 'string' && typeof a.title === 'string'))
           .slice(0, 120);
         for (const alb of validAlbums) {
-          await setSavedAlbumLocal(alb, true);
+          await setSavedAlbumLocal(alb, true, ownerUid);
           restoredItems++;
         }
-        if (validAlbums.length > 0) {
-          setSavedAlbums(await loadSavedAlbums());
+        if (validAlbums.length > 0 && isActiveAccountSession(ownerUid, gen)) {
+          const nextAlbums = await loadSavedAlbums(ownerUid);
+          if (isActiveAccountSession(ownerUid, gen)) setSavedAlbums(nextAlbums);
         }
       }
 
@@ -2928,11 +5182,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .filter((a): a is ArtistSummary => Boolean(a && typeof a.id === 'string' && typeof a.name === 'string'))
           .slice(0, 120);
         for (const art of validArtists) {
-          await setFavoriteArtistLocal(art, true);
+          await setFavoriteArtistLocal(art, true, ownerUid);
           restoredItems++;
         }
-        if (validArtists.length > 0) {
-          setFavoriteArtists(await loadFavoriteArtists());
+        if (validArtists.length > 0 && isActiveAccountSession(ownerUid, gen)) {
+          const nextArtists = await loadFavoriteArtists(ownerUid);
+          if (isActiveAccountSession(ownerUid, gen)) setFavoriteArtists(nextArtists);
         }
       }
 
@@ -2941,8 +5196,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
           .slice(0, 12);
         if (validSearches.length > 0) {
-          await saveRecentSearches(validSearches);
-          setRecentSearches(validSearches);
+          await saveRecentSearches(validSearches, ownerUid);
+          if (isActiveAccountSession(ownerUid, gen)) setRecentSearches(validSearches);
           restoredItems += validSearches.length;
         }
       }
@@ -2952,30 +5207,68 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ...prefsRef.current,
           ...payload.preferences,
         };
-        setPreferences(nextPrefs);
-        await savePreferences(nextPrefs);
+        if (isActiveAccountSession(ownerUid, gen)) setPreferences(nextPrefs);
+        await savePreferences(nextPrefs, ownerUid);
         restoredItems++;
       }
 
       return { restoredItems };
     },
-    []
+    [getAccountOwnerKey, isActiveAccountSession]
   );
+
+  const recoverLegacyDeviceData = useCallback(async (): Promise<{ importedItems: number }> => {
+    const ownerUid = getAccountOwnerKey();
+    const gen = accountSessionGenRef.current;
+    if (!ownerUid) {
+      throw new Error('Sign in with your Google account to recover legacy data.');
+    }
+    const result = await importLegacyRecoveryToAccount(ownerUid);
+    if (!isActiveAccountSession(ownerUid, gen)) return result;
+
+    const [pls, liked, albums, artists, hist, stats, searches, summary] = await Promise.all([
+      loadPlaylists(ownerUid),
+      loadLikedTracks(ownerUid),
+      loadSavedAlbums(ownerUid),
+      loadFavoriteArtists(ownerUid),
+      loadHistory(ownerUid),
+      loadListeningStats(ownerUid),
+      loadRecentSearches(ownerUid),
+      inspectLegacyRecoveryArchive(ownerUid),
+    ]);
+    if (!isActiveAccountSession(ownerUid, gen)) return result;
+
+    setPlaylists(pls);
+    setLikedTracks(liked);
+    setSavedAlbums(albums);
+    setFavoriteArtists(artists);
+    setHistory(hist);
+    setListeningStats(stats);
+    setRecentSearches(searches);
+    setLegacyRecovery(summary);
+    await refreshStorageState(ownerUid, gen);
+
+    pushToast(
+      result.importedItems > 0
+        ? `Recovered ${result.importedItems} legacy items into this account.`
+        : 'Legacy device items are already present in this account.',
+      'success'
+    );
+    return result;
+  }, [getAccountOwnerKey, isActiveAccountSession, pushToast, refreshStorageState]);
 
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
+      const ownerUid = getAccountOwnerKey();
       const next = { ...prefsRef.current, ...patch };
       setPreferences(next);
       try {
         if (patch.theme !== undefined) localStorage.setItem('wc_theme', next.theme);
         if (patch.accentColor !== undefined) localStorage.setItem('wc_accent', next.accentColor);
       } catch {}
-      await savePreferences(next);
-      if (userRef.current && next.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPreferencesToCloud(userRef.current, next).catch(() => {});
-      }
+      await savePreferences(next, ownerUid);
     },
-    []
+    [getAccountOwnerKey]
   );
 
   const applyEqPreset = useCallback(
@@ -2990,41 +5283,6 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     },
     [updatePreferences]
   );
-
-  // Auth wrappers
-  const loginGoogle = useCallback(async () => {
-    const signedInUser = await signInWithGooglePopup();
-    setAuthModalOpen(false);
-    pushToast(`Signed in as ${signedInUser.displayName || signedInUser.email}`, 'success');
-  }, [pushToast]);
-
-  const loginEmail = useCallback(
-    async (email: string, password: string) => {
-      const signedInUser = await signInWithEmail(email, password);
-      setAuthModalOpen(false);
-      pushToast(`Signed in as ${signedInUser.displayName || signedInUser.email}`, 'success');
-    },
-    [pushToast]
-  );
-
-  const registerEmail = useCallback(
-    async (email: string, password: string, displayName: string) => {
-      const created = await signUpWithEmail(email, password, displayName);
-      setAuthModalOpen(false);
-      pushToast(
-        created.emailVerified
-          ? `Welcome, ${displayName || created.email}!`
-          : 'Account created. Verify your email to enable cloud sync — local listening works right away.',
-        'success'
-      );
-    },
-    [pushToast]
-  );
-
-  const logout = useCallback(async () => {
-    await logoutUser();
-    pushToast('Signed out. Continuing in Guest Mode with your local library.');
-  }, [pushToast]);
 
   const triggerQuickSearch = useCallback((q: string) => {
     setQuickSearchQuery(q);
@@ -3061,31 +5319,193 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const handleYouTubeError = useCallback(
     (msg: string) => {
-      setPlayerError(msg);
-      setIsPlaying(false);
-      pushToast(msg, 'error');
+      void triggerRuntimeFallback(msg);
     },
-    [pushToast]
+    [triggerRuntimeFallback]
   );
+
+  // Synchronous account-switch cleanup: stops playback, cancels pending requests, clears previous account memory
+  const resetAccountSessionState = useCallback((prevUid: string | null) => {
+    // 1. Flush any remaining active listening stats strictly to the previous UID before clearing refs
+    const prevCleanUid = normalizeVerifiedUid(prevUid);
+    if (prevCleanUid && sessionTrackRef.current && pendingStatsSecRef.current > 0) {
+      const trackToFlush = sessionTrackRef.current;
+      const deltaToFlush = pendingStatsSecRef.current;
+      pendingStatsSecRef.current = 0;
+      recordActivePlaybackDelta(trackToFlush, deltaToFlush, false, prevCleanUid).catch(() => {});
+    } else {
+      pendingStatsSecRef.current = 0;
+    }
+
+    // 2. Bump session generation & playback attempt token to invalidate all stale async continuations
+    accountSessionGenRef.current += 1;
+    playbackAttemptRef.current += 1;
+
+    // 3. Suspend and abort all in-flight download tasks for the previous account before switching
+    if (prevCleanUid && downloadQueueRef.current.length > 0) {
+      const suspendedQueue = downloadQueueRef.current.map((item) =>
+        item.status === 'downloading'
+          ? {
+              ...item,
+              status: 'paused' as const,
+              receivedBytes: 0,
+              progressPct: 0,
+              speedBytesPerSec: 0,
+              etaSeconds: null,
+              updatedAt: Date.now(),
+            }
+          : item
+      );
+      saveDownloadQueueState(suspendedQueue, prevCleanUid).catch(() => {});
+    }
+    accountAbortControllerRef.current?.abort();
+    accountAbortControllerRef.current = null;
+    homeFeedAbortRef.current?.abort();
+    homeFeedAbortRef.current = null;
+    paletteAbortRef.current?.abort();
+    paletteAbortRef.current = null;
+    for (const [trackId, ctrl] of downloadAbortControllersRef.current.entries()) {
+      downloadActionIntentRef.current.set(trackId, 'account_switch');
+      ctrl.abort();
+    }
+    downloadAbortControllersRef.current.clear();
+    downloadActionIntentRef.current.clear();
+    partialDownloadBuffersRef.current.clear();
+    activeDownloadIdsRef.current.clear();
+
+    // 4. Stop all playback engines immediately
+    audioEngine.stop();
+    spotifyPlayer.pause().catch(() => {});
+    spotifyPlayer.disconnect();
+    try {
+      ytControllerRef.current?.pause();
+    } catch {
+      // Ignore
+    }
+
+    // 5. Clear all previous-account refs
+    hydratedUidRef.current = null;
+    activeSessionSecRef.current = 0;
+    sessionPlayCountedRef.current = false;
+    sessionScrobbledRef.current = false;
+    playSessionIdRef.current = '';
+    sessionTrackRef.current = null;
+    resolvedCandidatesRef.current = [];
+    failedSourceIdsRef.current = new Set();
+    isFailingOverRef.current = false;
+    spotifySessionTokenRef.current = null;
+    spotifyStatusRef.current = null;
+    listenBrainzStatusRef.current = null;
+    lastFmStatusRef.current = null;
+    ytmPlaylistInFlightRef.current.clear();
+    ytmAutoSyncAttemptKeyRef.current = '';
+    ytmProfileGenRef.current += 1;
+    ytmLibraryPageInFlightRef.current = { liked: false, history: false };
+    sleepTimerEndOfTrackRef.current = false;
+
+    // 6. Clear all previous-account personal state from memory (keeping shared device preferences intact)
+    setQueue([]);
+    setCurrentIndex(-1);
+    setIsPlaying(false);
+    setIsBuffering(false);
+    setIsResolvingPlayback(false);
+    setCurrentTime(0);
+    setDuration(0);
+    setPlayerError(null);
+    setActiveAudioInfo(null);
+    setSourceResolutionAttempts([]);
+    setAvailableStreamCandidates([]);
+    setActiveOfficialVideoCandidate(null);
+    setOfficialVideoModal(null);
+    setLyrics(null);
+    setLyricsLoading(false);
+    setTrackLyricsSource('auto');
+    setNowPlayingOpen(false);
+    setSelectedPlaylistId(null);
+    setSleepTimerMinutes(null);
+    setSleepTimerEndsAt(null);
+    setSleepTimerEndOfTrackState(false);
+
+    setPlaylists([]);
+    setLikedTracks([]);
+    setSavedAlbums([]);
+    setFavoriteArtists([]);
+    setHistory([]);
+    setListeningStats(EMPTY_LISTENING_STATS);
+    setRecentSearches([]);
+    setLocalFiles([]);
+    setOfflineFiles([]);
+    setDownloadProgress({});
+    setDownloadQueue([]);
+    downloadQueueRef.current = [];
+    setOfflineSubscribedPlaylistIds([]);
+    offlineSubscribedPlaylistIdsRef.current = [];
+    setStorageStats({
+      localCount: 0,
+      offlineCount: 0,
+      totalBytes: 0,
+      audioBytes: 0,
+      offlineAudioBytes: 0,
+      localAudioBytes: 0,
+      artworkBytes: 0,
+      lyricsBytes: 0,
+    });
+    setLegacyRecovery(null);
+
+    setYtMusicStatus(null);
+    setYtMusicConnecting(false);
+    setYtMusicSyncing(false);
+    setYtMusicLibrary(null);
+    setYtmPlaylistDetailsByKey({});
+    setLoadingRemotePlaylistId(null);
+    setLoadingMorePlaylistId(null);
+    setLoadingMoreLiked(false);
+    setLoadingMoreHistory(false);
+    setRemotePlaylistErrors({});
+    setSessionExpiredNotice(null);
+
+    setSpotifySessionToken(null);
+    setSpotifyStatus(null);
+    setSpotifyConnecting(false);
+    setSpotifySyncing(false);
+    setSpotifyLibrary(null);
+    setSpotifyPlaylists([]);
+
+    setListenBrainzStatus(null);
+    setLastFmStatus(null);
+    setLastFmConnecting(false);
+    setDiscordStatus(null);
+    setDiscordConnecting(false);
+
+    // Strip account-scoped preference fields while preserving shared device settings (theme, accent, EQ)
+    setPreferences((prev) => stripAccountScopedPreferences(prev));
+  }, []);
 
   // Sync Spotify Library (Playlists + Saved Songs + Saved Albums)
   const syncSpotifyLibrary = useCallback(
     async (silent = false) => {
+      const reqUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      const signal = accountAbortControllerRef.current?.signal;
+      if (!reqUid) return;
       setSpotifySyncing(true);
       try {
         const res = await fetch('/api/spotify/sync', {
           method: 'POST',
-          headers: buildIntegrationHeaders(),
+          headers: await buildIntegrationHeaders(),
           credentials: 'include',
+          signal,
         });
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         if (res.status === 401) {
           const errBody = (await res.json().catch(() => ({}))) as { expired?: boolean; error?: string };
+          if (!isActiveAccountSession(reqUid, reqGen)) return;
           if (errBody.expired) {
             spotifySessionTokenRef.current = null;
             setSpotifySessionToken(null);
             setSpotifyPlaylists([]);
             setSpotifyLibrary(null);
-            await saveAccountIntegrationCache(getAccountOwnerKey(), {
+            await saveAccountIntegrationCache(reqUid, {
               spotifySessionId: null,
               spotifyLibrary: null,
             }).catch(() => {});
@@ -3114,11 +5534,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         const lib = (await res.json()) as SpotifyLibrarySync;
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         setSpotifyLibrary(lib);
         if (Array.isArray(lib.playlists)) {
           setSpotifyPlaylists(lib.playlists);
         }
-        await saveAccountIntegrationCache(getAccountOwnerKey(), {
+        await saveAccountIntegrationCache(reqUid, {
           spotifySessionId: spotifySessionTokenRef.current,
           spotifyLibrary: lib,
         }).catch(() => {});
@@ -3129,24 +5550,32 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             'success'
           );
         }
-      } catch {
-        if (!silent) {
+      } catch (err) {
+        if (!isAbortError(err) && !silent && isActiveAccountSession(reqUid, reqGen)) {
           pushToast('Unable to synchronize Spotify library right now.', 'error');
         }
       } finally {
-        setSpotifySyncing(false);
+        if (isActiveAccountSession(reqUid, reqGen)) {
+          setSpotifySyncing(false);
+        }
       }
     },
-    [buildIntegrationHeaders, getAccountOwnerKey, pushToast]
+    [buildIntegrationHeaders, getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   // Optional Official Spotify OAuth Management
   const refreshSpotifyStatus = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
+    if (!reqUid) return;
     try {
-      const headers = buildIntegrationHeaders();
-      const res = await fetch('/api/spotify/status', { headers, credentials: 'include' });
-      if (!res.ok) return;
+      const headers = await buildIntegrationHeaders();
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
+      const res = await fetch('/api/spotify/status', { headers, credentials: 'include', signal });
+      if (!res.ok || !isActiveAccountSession(reqUid, reqGen)) return;
       const status = (await res.json()) as SpotifyConnectionStatus;
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
       setSpotifyStatus(status);
       spotifyStatusRef.current = status;
 
@@ -3158,92 +5587,35 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           spotifySessionTokenRef.current = null;
           setSpotifySessionToken(null);
           setSpotifyLibrary(null);
-          await saveAccountIntegrationCache(getAccountOwnerKey(), {
+          await saveAccountIntegrationCache(reqUid, {
             spotifySessionId: null,
             spotifyLibrary: null,
           }).catch(() => {});
         }
       }
     } catch {
-      // Ignore transient status check errors
+      // Ignore transient/aborted status check errors
     }
-  }, [buildIntegrationHeaders, getAccountOwnerKey, syncSpotifyLibrary]);
-
-  // Swap isolated local library/likes/history cleanly between Personal & Brand YouTube Music profiles
-  const switchLibraryScope = useCallback(
-    async (nextScope: string, opts?: { preserveCurrentIfMissing?: boolean }) => {
-      const prevScope = activeLibraryScopeRef.current;
-      if (prevScope === nextScope) return;
-      switchingScopeRef.current = true;
-      try {
-        if (prevScope !== 'default') {
-          await saveProfileLibrarySnapshot(prevScope, {
-            playlists: playlistsRef.current,
-            likedTracks: likedTracksRef.current,
-            savedAlbums: savedAlbumsRef.current,
-            favoriteArtists: favoriteArtistsRef.current,
-            history: historyRef.current,
-          }).catch(() => {});
-        }
-
-        if (nextScope === 'default') {
-          const [pls, liked, albums, artists, hist] = await Promise.all([
-            loadPlaylists(),
-            loadLikedTracks(),
-            loadSavedAlbums(),
-            loadFavoriteArtists(),
-            loadHistory(),
-          ]);
-          activeLibraryScopeRef.current = 'default';
-          setPlaylists(pls);
-          setLikedTracks(liked);
-          setSavedAlbums(albums);
-          setFavoriteArtists(artists);
-          setHistory(hist);
-          return;
-        }
-
-        const existing = await loadProfileLibrarySnapshot(nextScope);
-        activeLibraryScopeRef.current = nextScope;
-        if (existing) {
-          setPlaylists(existing.playlists);
-          setLikedTracks(existing.likedTracks);
-          setSavedAlbums(existing.savedAlbums);
-          setFavoriteArtists(existing.favoriteArtists);
-          setHistory(existing.history);
-        } else if (opts?.preserveCurrentIfMissing) {
-          await saveProfileLibrarySnapshot(nextScope, {
-            playlists: playlistsRef.current,
-            likedTracks: likedTracksRef.current,
-            savedAlbums: savedAlbumsRef.current,
-            favoriteArtists: favoriteArtistsRef.current,
-            history: historyRef.current,
-          }).catch(() => {});
-        } else {
-          setPlaylists([]);
-          setLikedTracks([]);
-          setSavedAlbums([]);
-          setFavoriteArtists([]);
-          setHistory([]);
-        }
-      } finally {
-        switchingScopeRef.current = false;
-      }
-    },
-    []
-  );
+  }, [buildIntegrationHeaders, getAccountOwnerKey, isActiveAccountSession, syncSpotifyLibrary]);
 
   // ListenBrainz, Last.fm & Discord status refresh
   const refreshIntegrationsStatus = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
+    if (!reqUid) return;
     try {
-      const headers = buildIntegrationHeaders();
+      const headers = await buildIntegrationHeaders();
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
       const [lbRes, lfmRes, dcRes] = await Promise.all([
-        fetch('/api/integrations/listenbrainz/status', { headers, credentials: 'include' }),
-        fetch('/api/integrations/lastfm/status', { headers, credentials: 'include' }),
-        fetch('/api/integrations/discord/status', { headers, credentials: 'include' }),
+        fetch('/api/integrations/listenbrainz/status', { headers, credentials: 'include', signal }),
+        fetch('/api/integrations/lastfm/status', { headers, credentials: 'include', signal }),
+        fetch('/api/integrations/discord/status', { headers, credentials: 'include', signal }),
       ]);
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
       if (lbRes.ok) {
         const lb = (await lbRes.json()) as ListenBrainzConnectionStatus;
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         setListenBrainzStatus(lb);
         if (!lb.connected && prefsRef.current.listenBrainzEnabled) {
           updatePreferences({ listenBrainzEnabled: false, listenBrainzUsername: '' }).catch(() => {});
@@ -3251,6 +5623,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       if (lfmRes.ok) {
         const lfm = (await lfmRes.json()) as LastFmConnectionStatus;
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         setLastFmStatus(lfm);
         if (!lfm.connected && prefsRef.current.lastFmEnabled) {
           updatePreferences({ lastFmEnabled: false, lastFmUsername: '' }).catch(() => {});
@@ -3258,68 +5631,68 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       if (dcRes.ok) {
         const dc = (await dcRes.json()) as DiscordConnectionStatus;
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         setDiscordStatus(dc);
       }
     } catch {
-      // Non-fatal integration status refresh
+      // Non-fatal or aborted integration status refresh
     }
-  }, [buildIntegrationHeaders]);
+  }, [buildIntegrationHeaders, getAccountOwnerKey, isActiveAccountSession, updatePreferences]);
 
-  // YouTube Music Account & Library Synchronization
+  // Backend-isolated YouTube Music Account & Profile-Scoped Library Status
   const refreshYtMusicStatus = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
+    if (!reqUid) {
+      setYtMusicStatus(null);
+      return;
+    }
     try {
-      const res = await fetch('/api/ytmusic/status', {
-        headers: buildIntegrationHeaders(),
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const status = (await res.json()) as YouTubeMusicAccountStatus;
-        setYtMusicStatus(status);
-        if (status.connected && status.activeProfile?.id) {
-          const scopeKey = `${getAccountOwnerKey()}:yt_${status.activeProfile.id}`;
-          await switchLibraryScope(scopeKey, {
-            preserveCurrentIfMissing: !status.activeProfile.isBrandAccount,
+      const status = await getYtmStatus({ signal });
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
+      setYtMusicStatus(status);
+      if (status.connected) {
+        setSessionExpiredNotice(null);
+        const profileId = status.activeProfile?.id || 'default';
+        const cachedProfileLib = await loadYtmLibraryCache(reqUid, profileId);
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
+        if (cachedProfileLib) {
+          setYtMusicLibrary((prev) => {
+            if (prev && prev.syncedAt >= cachedProfileLib.syncedAt && prev.activeProfile?.id === cachedProfileLib.activeProfile?.id) {
+              return prev;
+            }
+            return cachedProfileLib;
           });
-        } else {
-          await switchLibraryScope('default');
         }
-        if (status.expired) {
-          ytMusicSessionTokenRef.current = null;
-          setYtMusicSessionToken(null);
-          await saveAccountIntegrationCache(getAccountOwnerKey(), {
-            ytMusicSessionId: null,
-          }).catch(() => {});
+      } else {
+        setYtMusicLibrary(null);
+        setYtmPlaylistDetailsByKey({});
+        setRemotePlaylistErrors({});
+        if (status.expired && status.error) {
+          setSessionExpiredNotice(status.error);
         }
       }
-    } catch {
-      // Ignore transient status error
+    } catch (err) {
+      if (isAbortError(err)) return;
     }
-  }, [buildIntegrationHeaders, getAccountOwnerKey, switchLibraryScope]);
+  }, [getAccountOwnerKey, isActiveAccountSession]);
 
   const applyYouTubeMusicLibrary = useCallback((lib: YouTubeMusicLibrarySync) => {
     setYtMusicLibrary(lib);
 
-    if (lib.likedTracks?.length) {
-      setLikedTracks((prev) => {
-        const existingIds = new Set(prev.map((t) => t.id));
-        const added = lib.likedTracks.filter((t) => !existingIds.has(t.id));
-        return added.length > 0 ? [...added, ...prev] : prev;
-      });
-    }
-    if (lib.savedAlbums?.length) {
-      setSavedAlbums((prev) => {
-        const existingIds = new Set(prev.map((a) => a.id));
-        const added = lib.savedAlbums.filter((a) => !existingIds.has(a.id));
-        return added.length > 0 ? [...added, ...prev] : prev;
-      });
-    }
-    if (lib.followedArtists?.length) {
-      setFavoriteArtists((prev) => {
-        const existingIds = new Set(prev.map((a) => a.id));
-        const added = lib.followedArtists.filter((a) => !existingIds.has(a.id));
-        return added.length > 0 ? [...added, ...prev] : prev;
-      });
-    }
+    // Prune stale errors for playlists that disappeared remotely without touching local playlists
+    const validRemoteIds = new Set(
+      (lib.playlists || []).map((p) => p.id).filter(Boolean)
+    );
+    setRemotePlaylistErrors((prev) => {
+      const next: Record<string, string> = {};
+      for (const [key, val] of Object.entries(prev)) {
+        if (validRemoteIds.has(key)) next[key] = val;
+      }
+      return next;
+    });
+
     if (lib.recommendations?.length || lib.mixes?.length) {
       setHomeFeed((prev) => {
         if (!prev) return prev;
@@ -3344,83 +5717,620 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const syncYtMusicLibrary = useCallback(
     async (silent = false) => {
+      const reqUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      const reqProfileGen = ytmProfileGenRef.current;
+      const signal = accountAbortControllerRef.current?.signal;
+      if (!reqUid) return;
       setYtMusicSyncing(true);
       try {
-        const res = await fetch('/api/ytmusic/library', {
-          method: 'POST',
-          headers: buildIntegrationHeaders(),
-          credentials: 'include',
-        });
-        if (!res.ok) {
-          const errData = (await res.json().catch(() => null)) as {
-            expired?: boolean;
-            error?: string;
-          } | null;
-          if (errData?.expired) {
-            ytMusicSessionTokenRef.current = null;
-            setYtMusicSessionToken(null);
-            await saveAccountIntegrationCache(getAccountOwnerKey(), {
-              ytMusicSessionId: null,
-            }).catch(() => {});
-            await signOutYouTubeMusicGoogle().catch(() => {});
-            setYtMusicStatus((prev) =>
-              prev ? { ...prev, connected: false, expired: true, error: errData.error } : null
-            );
-          }
-          if (!silent) {
-            pushToast(errData?.error || 'Sign in to YouTube Music to synchronize your library.', 'info');
-          }
+        if (!silent) {
+          setYtmPlaylistDetailsByKey({});
+          setRemotePlaylistErrors({});
+          await clearYtmPlaylistDetailCachesForAccount(reqUid).catch(() => {});
+        }
+        const lib = await syncYtmLibraryOnDevice({ signal });
+        if (!isActiveAccountSession(reqUid, reqGen) || reqProfileGen !== ytmProfileGenRef.current) {
           return;
         }
-        const lib = (await res.json()) as YouTubeMusicLibrarySync;
-        applyYouTubeMusicLibrary(lib);
-        await saveAccountIntegrationCache(getAccountOwnerKey(), {
-          ytMusicSessionId: ytMusicSessionTokenRef.current,
-          ytMusicLibrary: lib,
-        }).catch(() => {});
         await refreshYtMusicStatus();
-
-        if (!silent) {
-          if (lib.apiNotice && lib.playlists.length === 0 && lib.likedTracks.length === 0) {
-            pushToast(lib.apiNotice, 'info');
-          } else {
-            pushToast('Synchronized YouTube Music library.', 'success');
-          }
+        if (!isActiveAccountSession(reqUid, reqGen) || reqProfileGen !== ytmProfileGenRef.current) {
+          return;
         }
-      } catch {
-        if (!silent) {
-          pushToast('Unable to synchronize YouTube Music library right now.', 'error');
+        applyYouTubeMusicLibrary(lib);
+        const profileId = lib.activeProfile?.id || 'default';
+        await saveYtmLibraryCache(reqUid, profileId, lib).catch(() => {});
+
+        if (!silent && isActiveAccountSession(reqUid, reqGen) && reqProfileGen === ytmProfileGenRef.current) {
+          const plCount = lib.playlists?.length || 0;
+          pushToast(
+            plCount > 0
+              ? `Synchronized YouTube Music library (${plCount} ${plCount === 1 ? 'playlist' : 'playlists'}).`
+              : 'Synchronized YouTube Music library.',
+            'success'
+          );
+        }
+      } catch (err: any) {
+        if (
+          !isAbortError(err) &&
+          !silent &&
+          isActiveAccountSession(reqUid, reqGen) &&
+          reqProfileGen === ytmProfileGenRef.current
+        ) {
+          pushToast(
+            err?.message || 'Connect YouTube Music first to synchronize.',
+            'info'
+          );
         }
       } finally {
-        setYtMusicSyncing(false);
+        if (isActiveAccountSession(reqUid, reqGen) && reqProfileGen === ytmProfileGenRef.current) {
+          setYtMusicSyncing(false);
+        }
       }
     },
-    [applyYouTubeMusicLibrary, buildIntegrationHeaders, getAccountOwnerKey, pushToast, refreshYtMusicStatus]
+    [applyYouTubeMusicLibrary, getAccountOwnerKey, isActiveAccountSession, pushToast, refreshYtMusicStatus]
   );
 
-  // Per-account isolation when Firebase Auth user changes (or boots)
+  // Combine local playlists + isolated read-only YouTube Music playlists (deduplicated by stable ID)
+  const combinedPlaylists = useMemo<Playlist[]>(() => {
+    const verifiedUid = normalizeVerifiedUid(user?.uid) || '';
+    const merged: Playlist[] = [];
+    const seenIds = new Set<string>();
+    const seenRemoteIds = new Set<string>();
+
+    for (const localPl of playlists) {
+      if (!localPl?.id || seenIds.has(localPl.id)) continue;
+      seenIds.add(localPl.id);
+      merged.push({
+        ...localPl,
+        source: localPl.source || 'local',
+      });
+    }
+
+    if (
+      verifiedUid &&
+      activeYtmLibraryForProfile &&
+      Array.isArray(activeYtmLibraryForProfile.playlists) &&
+      activeYtmLibraryForProfile.playlists.length > 0
+    ) {
+      const activeProfileScope =
+        ytMusicStatus?.activeProfile?.id ||
+        activeYtmLibraryForProfile.activeProfile?.id ||
+        'default';
+
+      for (const remotePl of activeYtmLibraryForProfile.playlists) {
+        const remoteId = String(remotePl?.playlistId || '').trim();
+        const stableId = String(remotePl?.id || (remoteId ? `ytm_lib_pl_${remoteId}` : '')).trim();
+        if (!remoteId || !stableId) continue;
+        if (seenIds.has(stableId) || seenRemoteIds.has(remoteId)) continue;
+        seenIds.add(stableId);
+        seenRemoteIds.add(remoteId);
+
+        const detailCacheKey = `${verifiedUid}:${activeProfileScope}:${remoteId}`;
+        const hydrated = ytmPlaylistDetailsByKey[detailCacheKey];
+        const tracks = hydrated?.tracks || (Array.isArray(remotePl.tracks) ? remotePl.tracks : []);
+        const trackCount =
+          hydrated
+            ? Math.max(hydrated.trackCount, tracks.length, typeof remotePl.trackCount === 'number' ? remotePl.trackCount : 0)
+            : typeof remotePl.trackCount === 'number'
+            ? remotePl.trackCount
+            : tracks.length;
+
+        merged.push({
+          id: stableId,
+          name: hydrated?.title || remotePl.title,
+          description:
+            hydrated?.description ||
+            remotePl.description ||
+            remotePl.subtitle ||
+            'YouTube Music Playlist',
+          ownerName:
+            hydrated?.ownerName ||
+            remotePl.ownerName ||
+            activeYtmLibraryForProfile.activeProfile?.name ||
+            'YouTube Music',
+          trackCount,
+          artwork: hydrated?.artwork || remotePl.artwork || tracks[0]?.artwork || '',
+          tracks,
+          createdAt: activeYtmLibraryForProfile.syncedAt || Date.now(),
+          updatedAt: activeYtmLibraryForProfile.syncedAt || Date.now(),
+          source: 'youtube_music',
+          remotePlaylistId: remoteId,
+          readOnly: true,
+          ownerUid: verifiedUid,
+          ytProfileId: remotePl.ytProfileId || activeProfileScope,
+          privacy: remotePl.privacy || 'unknown',
+          tracksLoaded: Boolean(hydrated),
+          hasMore: Boolean(hydrated?.hasMore && hydrated?.nextContinuation),
+          nextContinuation: hydrated?.nextContinuation ?? null,
+          truncated: Boolean(hydrated?.truncated),
+          incompleteReason: hydrated?.incompleteReason,
+        });
+      }
+    }
+
+    return merged;
+  }, [playlists, user?.uid, ytMusicStatus?.activeProfile?.id, activeYtmLibraryForProfile, ytmPlaylistDetailsByKey]);
+
+  const loadRemotePlaylistTracks = useCallback(
+    async (playlistId: string, forceRefresh = false) => {
+      const verifiedUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      const reqProfileGen = ytmProfileGenRef.current;
+      const signal = accountAbortControllerRef.current?.signal;
+      if (!verifiedUid || !playlistId) return;
+
+      const target = combinedPlaylists.find(
+        (p) =>
+          p.source === 'youtube_music' &&
+          (p.id === playlistId || p.remotePlaylistId === playlistId)
+      );
+      const remoteId = target?.remotePlaylistId || playlistId.replace(/^ytm_lib_pl_/, '');
+      if (!remoteId) return;
+
+      const activeProfileScope =
+        target?.ytProfileId ||
+        ytMusicStatus?.activeProfile?.id ||
+        ytMusicLibrary?.activeProfile?.id ||
+        'default';
+      const detailCacheKey = `${verifiedUid}:${activeProfileScope}:${remoteId}`;
+      const stableId = target?.id || playlistId;
+
+      if (!forceRefresh && ytmPlaylistDetailsRef.current[detailCacheKey]) {
+        return;
+      }
+      if (ytmPlaylistInFlightRef.current.has(detailCacheKey)) {
+        return;
+      }
+
+      ytmPlaylistInFlightRef.current.add(detailCacheKey);
+      setLoadingRemotePlaylistId(stableId);
+      setRemotePlaylistErrors((prev) => {
+        if (!prev[stableId]) return prev;
+        const next = { ...prev };
+        delete next[stableId];
+        return next;
+      });
+
+      try {
+        // Hydrate from device-local IndexedDB cache scoped to (verifiedUid, activeProfileScope, remoteId)
+        if (!forceRefresh) {
+          const cachedDetail = await loadYtmPlaylistDetailCache(
+            verifiedUid,
+            activeProfileScope,
+            remoteId
+          ).catch(() => null);
+          if (
+            cachedDetail &&
+            isActiveAccountSession(verifiedUid, reqGen) &&
+            reqProfileGen === ytmProfileGenRef.current
+          ) {
+            setYtmPlaylistDetailsByKey((prev) => ({
+              ...prev,
+              [detailCacheKey]: cachedDetail,
+            }));
+            return;
+          }
+        }
+
+        const detail = await getYtmPlaylistDetails(remoteId, {
+          limit: 150,
+          forceRefresh,
+          signal,
+        });
+        // Guard against stale async completion after account/profile switch
+        if (
+          !isActiveAccountSession(verifiedUid, reqGen) ||
+          reqProfileGen !== ytmProfileGenRef.current
+        ) {
+          return;
+        }
+        setYtmPlaylistDetailsByKey((prev) => ({
+          ...prev,
+          [detailCacheKey]: detail,
+        }));
+        await saveYtmPlaylistDetailCache(
+          verifiedUid,
+          activeProfileScope,
+          remoteId,
+          detail
+        ).catch(() => {});
+      } catch (err: any) {
+        if (
+          isAbortError(err) ||
+          !isActiveAccountSession(verifiedUid, reqGen) ||
+          reqProfileGen !== ytmProfileGenRef.current
+        ) {
+          return;
+        }
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to load tracks for this YouTube Music playlist.';
+        setRemotePlaylistErrors((prev) => ({
+          ...prev,
+          [stableId]: msg,
+        }));
+      } finally {
+        ytmPlaylistInFlightRef.current.delete(detailCacheKey);
+        if (isActiveAccountSession(verifiedUid, reqGen) && reqProfileGen === ytmProfileGenRef.current) {
+          setLoadingRemotePlaylistId((curr) => (curr === stableId ? null : curr));
+        }
+      }
+    },
+    [combinedPlaylists, getAccountOwnerKey, isActiveAccountSession, ytMusicLibrary?.activeProfile?.id, ytMusicStatus?.activeProfile?.id]
+  );
+
+  const loadMoreRemotePlaylistTracks = useCallback(
+    async (playlistId: string) => {
+      const verifiedUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      const reqProfileGen = ytmProfileGenRef.current;
+      const signal = accountAbortControllerRef.current?.signal;
+      if (!verifiedUid || !playlistId) return;
+
+      const target = combinedPlaylists.find(
+        (p) =>
+          p.source === 'youtube_music' &&
+          (p.id === playlistId || p.remotePlaylistId === playlistId)
+      );
+      const remoteId = target?.remotePlaylistId || playlistId.replace(/^ytm_lib_pl_/, '');
+      if (!remoteId) return;
+
+      const activeProfileScope =
+        target?.ytProfileId ||
+        ytMusicStatus?.activeProfile?.id ||
+        ytMusicLibrary?.activeProfile?.id ||
+        'default';
+      const detailCacheKey = `${verifiedUid}:${activeProfileScope}:${remoteId}`;
+      const stableId = target?.id || playlistId;
+      const existing = ytmPlaylistDetailsRef.current[detailCacheKey];
+      const nextContinuation = existing?.nextContinuation;
+      if (!existing || !nextContinuation) return;
+
+      const flightKey = `${detailCacheKey}:more`;
+      if (ytmPlaylistInFlightRef.current.has(flightKey)) return;
+
+      ytmPlaylistInFlightRef.current.add(flightKey);
+      setLoadingMorePlaylistId(stableId);
+      try {
+        const nextPage = await getYtmPlaylistDetails(remoteId, {
+          limit: 150,
+          continuation: nextContinuation,
+          signal,
+        });
+        if (
+          !isActiveAccountSession(verifiedUid, reqGen) ||
+          reqProfileGen !== ytmProfileGenRef.current
+        ) {
+          return;
+        }
+        const mergedTracks = mergeUniqueTracks(existing.tracks, nextPage.tracks);
+        const addedCount = mergedTracks.length - existing.tracks.length;
+        const nextHasMore =
+          addedCount > 0 &&
+          Boolean(nextPage.hasMore && nextPage.nextContinuation) &&
+          nextPage.nextContinuation !== nextContinuation;
+        const mergedDetail: YouTubeMusicPlaylistDetail = {
+          ...existing,
+          tracks: mergedTracks,
+          trackCount: Math.max(existing.trackCount, mergedTracks.length),
+          hasMore: nextHasMore,
+          nextContinuation: nextHasMore ? nextPage.nextContinuation : null,
+          truncated: nextHasMore || Boolean(nextPage.incompleteReason),
+          incompleteReason:
+            addedCount === 0 && nextPage.hasMore
+              ? 'No additional unique tracks were returned by YouTube Music.'
+              : nextPage.incompleteReason,
+        };
+        setYtmPlaylistDetailsByKey((prev) => ({
+          ...prev,
+          [detailCacheKey]: mergedDetail,
+        }));
+        await saveYtmPlaylistDetailCache(
+          verifiedUid,
+          activeProfileScope,
+          remoteId,
+          mergedDetail
+        ).catch(() => {});
+      } catch (err: any) {
+        if (
+          !isAbortError(err) &&
+          isActiveAccountSession(verifiedUid, reqGen) &&
+          reqProfileGen === ytmProfileGenRef.current
+        ) {
+          pushToast(
+            err instanceof Error ? err.message : 'Unable to load more playlist tracks right now.',
+            'info'
+          );
+        }
+      } finally {
+        ytmPlaylistInFlightRef.current.delete(flightKey);
+        if (isActiveAccountSession(verifiedUid, reqGen) && reqProfileGen === ytmProfileGenRef.current) {
+          setLoadingMorePlaylistId((curr) => (curr === stableId ? null : curr));
+        }
+      }
+    },
+    [
+      combinedPlaylists,
+      getAccountOwnerKey,
+      isActiveAccountSession,
+      pushToast,
+      ytMusicLibrary?.activeProfile?.id,
+      ytMusicStatus?.activeProfile?.id,
+    ]
+  );
+
+  const loadMoreYtmLikedTracks = useCallback(async () => {
+    const verifiedUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    const reqProfileGen = ytmProfileGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
+    const currentLib = activeYtmLibraryForProfile;
+    const continuation = currentLib?.likedPagination?.nextContinuation;
+    if (!verifiedUid || !currentLib || !continuation) return;
+    if (ytmLibraryPageInFlightRef.current.liked) return;
+
+    ytmLibraryPageInFlightRef.current.liked = true;
+    setLoadingMoreLiked(true);
+    try {
+      const page = await getYtmLibraryPage('liked', continuation, { limit: 150, signal });
+      if (
+        !isActiveAccountSession(verifiedUid, reqGen) ||
+        reqProfileGen !== ytmProfileGenRef.current
+      ) {
+        return;
+      }
+      const mergedLiked = mergeUniqueTracks(currentLib.likedTracks || [], page.tracks);
+      const addedCount = mergedLiked.length - (currentLib.likedTracks?.length || 0);
+      const nextHasMore =
+        addedCount > 0 &&
+        Boolean(page.hasMore && page.nextContinuation) &&
+        page.nextContinuation !== continuation;
+      const updatedLib: YouTubeMusicLibrarySync = {
+        ...currentLib,
+        likedTracks: mergedLiked,
+        likedPagination: {
+          hasMore: nextHasMore,
+          nextContinuation: nextHasMore ? page.nextContinuation : null,
+          incompleteReason:
+            addedCount === 0 && page.hasMore
+              ? 'No additional unique liked songs were returned by YouTube Music.'
+              : page.incompleteReason,
+        },
+      };
+      setYtMusicLibrary(updatedLib);
+      const profileId = updatedLib.activeProfile?.id || ytMusicStatus?.activeProfile?.id || 'default';
+      await saveYtmLibraryCache(verifiedUid, profileId, updatedLib).catch(() => {});
+    } catch (err: any) {
+      if (
+        !isAbortError(err) &&
+        isActiveAccountSession(verifiedUid, reqGen) &&
+        reqProfileGen === ytmProfileGenRef.current
+      ) {
+        pushToast(
+          err instanceof Error ? err.message : 'Unable to load more liked songs right now.',
+          'info'
+        );
+      }
+    } finally {
+      ytmLibraryPageInFlightRef.current.liked = false;
+      if (isActiveAccountSession(verifiedUid, reqGen) && reqProfileGen === ytmProfileGenRef.current) {
+        setLoadingMoreLiked(false);
+      }
+    }
+  }, [
+    activeYtmLibraryForProfile,
+    getAccountOwnerKey,
+    isActiveAccountSession,
+    pushToast,
+    ytMusicStatus?.activeProfile?.id,
+  ]);
+
+  const loadMoreYtmHistoryTracks = useCallback(async () => {
+    const verifiedUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    const reqProfileGen = ytmProfileGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
+    const currentLib = activeYtmLibraryForProfile;
+    const continuation = currentLib?.historyPagination?.nextContinuation;
+    if (!verifiedUid || !currentLib || !continuation) return;
+    if (ytmLibraryPageInFlightRef.current.history) return;
+
+    ytmLibraryPageInFlightRef.current.history = true;
+    setLoadingMoreHistory(true);
+    try {
+      const page = await getYtmLibraryPage('history', continuation, { limit: 60, signal });
+      if (
+        !isActiveAccountSession(verifiedUid, reqGen) ||
+        reqProfileGen !== ytmProfileGenRef.current
+      ) {
+        return;
+      }
+      const mergedHist = mergeUniqueTracks(currentLib.historyTracks || [], page.tracks);
+      const addedCount = mergedHist.length - (currentLib.historyTracks?.length || 0);
+      const nextHasMore =
+        addedCount > 0 &&
+        Boolean(page.hasMore && page.nextContinuation) &&
+        page.nextContinuation !== continuation;
+      const updatedLib: YouTubeMusicLibrarySync = {
+        ...currentLib,
+        historyTracks: mergedHist,
+        historyPagination: {
+          hasMore: nextHasMore,
+          nextContinuation: nextHasMore ? page.nextContinuation : null,
+          incompleteReason:
+            addedCount === 0 && page.hasMore
+              ? 'No additional unique listening history items were returned by YouTube Music.'
+              : page.incompleteReason,
+        },
+      };
+      setYtMusicLibrary(updatedLib);
+      const profileId = updatedLib.activeProfile?.id || ytMusicStatus?.activeProfile?.id || 'default';
+      await saveYtmLibraryCache(verifiedUid, profileId, updatedLib).catch(() => {});
+    } catch (err: any) {
+      if (
+        !isAbortError(err) &&
+        isActiveAccountSession(verifiedUid, reqGen) &&
+        reqProfileGen === ytmProfileGenRef.current
+      ) {
+        pushToast(
+          err instanceof Error ? err.message : 'Unable to load more listening history right now.',
+          'info'
+        );
+      }
+    } finally {
+      ytmLibraryPageInFlightRef.current.history = false;
+      if (isActiveAccountSession(verifiedUid, reqGen) && reqProfileGen === ytmProfileGenRef.current) {
+        setLoadingMoreHistory(false);
+      }
+    }
+  }, [
+    activeYtmLibraryForProfile,
+    getAccountOwnerKey,
+    isActiveAccountSession,
+    pushToast,
+    ytMusicStatus?.activeProfile?.id,
+  ]);
+
+  // Per-account device-local isolation whenever the verified Firebase Auth UID changes (or signs out)
   useEffect(() => {
     if (!authReady) return;
     let cancelled = false;
-    const ownerKey = user?.uid || 'guest';
+    const prevUid = activeUidRef.current;
+    const verifiedUid = normalizeVerifiedUid(user?.uid);
+
+    // Always clear previous account state, stop playback, and cancel pending requests on any account change
+    if (prevUid !== verifiedUid || !verifiedUid) {
+      resetAccountSessionState(prevUid);
+    }
+
+    activeUidRef.current = verifiedUid;
+
+    if (!verifiedUid) {
+      return;
+    }
+
+    const sessionController = new AbortController();
+    accountAbortControllerRef.current = sessionController;
+    const sessionGen = accountSessionGenRef.current;
 
     (async () => {
       try {
-        const cached = await loadAccountIntegrationCache(ownerKey);
-        if (cancelled) return;
+        await preserveLegacyDataInRecoveryVault().catch(() => null);
+        const [
+          mergedPrefs,
+          userPlaylists,
+          userLiked,
+          userAlbums,
+          userArtists,
+          userHistory,
+          userStats,
+          userSearches,
+          userQueue,
+          userLocalFiles,
+          userOfflineFiles,
+          userStorageStats,
+          cachedIntegrations,
+          legacySummary,
+          persistedDownloadQueue,
+          persistedOfflinePlIds,
+        ] = await Promise.all([
+          loadPreferences(verifiedUid),
+          loadPlaylists(verifiedUid),
+          loadLikedTracks(verifiedUid),
+          loadSavedAlbums(verifiedUid),
+          loadFavoriteArtists(verifiedUid),
+          loadHistory(verifiedUid),
+          loadListeningStats(verifiedUid),
+          loadRecentSearches(verifiedUid),
+          loadQueueState(verifiedUid),
+          listAudioFiles('local', verifiedUid),
+          listAudioFiles('offline', verifiedUid),
+          getStorageStats(verifiedUid),
+          loadAccountIntegrationCache(verifiedUid),
+          inspectLegacyRecoveryArchive(verifiedUid),
+          loadDownloadQueueState(verifiedUid),
+          loadOfflineSubscribedPlaylistIds(verifiedUid),
+        ]);
 
-        const nextSpToken = typeof cached.spotifySessionId === 'string' ? cached.spotifySessionId : null;
-        const nextYtmToken = typeof cached.ytMusicSessionId === 'string' ? cached.ytMusicSessionId : null;
+        if (cancelled || !isActiveAccountSession(verifiedUid, sessionGen)) return;
+
+        // Hydrate strictly this account's device-local library & state
+        setPreferences(mergedPrefs);
+        try {
+          localStorage.setItem('wc_theme', mergedPrefs.theme);
+          localStorage.setItem('wc_accent', mergedPrefs.accentColor);
+        } catch {}
+        setPlaylists(userPlaylists);
+        setLikedTracks(userLiked);
+        setSavedAlbums(userAlbums);
+        setFavoriteArtists(userArtists);
+        setHistory(userHistory);
+        setListeningStats(userStats);
+        setRecentSearches(userSearches);
+        setLocalFiles(userLocalFiles.sort((a, b) => b.addedAt - a.addedAt));
+        const hydratedOfflines = userOfflineFiles
+          .map((record) =>
+            record.artworkDataUrl
+              ? {
+                  ...record,
+                  track: {
+                    ...record.track,
+                    artwork: record.artworkDataUrl,
+                  },
+                }
+              : record
+          )
+          .sort((a, b) => b.addedAt - a.addedAt);
+        setOfflineFiles(hydratedOfflines);
+        setStorageStats(userStorageStats);
+        setLegacyRecovery(legacySummary);
+        setDownloadQueue(persistedDownloadQueue);
+        downloadQueueRef.current = persistedDownloadQueue;
+        setOfflineSubscribedPlaylistIds(persistedOfflinePlIds);
+        offlineSubscribedPlaylistIdsRef.current = persistedOfflinePlIds;
+        if (persistedDownloadQueue.some((item) => item.status === 'queued')) {
+          window.setTimeout(() => {
+            if (isActiveAccountSession(verifiedUid, sessionGen)) {
+              processDownloadQueue();
+            }
+          }, 150);
+        }
+
+        if (userQueue && Array.isArray(userQueue.queue) && userQueue.queue.length > 0) {
+          setQueue(userQueue.queue);
+          const safeIdx = Math.min(Math.max(0, userQueue.currentIndex), userQueue.queue.length - 1);
+          setCurrentIndex(safeIdx);
+          setVolumeState(userQueue.volume ?? 0.85);
+          audioEngine.setVolume(userQueue.volume ?? 0.85);
+          setShuffle(Boolean(userQueue.shuffle));
+          setRepeatMode(userQueue.repeatMode || 'off');
+          if (typeof userQueue.autoplay === 'boolean') {
+            setAutoplay(userQueue.autoplay);
+          }
+          setPlaybackSpeedState(userQueue.playbackSpeed || 1);
+          audioEngine.setPlaybackSpeed(userQueue.playbackSpeed || 1);
+        }
+
+        // Mark UID hydrated so debounced queue persistence only writes for this verified account
+        hydratedUidRef.current = verifiedUid;
+
+        const nextSpToken =
+          typeof cachedIntegrations.spotifySessionId === 'string'
+            ? cachedIntegrations.spotifySessionId
+            : null;
         spotifySessionTokenRef.current = nextSpToken;
         setSpotifySessionToken(nextSpToken);
-        ytMusicSessionTokenRef.current = nextYtmToken;
-        setYtMusicSessionToken(nextYtmToken);
 
-        const cachedSpLib = (cached.spotifyLibrary as SpotifyLibrarySync | undefined) || null;
-        const cachedYtmLib = (cached.ytMusicLibrary as YouTubeMusicLibrarySync | undefined) || null;
+        const cachedSpLib = (cachedIntegrations.spotifyLibrary as SpotifyLibrarySync | undefined) || null;
         setSpotifyLibrary(cachedSpLib);
         setSpotifyPlaylists(cachedSpLib?.playlists || []);
-        setYtMusicLibrary(cachedYtmLib);
+
+        const preferredYtmProfileId =
+          cachedIntegrations.lastYtProfileId || mergedPrefs.ytMusicSelectedPageId || 'default';
+        const cachedYtmLib = await loadYtmLibraryCache(verifiedUid, preferredYtmProfileId);
+        if (cancelled || !isActiveAccountSession(verifiedUid, sessionGen)) return;
         if (cachedYtmLib) {
           applyYouTubeMusicLibrary(cachedYtmLib);
         }
@@ -3429,7 +6339,6 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (typeof window !== 'undefined') {
           const url = new URL(window.location.href);
           const spFlag = url.searchParams.get('spotify_auth');
-          const ytmFlag = url.searchParams.get('ytmusic_auth');
           const lfmFlag = url.searchParams.get('lastfm_auth');
           const dcFlag = url.searchParams.get('discord_auth');
           const msgFlag = url.searchParams.get('message');
@@ -3442,16 +6351,6 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               pushToast('Connected to Spotify.', 'success');
             } else {
               pushToast(msgFlag || 'Spotify sign-in did not complete.', 'info');
-            }
-          }
-          if (ytmFlag) {
-            url.searchParams.delete('ytmusic_auth');
-            url.searchParams.delete('message');
-            touched = true;
-            if (ytmFlag === 'ok') {
-              pushToast('Connected to YouTube Music.', 'success');
-            } else {
-              pushToast(msgFlag || 'YouTube Music sign-in did not complete.', 'info');
             }
           }
           if (lfmFlag) {
@@ -3483,6 +6382,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           refreshSpotifyStatus(),
           refreshYtMusicStatus(),
           refreshIntegrationsStatus(),
+          refreshHomeFeed(),
         ]);
       } catch {
         // Ignore transient hydration issues
@@ -3491,31 +6391,66 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     return () => {
       cancelled = true;
+      sessionController.abort();
     };
   }, [
     authReady,
     user?.uid,
+    resetAccountSessionState,
+    isActiveAccountSession,
     applyYouTubeMusicLibrary,
     refreshSpotifyStatus,
     refreshYtMusicStatus,
     refreshIntegrationsStatus,
+    refreshHomeFeed,
     pushToast,
   ]);
 
-  // Auto-sync connected accounts cleanly when YouTube Music connects
+  // Auto-sync connected accounts cleanly when YouTube Music connects, reloads with outdated schema, or switches profile
   useEffect(() => {
-    if (ytMusicStatus?.connected && prefsRef.current.ytMusicLibrarySyncEnabled !== false) {
-      const stale = !ytMusicLibrary || Date.now() - ytMusicLibrary.syncedAt > 15 * 60 * 1000;
-      if (stale) {
-        syncYtMusicLibrary(true).catch(() => {});
-      }
+    const uid = user?.uid || '';
+    const connected = Boolean(ytMusicStatus?.connected);
+    if (!uid || !connected) {
+      ytmAutoSyncAttemptKeyRef.current = '';
+      return;
     }
-  }, [ytMusicStatus?.connected, ytMusicLibrary, syncYtMusicLibrary]);
+    if (prefsRef.current.ytMusicLibrarySyncEnabled === false) return;
 
-  // Listen for OAuth popup postMessage completions (Spotify, Google/YouTube, Last.fm, Discord)
+    const activeProfId = ytMusicStatus?.activeProfile?.id || 'default';
+    const profileMismatch = Boolean(
+      ytMusicStatus?.activeProfile?.id &&
+        ytMusicLibrary?.activeProfile?.id &&
+        ytMusicStatus.activeProfile.id !== ytMusicLibrary.activeProfile.id
+    );
+    const needsSchemaRefresh = Boolean(ytMusicLibrary && ytMusicLibrary.schemaVersion !== 3);
+    const stale =
+      !ytMusicLibrary ||
+      needsSchemaRefresh ||
+      profileMismatch ||
+      Date.now() - ytMusicLibrary.syncedAt > 15 * 60 * 1000;
+
+    const attemptKey = `${uid}:${activeProfId}:${ytMusicLibrary?.syncedAt || 0}`;
+    if (stale && !ytMusicSyncing && ytmAutoSyncAttemptKeyRef.current !== attemptKey) {
+      ytmAutoSyncAttemptKeyRef.current = attemptKey;
+      syncYtMusicLibrary(true).catch(() => {});
+    }
+  }, [
+    user?.uid,
+    ytMusicStatus?.connected,
+    ytMusicStatus?.activeProfile?.id,
+    ytMusicLibrary,
+    ytMusicSyncing,
+    syncYtMusicLibrary,
+  ]);
+
+  // Listen for OAuth popup postMessage completions (Spotify, Last.fm, Discord)
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) {
+        return;
+      }
+      const ownerUid = getAccountOwnerKey();
+      if (!ownerUid) {
         return;
       }
 
@@ -3525,7 +6460,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           spotifySessionTokenRef.current = token;
           setSpotifySessionToken(token);
           spotifyPlayer.setSessionToken(token);
-          saveAccountIntegrationCache(getAccountOwnerKey(), { spotifySessionId: token }).catch(() => {});
+          saveAccountIntegrationCache(ownerUid, { spotifySessionId: token }).catch(() => {});
         }
         setSpotifyConnecting(false);
         refreshSpotifyStatus().catch(() => {});
@@ -3538,28 +6473,6 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       } else if (event.data?.type === 'SPOTIFY_AUTH_ERROR') {
         setSpotifyConnecting(false);
         pushToast(event.data.error || 'Could not connect to Spotify.', 'error');
-      } else if (event.data?.type === 'YTMUSIC_AUTH_SUCCESS') {
-        const token = typeof event.data.sessionToken === 'string' ? event.data.sessionToken : null;
-        if (token) {
-          ytMusicSessionTokenRef.current = token;
-          setYtMusicSessionToken(token);
-          saveAccountIntegrationCache(getAccountOwnerKey(), { ytMusicSessionId: token }).catch(() => {});
-        }
-        setYtMusicConnecting(false);
-        refreshYtMusicStatus()
-          .then(() => {
-            if (prefsRef.current.ytMusicLibrarySyncEnabled !== false) {
-              return syncYtMusicLibrary(false);
-            }
-          })
-          .catch(() => {});
-        pushToast(
-          `Connected to YouTube Music as ${event.data.activeProfile?.name || 'Google Account'}.`,
-          'success'
-        );
-      } else if (event.data?.type === 'YTMUSIC_AUTH_ERROR') {
-        setYtMusicConnecting(false);
-        pushToast(event.data.error || 'Could not sign in to YouTube Music.', 'error');
       } else if (event.data?.type === 'LASTFM_AUTH_SUCCESS') {
         setLastFmConnecting(false);
         const username = typeof event.data.username === 'string' ? event.data.username : 'Last.fm';
@@ -3586,49 +6499,65 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [
     getAccountOwnerKey,
     refreshSpotifyStatus,
-    refreshYtMusicStatus,
     refreshIntegrationsStatus,
-    syncYtMusicLibrary,
+    updatePreferences,
     pushToast,
   ]);
 
   // Audio Source Registry & Management Actions
   const refreshAudioSources = useCallback(async (forceRefresh = false) => {
+    const reqGen = accountSessionGenRef.current;
+    const reqUid = activeUidRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
     setAudioSourcesLoading(true);
     try {
       const p = prefsRef.current;
-      const headers = buildIntegrationHeaders(true);
+      const headers = await buildIntegrationHeaders(true);
+      if (accountSessionGenRef.current !== reqGen || activeUidRef.current !== reqUid) return;
       const res = await fetch('/api/sources/registry', {
         method: 'POST',
         headers,
         credentials: 'include',
+        signal,
         body: JSON.stringify({
           sourceOrder: p.audioSourceOrder,
           disabledSources: p.disabledAudioSources,
           customAddons: p.customAudioAddons || [],
           webdavSources: p.webdavSources || [],
+          smbSources: p.smbSources || [],
           refresh: forceRefresh,
           localTrackCount: localFilesRef.current.length,
         }),
       });
+      if (accountSessionGenRef.current !== reqGen || activeUidRef.current !== reqUid) return;
       if (res.ok) {
         const json = (await res.json()) as { sources?: AudioSourceDescriptor[] };
-        if (Array.isArray(json.sources)) {
+        if (
+          accountSessionGenRef.current === reqGen &&
+          activeUidRef.current === reqUid &&
+          Array.isArray(json.sources)
+        ) {
           setAudioSources(json.sources);
         }
       }
     } catch {
-      // Ignore transient refresh failure
+      // Ignore transient refresh failure or abort
     } finally {
-      setAudioSourcesLoading(false);
+      if (accountSessionGenRef.current === reqGen && activeUidRef.current === reqUid) {
+        setAudioSourcesLoading(false);
+      }
     }
   }, [buildIntegrationHeaders]);
 
   const connectSpotify = useCallback(async () => {
+    if (!userRef.current) {
+      setAuthModalOpen(true);
+      return;
+    }
     setSpotifyConnecting(true);
     try {
       const res = await fetch('/api/spotify/auth/url', {
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
       const data = (await res.json().catch(() => null)) as {
@@ -3659,7 +6588,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       await fetch('/api/spotify/disconnect', {
         method: 'POST',
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
     } catch {
@@ -3671,10 +6600,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     spotifyStatusRef.current = null;
     setSpotifyPlaylists([]);
     setSpotifyLibrary(null);
-    await saveAccountIntegrationCache(getAccountOwnerKey(), {
-      spotifySessionId: null,
-      spotifyLibrary: null,
-    }).catch(() => {});
+    const ownerKey = getAccountOwnerKey();
+    if (ownerKey) {
+      await saveAccountIntegrationCache(ownerKey, {
+        spotifySessionId: null,
+        spotifyLibrary: null,
+      }).catch(() => {});
+    }
     await refreshSpotifyStatus();
     await refreshAudioSources(true);
     pushToast('Disconnected Spotify account.', 'info');
@@ -3687,7 +6619,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         return cached.tracks;
       }
       const res = await fetch(`/api/spotify/playlists/${encodeURIComponent(playlistId)}`, {
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
       if (!res.ok) return [];
@@ -3702,7 +6634,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return spotifyLibrary.savedTracks;
     }
     const res = await fetch('/api/spotify/saved-tracks', {
-      headers: buildIntegrationHeaders(),
+      headers: await buildIntegrationHeaders(),
       credentials: 'include',
     });
     if (!res.ok) return [];
@@ -3713,6 +6645,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const importPlaylistToLibrary = useCallback(
     async (name: string, description: string, tracks: Track[], artwork?: string): Promise<Playlist> => {
       const now = Date.now();
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
       const playlist: Playlist = {
         id: `pl_${now}_${Math.random().toString(36).slice(2, 7)}`,
         name: name.trim().slice(0, 120) || 'Imported Playlist',
@@ -3721,22 +6655,26 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         tracks: tracks.slice(0, 100),
         createdAt: now,
         updatedAt: now,
+        source: 'local',
+        ownerUid: ownerUid || undefined,
       };
-      if (activeLibraryScopeRef.current === 'default') {
-        await savePlaylist(playlist);
-      }
-      setPlaylists((prev) => [playlist, ...prev]);
-      if (userRef.current && prefsRef.current.cloudSyncEnabled && userRef.current.emailVerified) {
-        syncPlaylistToCloud(userRef.current, playlist, prefsRef.current).catch(() => {});
+      if (ownerUid) {
+        await savePlaylist(playlist, ownerUid);
+        if (isActiveAccountSession(ownerUid, gen)) {
+          setPlaylists((prev) => [playlist, ...prev]);
+        }
       }
       pushToast(`Imported "${playlist.name}" (${playlist.tracks.length} tracks) to Library.`, 'success');
       return playlist;
     },
-    [pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   const connectListenBrainz = useCallback(
     async (token: string): Promise<{ ok: boolean; message: string }> => {
+      if (!userRef.current) {
+        return { ok: false, message: 'Sign in with your Google account first.' };
+      }
       const clean = token.trim();
       if (!clean) {
         return { ok: false, message: 'Enter your ListenBrainz user token.' };
@@ -3744,7 +6682,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       try {
         const res = await fetch('/api/integrations/listenbrainz/validate', {
           method: 'POST',
-          headers: buildIntegrationHeaders(true),
+          headers: await buildIntegrationHeaders(true),
           credentials: 'include',
           body: JSON.stringify({ token: clean }),
         });
@@ -3772,7 +6710,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       await fetch('/api/integrations/listenbrainz/disconnect', {
         method: 'POST',
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
     } catch {}
@@ -3782,10 +6720,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [buildIntegrationHeaders, pushToast, updatePreferences]);
 
   const connectLastFm = useCallback(async () => {
+    if (!userRef.current) {
+      setAuthModalOpen(true);
+      return;
+    }
     setLastFmConnecting(true);
     try {
       const res = await fetch('/api/integrations/lastfm/auth/url', {
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
       const data = (await res.json().catch(() => null)) as {
@@ -3816,7 +6758,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       await fetch('/api/integrations/lastfm/disconnect', {
         method: 'POST',
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
     } catch {}
@@ -3830,10 +6772,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [buildIntegrationHeaders, pushToast, updatePreferences]);
 
   const connectDiscord = useCallback(async () => {
+    if (!userRef.current) {
+      setAuthModalOpen(true);
+      return;
+    }
     setDiscordConnecting(true);
     try {
       const res = await fetch('/api/integrations/discord/auth/url', {
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
       const data = (await res.json().catch(() => null)) as {
@@ -3864,7 +6810,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     try {
       await fetch('/api/integrations/discord/disconnect', {
         method: 'POST',
-        headers: buildIntegrationHeaders(),
+        headers: await buildIntegrationHeaders(),
         credentials: 'include',
       });
     } catch {}
@@ -3881,150 +6827,188 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, [buildIntegrationHeaders, pushToast, updatePreferences]);
 
   const startYtMusicSignIn = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    if (!reqUid) {
+      setAuthModalOpen(true);
+      return;
+    }
+    const reqGen = accountSessionGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
     setYtMusicConnecting(true);
     try {
-      const urlRes = await fetch('/api/ytmusic/auth/url', {
-        headers: buildIntegrationHeaders(),
-        credentials: 'include',
-      });
-      const authData = (await urlRes.json().catch(() => null)) as {
-        ok?: boolean;
-        mode?: 'google-oauth-pkce' | 'firebase-google-popup';
-        url?: string;
-      } | null;
-
-      // Path A: Server Google OAuth 2.0 Authorization Code + PKCE popup (auto-closes on return)
-      if (authData?.ok && authData.url) {
-        const popup = window.open(authData.url, 'wavechord_ytmusic_oauth', 'width=520,height=720');
-        if (!popup) {
-          setYtMusicConnecting(false);
-          pushToast('Please allow popups to sign in to YouTube Music.', 'error');
-        }
-        return;
-      }
-
-      // Path B: Zero-config one-click Firebase Google authorization popup (requesting youtube.readonly)
-      const googleCred = await signInYouTubeMusicWithGooglePopup();
-      const sessionRes = await fetch('/api/ytmusic/auth/google-token', {
-        method: 'POST',
-        headers: buildIntegrationHeaders(true),
-        credentials: 'include',
-        body: JSON.stringify(googleCred),
-      });
-
-      const sessionJson = (await sessionRes.json().catch(() => null)) as {
-        sessionToken?: string;
-        status?: YouTubeMusicAccountStatus;
-      } | null;
-
-      if (!sessionRes.ok || !sessionJson?.status?.connected) {
-        setYtMusicConnecting(false);
-        pushToast(sessionJson?.status?.error || 'Could not authorize YouTube Music.', 'error');
-        return;
-      }
-
-      if (sessionJson.sessionToken) {
-        ytMusicSessionTokenRef.current = sessionJson.sessionToken;
-        setYtMusicSessionToken(sessionJson.sessionToken);
-        await saveAccountIntegrationCache(getAccountOwnerKey(), {
-          ytMusicSessionId: sessionJson.sessionToken,
-        }).catch(() => {});
-      }
-
-      setYtMusicStatus(sessionJson.status);
-      if (sessionJson.status.activeProfile?.id) {
-        const scopeKey = `${getAccountOwnerKey()}:yt_${sessionJson.status.activeProfile.id}`;
-        await switchLibraryScope(scopeKey, {
-          preserveCurrentIfMissing: !sessionJson.status.activeProfile.isBrandAccount,
-        });
-      }
-      setYtMusicConnecting(false);
-      pushToast(
-        `Signed in to YouTube Music as ${sessionJson.status.activeProfile?.name || 'Google Account'}.`,
-        'success'
-      );
-      if (prefsRef.current.ytMusicLibrarySyncEnabled !== false) {
+      const loginPayload = await startYtmDeviceLogin({ signal });
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
+      if (loginPayload.connected) {
+        await refreshYtMusicStatus();
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
         await syncYtMusicLibrary(false);
-      }
-      await refreshAudioSources(true);
-    } catch (err: any) {
-      setYtMusicConnecting(false);
-      const code = String(err?.code || '');
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        pushToast('YouTube Music sign-in cancelled.', 'info');
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
+        await refreshAudioSources(true);
+        if (isActiveAccountSession(reqUid, reqGen)) {
+          pushToast('Connected to YouTube Music.', 'success');
+        }
+      } else if (!loginPayload.ok) {
+        pushToast(loginPayload.error || 'Unable to start YouTube Music login.', 'error');
       } else {
+        await refreshYtMusicStatus();
+      }
+    } catch (err: any) {
+      if (!isAbortError(err) && isActiveAccountSession(reqUid, reqGen)) {
         pushToast(err?.message || 'Unable to sign in to YouTube Music right now.', 'error');
+      }
+    } finally {
+      if (isActiveAccountSession(reqUid, reqGen)) {
+        setYtMusicConnecting(false);
       }
     }
   }, [
-    buildIntegrationHeaders,
     getAccountOwnerKey,
+    isActiveAccountSession,
     pushToast,
     refreshAudioSources,
-    switchLibraryScope,
+    refreshYtMusicStatus,
     syncYtMusicLibrary,
   ]);
 
   const selectYtMusicProfile = useCallback(
     async (profileId?: string) => {
+      const reqUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      const signal = accountAbortControllerRef.current?.signal;
+      if (!reqUid || !profileId) return;
+      // Bump profile generation & abort any in-flight home feed so stale responses cannot bleed
+      ytmProfileGenRef.current += 1;
+      const nextProfileGen = ytmProfileGenRef.current;
+      homeFeedAbortRef.current?.abort();
+      ytmPlaylistInFlightRef.current.clear();
+      ytmLibraryPageInFlightRef.current = { liked: false, history: false };
       try {
-        const res = await fetch('/api/ytmusic/auth/profile', {
-          method: 'POST',
-          headers: buildIntegrationHeaders(true),
-          credentials: 'include',
-          body: JSON.stringify({ profileId }),
-        });
-        if (res.ok) {
-          const status = (await res.json()) as YouTubeMusicAccountStatus;
-          setYtMusicStatus(status);
-          if (status.activeProfile?.id) {
-            const scopeKey = `${getAccountOwnerKey()}:yt_${status.activeProfile.id}`;
-            await switchLibraryScope(scopeKey, {
-              preserveCurrentIfMissing: !status.activeProfile.isBrandAccount,
-            });
-          }
-          await updatePreferences({ ytMusicSelectedPageId: profileId });
-          pushToast(
-            `Listening as ${status.activeProfile?.name || 'selected profile'}.`,
-            'success'
-          );
-          if (prefsRef.current.ytMusicLibrarySyncEnabled !== false) {
-            syncYtMusicLibrary(true).catch(() => {});
-          }
+        const status = await selectYtmProfile(profileId, { signal });
+        if (!isActiveAccountSession(reqUid, reqGen) || nextProfileGen !== ytmProfileGenRef.current) {
+          return;
         }
-      } catch {
-        pushToast('Unable to switch YouTube Music profile.', 'error');
+        setYtMusicStatus(status);
+        setYtMusicLibrary(null);
+        setYtmPlaylistDetailsByKey({});
+        setLoadingRemotePlaylistId(null);
+        setLoadingMorePlaylistId(null);
+        setLoadingMoreLiked(false);
+        setLoadingMoreHistory(false);
+        setRemotePlaylistErrors({});
+        setSelectedPlaylistId((curr) => (curr && curr.startsWith('ytm_lib_pl_') ? null : curr));
+
+        // Restore cached YTM data strictly scoped to (verifiedUid, selectedProfileId)
+        const cachedProfileLib = await loadYtmLibraryCache(reqUid, profileId);
+        if (!isActiveAccountSession(reqUid, reqGen) || nextProfileGen !== ytmProfileGenRef.current) {
+          return;
+        }
+        if (cachedProfileLib) {
+          applyYouTubeMusicLibrary(cachedProfileLib);
+        }
+
+        await updatePreferences({ ytMusicSelectedPageId: profileId });
+        if (!isActiveAccountSession(reqUid, reqGen) || nextProfileGen !== ytmProfileGenRef.current) {
+          return;
+        }
+        pushToast(
+          `Listening as ${status.activeProfile?.name || 'selected profile'}.`,
+          'success'
+        );
+        // Refresh profile-scoped recommendations & library cleanly
+        refreshHomeFeed().catch(() => {});
+        if (prefsRef.current.ytMusicLibrarySyncEnabled !== false) {
+          syncYtMusicLibrary(true).catch(() => {});
+        }
+      } catch (err) {
+        if (!isAbortError(err) && isActiveAccountSession(reqUid, reqGen) && nextProfileGen === ytmProfileGenRef.current) {
+          pushToast('Unable to switch YouTube Music profile.', 'error');
+        }
       }
     },
-    [buildIntegrationHeaders, getAccountOwnerKey, switchLibraryScope, updatePreferences, pushToast, syncYtMusicLibrary]
+    [
+      applyYouTubeMusicLibrary,
+      getAccountOwnerKey,
+      isActiveAccountSession,
+      updatePreferences,
+      pushToast,
+      refreshHomeFeed,
+      syncYtMusicLibrary,
+    ]
   );
 
   const disconnectYtMusic = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    const signal = accountAbortControllerRef.current?.signal;
+    ytmProfileGenRef.current += 1;
+    homeFeedAbortRef.current?.abort();
+    ytmPlaylistInFlightRef.current.clear();
+    ytmLibraryPageInFlightRef.current = { liked: false, history: false };
     try {
-      const res = await fetch('/api/ytmusic/auth/disconnect', {
-        method: 'POST',
-        headers: buildIntegrationHeaders(),
-        credentials: 'include',
-      });
-      if (res.ok) {
-        const status = (await res.json()) as YouTubeMusicAccountStatus;
-        setYtMusicStatus(status);
+      if (reqUid) {
+        const nextStatus = await disconnectYtm({ signal });
+        if (!isActiveAccountSession(reqUid, reqGen)) return;
+        setYtMusicStatus(nextStatus);
+      } else {
+        setYtMusicStatus(null);
       }
-    } catch {
-      // Ignore disconnect network error
+    } catch (err) {
+      if (isAbortError(err)) return;
+      setYtMusicStatus({
+        connected: false,
+        authPending: false,
+        deviceCode: null,
+        activeProfile: null,
+        availableProfiles: [],
+        supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
+      });
     }
-    await signOutYouTubeMusicGoogle().catch(() => {});
-    ytMusicSessionTokenRef.current = null;
-    setYtMusicSessionToken(null);
+    setSessionExpiredNotice(null);
     setYtMusicLibrary(null);
-    await switchLibraryScope('default');
-    await saveAccountIntegrationCache(getAccountOwnerKey(), {
-      ytMusicSessionId: null,
-      ytMusicLibrary: null,
-    }).catch(() => {});
+    setYtmPlaylistDetailsByKey({});
+    setRemotePlaylistErrors({});
+    setLoadingRemotePlaylistId(null);
+    setLoadingMorePlaylistId(null);
+    setLoadingMoreLiked(false);
+    setLoadingMoreHistory(false);
+    setSelectedPlaylistId((curr) => (curr && curr.startsWith('ytm_lib_pl_') ? null : curr));
+    if (reqUid) {
+      await clearYtmLibraryCachesForAccount(reqUid).catch(() => {});
+    }
+    refreshHomeFeed().catch(() => {});
     await refreshAudioSources(true);
-    pushToast('Signed out of YouTube Music.', 'info');
-  }, [buildIntegrationHeaders, getAccountOwnerKey, switchLibraryScope, refreshAudioSources, pushToast]);
+    pushToast('Disconnected YouTube Music.', 'info');
+  }, [getAccountOwnerKey, isActiveAccountSession, refreshAudioSources, refreshHomeFeed, pushToast]);
+
+  const signInWithGoogle = useCallback(async () => {
+    setAuthSigningIn(true);
+    try {
+      const signedInUser = await signInWithGoogleAccount();
+      setSessionExpiredNotice(null);
+      pushToast(
+        `Signed in as ${signedInUser.displayName || signedInUser.email || 'Google Account'}.`,
+        'success'
+      );
+    } catch (err: any) {
+      const message = err?.message || 'Unable to sign in with Google right now.';
+      pushToast(message, 'error');
+      throw err;
+    } finally {
+      setAuthSigningIn(false);
+    }
+  }, [pushToast]);
+
+  const logout = useCallback(async () => {
+    const prevUid = activeUidRef.current || userRef.current?.uid || null;
+    resetAccountSessionState(prevUid);
+    activeUidRef.current = null;
+    try {
+      await signOutAppAccount();
+    } catch {
+      // Ensure local session clears even if signOut rejects transiently
+    }
+    pushToast('Signed out of WaveChord.', 'info');
+  }, [pushToast, resetAccountSessionState]);
 
   // Synchronize Android Media3 / ExoPlayer & Web MediaSession bridge
   useEffect(() => {
@@ -4072,10 +7056,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     preferences.disabledAudioSources,
     preferences.customAudioAddons,
     preferences.webdavSources,
+    preferences.smbSources,
     localFiles.length,
-    spotifyStatus?.connected,
-    spotifyStatus?.isPremium,
-    ytMusicStatus?.connected,
     refreshAudioSources,
   ]);
 
@@ -4084,15 +7066,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const existing = prefsRef.current.customAudioAddons || [];
       const filtered = existing.filter((a) => a.id !== addon.id);
       const nextAddons = [...filtered, addon];
-      const currentOrder = prefsRef.current.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER;
+      const currentOrder = (prefsRef.current.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER).filter(
+        (id) => id !== 'youtube_music'
+      );
       const nextOrder = currentOrder.includes(addon.id)
-        ? currentOrder
-        : ['local', addon.id, ...currentOrder.filter((id) => id !== 'local')];
+        ? [...currentOrder, 'youtube_music']
+        : ['local', addon.id, ...currentOrder.filter((id) => id !== 'local'), 'youtube_music'];
       await updatePreferences({
         customAudioAddons: nextAddons,
         audioSourceOrder: nextOrder,
       });
-      pushToast(`Added audio addon "${addon.name}".`, 'success');
+      pushToast(`Saved addon "${addon.name}".`, 'success');
     },
     [updatePreferences, pushToast]
   );
@@ -4109,7 +7093,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         audioSourceOrder: nextOrder,
         disabledAudioSources: nextDisabled,
       });
-      pushToast('Removed custom audio addon.', 'info');
+      pushToast('Removed audio addon.', 'info');
     },
     [updatePreferences, pushToast]
   );
@@ -4118,15 +7102,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (source: WebDavSourceConfig) => {
       const existing = prefsRef.current.webdavSources || [];
       const nextList = [...existing.filter((w) => w.id !== source.id), source];
-      const currentOrder = prefsRef.current.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER;
+      const currentOrder = (prefsRef.current.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER).filter(
+        (id) => id !== 'youtube_music'
+      );
       const nextOrder = currentOrder.includes(source.id)
-        ? currentOrder
-        : ['local', source.id, ...currentOrder.filter((id) => id !== 'local')];
+        ? [...currentOrder, 'youtube_music']
+        : ['local', source.id, ...currentOrder.filter((id) => id !== 'local'), 'youtube_music'];
       await updatePreferences({
         webdavSources: nextList,
         audioSourceOrder: nextOrder,
       });
-      pushToast(`Connected WebDAV collection "${source.name}".`, 'success');
+      pushToast(`Saved WebDAV server "${source.name}".`, 'success');
     },
     [updatePreferences, pushToast]
   );
@@ -4143,7 +7129,43 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         audioSourceOrder: nextOrder,
         disabledAudioSources: nextDisabled,
       });
-      pushToast('Removed WebDAV collection.', 'info');
+      pushToast('Removed WebDAV server.', 'info');
+    },
+    [updatePreferences, pushToast]
+  );
+
+  const addSmbSource = useCallback(
+    async (source: SmbSourceConfig) => {
+      const existing = prefsRef.current.smbSources || [];
+      const nextList = [...existing.filter((s) => s.id !== source.id), source];
+      const currentOrder = (prefsRef.current.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER).filter(
+        (id) => id !== 'youtube_music'
+      );
+      const nextOrder = currentOrder.includes(source.id)
+        ? [...currentOrder, 'youtube_music']
+        : ['local', source.id, ...currentOrder.filter((id) => id !== 'local'), 'youtube_music'];
+      await updatePreferences({
+        smbSources: nextList,
+        audioSourceOrder: nextOrder,
+      });
+      pushToast(`Saved SMB share "${source.name}".`, 'success');
+    },
+    [updatePreferences, pushToast]
+  );
+
+  const removeSmbSource = useCallback(
+    async (sourceId: string) => {
+      const nextList = (prefsRef.current.smbSources || []).filter((s) => s.id !== sourceId);
+      const nextOrder = (prefsRef.current.audioSourceOrder || DEFAULT_AUDIO_SOURCE_ORDER).filter(
+        (id) => id !== sourceId
+      );
+      const nextDisabled = (prefsRef.current.disabledAudioSources || []).filter((id) => id !== sourceId);
+      await updatePreferences({
+        smbSources: nextList,
+        audioSourceOrder: nextOrder,
+        disabledAudioSources: nextDisabled,
+      });
+      pushToast('Removed SMB share.', 'info');
     },
     [updatePreferences, pushToast]
   );
@@ -4151,11 +7173,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const restoreDefaultAudioSourceOrder = useCallback(async () => {
     const customIds = (prefsRef.current.customAudioAddons || []).map((a) => a.id);
     const webdavIds = (prefsRef.current.webdavSources || []).map((w) => w.id);
+    const smbIds = (prefsRef.current.smbSources || []).map((s) => s.id);
     const nextOrder = [
       'local',
       ...customIds,
       ...webdavIds,
-      'spotify',
+      ...smbIds,
       'audius',
       'jamendo',
       'saavn',
@@ -4423,15 +7446,61 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }
   }, [isPlaying, pushToast]);
 
+  const openJoinPartySheet = useCallback((code?: string) => {
+    setListenTogetherError(null);
+    if (typeof code === 'string') {
+      const extracted = extractInviteCodeFromInput(code);
+      setPendingInviteCode(extracted);
+      savePendingInviteToSession(extracted);
+    }
+    setActiveSection('settings');
+    setSettingsSubView('listenTogether');
+    setJoinPartySheetOpen(true);
+  }, []);
+
+  const dismissJoinPartySheet = useCallback(() => {
+    setJoinPartySheetOpen(false);
+    setPendingInviteCode(null);
+    setListenTogetherError(null);
+    clearPendingInviteStorage();
+    clearInviteParamsFromBrowserUrl();
+  }, []);
+
+  const requestJoinAfterAuth = useCallback((rawCode: string) => {
+    const clean = extractInviteCodeFromInput(rawCode);
+    setPendingInviteCode(clean);
+    savePendingInviteToSession(clean);
+    try {
+      window.sessionStorage.setItem(PENDING_LT_RESUME_KEY, '1');
+    } catch {
+      // Ignore storage restriction
+    }
+    setActiveSection('settings');
+    setSettingsSubView('listenTogether');
+    setAuthModalOpen(true);
+  }, []);
+
+  const inspectListenTogetherRoom = useCallback(async (rawCode: string) => {
+    return inspectListenTogetherSession(userRef.current, rawCode);
+  }, []);
+
   const joinListenTogetherRoom = useCallback(
     async (rawCode: string): Promise<boolean> => {
       setListenTogetherBusy(true);
       setListenTogetherError(null);
       setListenTogetherSyncNote(null);
       try {
+        const previousCode = activeSessionCode || listenTogetherSessionRef.current?.sessionCode || null;
         const joined = await joinListenTogetherSession(userRef.current, rawCode);
+        if (previousCode && previousCode !== joined.sessionCode && userRef.current) {
+          leaveListenTogetherSession(userRef.current, previousCode).catch(() => {});
+        }
         setListenTogetherSession(joined);
         setActiveSessionCode(joined.sessionCode);
+        setJoinPartySheetOpen(false);
+        setPendingInviteCode(null);
+        clearPendingInviteStorage();
+        clearInviteParamsFromBrowserUrl();
         pushToast(`Joined session ${joined.sessionCode}.`, 'success');
         return true;
       } catch (err) {
@@ -4443,8 +7512,54 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setListenTogetherBusy(false);
       }
     },
-    [pushToast]
+    [activeSessionCode, pushToast]
   );
+
+  // Resume pending Listen Together invitation automatically after sign-in/verification completes
+  useEffect(() => {
+    if (!authReady) return;
+    if (!authModalOpen && !user) {
+      try {
+        window.sessionStorage.removeItem(PENDING_LT_RESUME_KEY);
+      } catch {}
+      return;
+    }
+    if (!user || !user.emailVerified) return;
+
+    let shouldAutoResume = false;
+    try {
+      shouldAutoResume = window.sessionStorage.getItem(PENDING_LT_RESUME_KEY) === '1';
+    } catch {
+      shouldAutoResume = false;
+    }
+
+    const stored = readPendingInviteFromSession();
+    const targetCode = (pendingInviteCode || stored?.code || '').trim();
+
+    if (shouldAutoResume && targetCode && !resumingPendingInviteRef.current) {
+      resumingPendingInviteRef.current = true;
+      try {
+        window.sessionStorage.removeItem(PENDING_LT_RESUME_KEY);
+      } catch {}
+      setActiveSection('settings');
+      setSettingsSubView('listenTogether');
+      setPendingInviteCode(targetCode);
+      joinListenTogetherRoom(targetCode)
+        .then((ok) => {
+          if (!ok) {
+            setJoinPartySheetOpen(true);
+          }
+        })
+        .finally(() => {
+          resumingPendingInviteRef.current = false;
+        });
+    } else if (stored && stored.code && !activeSessionCode) {
+      setActiveSection('settings');
+      setSettingsSubView('listenTogether');
+      setPendingInviteCode((prev) => prev ?? stored.code);
+      setJoinPartySheetOpen(true);
+    }
+  }, [authReady, authModalOpen, user, pendingInviteCode, activeSessionCode, joinListenTogetherRoom]);
 
   const leaveListenTogetherRoom = useCallback(async () => {
     const code = activeSessionCode || listenTogetherSessionRef.current?.sessionCode;
@@ -4511,11 +7626,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       triggerQuickSearch,
       user,
       authReady,
+      authSigningIn,
       isGuestMode: !user,
       firebaseAvailable: isFirebaseConfigured,
-      loginGoogle,
-      loginEmail,
-      registerEmail,
+      sessionExpiredNotice,
+      clearSessionExpiredNotice,
+      signInWithGoogle,
       logout,
       homeFeed,
       homeLoading,
@@ -4529,6 +7645,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       removeCustomAddon,
       addWebDavSource,
       removeWebDavSource,
+      addSmbSource,
+      removeSmbSource,
       restoreDefaultAudioSourceOrder,
       activeAudioInfo,
       sourceResolutionAttempts,
@@ -4543,6 +7661,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       settingsSubView,
       setSettingsSubView,
       openAudioSourcesSettings,
+      publicAppOrigin,
+      pendingInviteCode,
+      setPendingInviteCode,
+      joinPartySheetOpen,
+      setJoinPartySheetOpen,
+      openJoinPartySheet,
+      dismissJoinPartySheet,
+      requestJoinAfterAuth,
+      inspectListenTogetherRoom,
       listenTogetherSession,
       listenTogetherParticipants,
       listenTogetherRole,
@@ -4641,16 +7768,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       selectTrackLyricsSource,
       refreshTrackLyrics,
       importTrackLrc,
-      likedTracks,
+      likedTracks: combinedLikedTracks,
       isTrackLiked,
       toggleLikeTrack,
-      savedAlbums,
+      savedAlbums: combinedSavedAlbums,
       isAlbumSaved,
       toggleSaveAlbum,
-      favoriteArtists,
+      favoriteArtists: combinedFavoriteArtists,
       isArtistFavorited,
       toggleFavoriteArtist,
-      playlists,
+      playlists: combinedPlaylists,
+      loadingRemotePlaylistId,
+      loadingMorePlaylistId,
+      loadingMoreLiked,
+      loadingMoreHistory,
+      remotePlaylistErrors,
+      loadRemotePlaylistTracks,
+      loadMoreRemotePlaylistTracks,
+      loadMoreYtmLikedTracks,
+      loadMoreYtmHistoryTracks,
       createPlaylist,
       renamePlaylist,
       deletePlaylist,
@@ -4658,6 +7794,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       removeTrackFromPlaylist,
       reorderPlaylistTracks,
       history,
+      combinedHistory,
       listeningStats,
       clearHistory,
       resetListeningStats,
@@ -4668,12 +7805,28 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       localFiles,
       offlineFiles,
       downloadProgress,
+      downloadQueue,
+      offlineSubscribedPlaylistIds,
       storageStats,
+      requestStoragePersistence,
       importLocalAudioFiles,
       downloadTrackForOffline,
+      downloadPlaylistForOffline,
+      downloadAlbumForOffline,
+      pauseDownload,
+      resumeDownload,
+      cancelDownload,
+      retryDownload,
+      clearCompletedAndFailedDownloads,
+      togglePlaylistOfflineSubscription,
+      isPlaylistSubscribedForOffline,
       removeStoredAudio,
       clearOfflineDownloads,
+      exportPlaylistsJson,
+      importPlaylistsJson,
       restoreBackupData,
+      legacyRecovery,
+      recoverLegacyDeviceData,
       preferences,
       updatePreferences,
       applyEqPreset,
@@ -4692,9 +7845,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       triggerQuickSearch,
       user,
       authReady,
-      loginGoogle,
-      loginEmail,
-      registerEmail,
+      authSigningIn,
+      sessionExpiredNotice,
+      clearSessionExpiredNotice,
+      signInWithGoogle,
       logout,
       homeFeed,
       homeLoading,
@@ -4708,6 +7862,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       removeCustomAddon,
       addWebDavSource,
       removeWebDavSource,
+      addSmbSource,
+      removeSmbSource,
       restoreDefaultAudioSourceOrder,
       activeAudioInfo,
       sourceResolutionAttempts,
@@ -4721,6 +7877,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       retryCurrentTrack,
       settingsSubView,
       openAudioSourcesSettings,
+      publicAppOrigin,
+      pendingInviteCode,
+      joinPartySheetOpen,
+      openJoinPartySheet,
+      dismissJoinPartySheet,
+      requestJoinAfterAuth,
+      inspectListenTogetherRoom,
       listenTogetherSession,
       listenTogetherParticipants,
       listenTogetherRole,
@@ -4817,16 +7980,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       selectTrackLyricsSource,
       refreshTrackLyrics,
       importTrackLrc,
-      likedTracks,
+      combinedLikedTracks,
       isTrackLiked,
       toggleLikeTrack,
-      savedAlbums,
+      combinedSavedAlbums,
       isAlbumSaved,
       toggleSaveAlbum,
-      favoriteArtists,
+      combinedFavoriteArtists,
       isArtistFavorited,
       toggleFavoriteArtist,
-      playlists,
+      combinedPlaylists,
+      loadingRemotePlaylistId,
+      loadingMorePlaylistId,
+      loadingMoreLiked,
+      loadingMoreHistory,
+      remotePlaylistErrors,
+      loadRemotePlaylistTracks,
+      loadMoreRemotePlaylistTracks,
+      loadMoreYtmLikedTracks,
+      loadMoreYtmHistoryTracks,
       createPlaylist,
       renamePlaylist,
       deletePlaylist,
@@ -4834,6 +8006,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       removeTrackFromPlaylist,
       reorderPlaylistTracks,
       history,
+      combinedHistory,
       listeningStats,
       clearHistory,
       resetListeningStats,
@@ -4844,12 +8017,28 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       localFiles,
       offlineFiles,
       downloadProgress,
+      downloadQueue,
+      offlineSubscribedPlaylistIds,
       storageStats,
+      requestStoragePersistence,
       importLocalAudioFiles,
       downloadTrackForOffline,
+      downloadPlaylistForOffline,
+      downloadAlbumForOffline,
+      pauseDownload,
+      resumeDownload,
+      cancelDownload,
+      retryDownload,
+      clearCompletedAndFailedDownloads,
+      togglePlaylistOfflineSubscription,
+      isPlaylistSubscribedForOffline,
       removeStoredAudio,
       clearOfflineDownloads,
+      exportPlaylistsJson,
+      importPlaylistsJson,
       restoreBackupData,
+      legacyRecovery,
+      recoverLegacyDeviceData,
       preferences,
       updatePreferences,
       applyEqPreset,

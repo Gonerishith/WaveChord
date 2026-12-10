@@ -1,7 +1,7 @@
 import type { AudioCodec, AudioStreamInfo, Track } from '../types/music';
 import { getAudioFile } from './db';
 
-export const DEFAULT_AUDIO_SOURCE_ORDER = ['local', 'spotify', 'audius', 'jamendo', 'saavn', 'youtube_music'];
+export const DEFAULT_AUDIO_SOURCE_ORDER = ['local', 'audius', 'jamendo', 'saavn', 'youtube_music'];
 
 export interface BrowserAudioFormatSupport {
   flac: boolean;
@@ -169,9 +169,11 @@ export async function inspectLocalAudioBlob(
  */
 export async function matchLocalLibraryTrack(
   target: Track,
-  localTracks: Track[]
+  localTracks: Track[],
+  ownerUid?: string | null
 ): Promise<{ track: Track; blob: Blob; audioInfo: AudioStreamInfo } | null> {
-  const direct = await getAudioFile(target.id);
+  if (!ownerUid) return null;
+  const direct = await getAudioFile(target.id, ownerUid);
   if (direct?.blob) {
     const info = await inspectLocalAudioBlob(direct.blob, target.title, target.duration);
     return { track: target, blob: direct.blob, audioInfo: info };
@@ -193,7 +195,7 @@ export async function matchLocalLibraryTrack(
       lt.includes(targetArtist);
     if (!titleMatches || !artistMatches) continue;
 
-    const stored = await getAudioFile(local.id);
+    const stored = await getAudioFile(local.id, ownerUid);
     if (stored?.blob) {
       const info = await inspectLocalAudioBlob(stored.blob, local.title, local.duration || target.duration);
       return {

@@ -4,6 +4,7 @@ import {
   ArrowUp,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { canTrackAttemptOfflineDownload } from '../lib/audioMetadataExport';
 import type { Track } from '../types/music';
 import { Artwork } from './Artwork';
 import { AppIcon } from './AppIcon';
@@ -26,6 +27,7 @@ const PROVIDER_LABELS: Record<Track['provider'], string> = {
   local: 'Local File',
   addon: 'Custom Addon',
   webdav: 'WebDAV Library',
+  smb: 'SMB Share',
 };
 
 interface TrackRowProps {
@@ -58,16 +60,25 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
     setPlaylistModalTrack,
     downloadTrackForOffline,
     downloadProgress,
+    downloadQueue,
+    pauseDownload,
+    resumeDownload,
+    retryDownload,
     offlineFiles,
   } = useWaveChord();
 
   const isCurrent = currentTrack?.id === track.id;
   const liked = isTrackLiked(track.id);
+  const offlineRecord = offlineFiles.find((f) => f.id === track.id);
   const isOfflineSaved =
     track.provider === 'local' ||
     track.isOfflineCached ||
-    offlineFiles.some((f) => f.id === track.id);
-  const dlPct = downloadProgress[track.id];
+    Boolean(offlineRecord);
+  const dlTask = downloadQueue.find(
+    (t) => t.trackId === track.id && t.status !== 'completed' && t.status !== 'cancelled'
+  );
+  const dlPct = dlTask ? dlTask.progressPct : downloadProgress[track.id];
+  const displayArtwork = offlineRecord?.artworkDataUrl || track.artwork;
 
   const handlePlay = () => {
     if (isCurrent) {
@@ -99,7 +110,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
         aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
         className="relative w-11 h-11 shrink-0 rounded-lg overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
       >
-        <Artwork src={track.artwork} alt={track.title} className="w-11 h-11" rounded="rounded-lg" iconSize={18} />
+        <Artwork src={displayArtwork} alt={track.title} className="w-11 h-11" rounded="rounded-lg" iconSize={18} />
         <div
           className={`absolute inset-0 flex items-center justify-center bg-black/55 text-white transition-opacity ${
             isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -133,7 +144,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
           )}
           <span aria-hidden="true">·</span>
           <span className="shrink-0 text-zinc-400 dark:text-zinc-500">
-            {PROVIDER_LABELS[track.provider]}
+            {offlineRecord?.actualQualityLabel || PROVIDER_LABELS[track.provider]}
           </span>
           {track.isExplicit && (
             <>
@@ -177,16 +188,59 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
           </button>
         )}
 
-        {track.capabilities.supportsOfflineDownload && !isOfflineSaved && (
+        {canTrackAttemptOfflineDownload(track) && !isOfflineSaved && (
           <button
             type="button"
-            disabled={typeof dlPct === 'number'}
-            onClick={() => downloadTrackForOffline(track)}
-            title="Download licensed track for offline playback"
-            aria-label={`Download ${track.title} for offline listening`}
+            onClick={() => {
+              if (dlTask?.status === 'downloading') {
+                pauseDownload(track.id);
+              } else if (dlTask?.status === 'paused') {
+                resumeDownload(track.id);
+              } else if (dlTask?.status === 'failed') {
+                retryDownload(track.id);
+              } else if (dlTask?.status !== 'queued') {
+                void downloadTrackForOffline(track);
+              }
+            }}
+            title={
+              dlTask?.status === 'downloading'
+                ? `Downloading (${dlPct || 0}%) — click to pause`
+                : dlTask?.status === 'paused'
+                ? `Paused (${dlPct || 0}%) — click to resume`
+                : dlTask?.status === 'queued'
+                ? 'Queued for offline download'
+                : dlTask?.status === 'failed'
+                ? `Download failed (${dlTask.errorMessage || 'error'}) — click to retry`
+                : 'Download licensed track for offline playback'
+            }
+            aria-label={
+              dlTask?.status === 'downloading'
+                ? `Pause download for ${track.title}`
+                : dlTask?.status === 'paused'
+                ? `Resume download for ${track.title}`
+                : dlTask?.status === 'failed'
+                ? `Retry download for ${track.title}`
+                : `Download ${track.title} for offline listening`
+            }
             className="p-2 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.07] dark:hover:bg-white/[0.09] transition-colors"
           >
-            {typeof dlPct === 'number' ? (
+            {dlTask?.status === 'downloading' ? (
+              <span className="text-[11px] font-mono tabular-nums text-amber-500">
+                {dlPct ?? 0}%
+              </span>
+            ) : dlTask?.status === 'paused' ? (
+              <span className="text-[11px] font-mono tabular-nums text-amber-600 dark:text-amber-400">
+                Paused
+              </span>
+            ) : dlTask?.status === 'queued' ? (
+              <span className="text-[11px] font-mono tabular-nums text-zinc-500">
+                Queued
+              </span>
+            ) : dlTask?.status === 'failed' ? (
+              <span className="text-[11px] font-mono tabular-nums text-rose-500">
+                Retry
+              </span>
+            ) : typeof dlPct === 'number' ? (
               <span className="text-[11px] font-mono tabular-nums text-amber-500">{dlPct}%</span>
             ) : (
               <AppIcon name="download" className="w-4 h-4" />

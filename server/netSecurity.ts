@@ -7,6 +7,69 @@ const DEFAULT_MAX_JSON_BYTES = 262_144; // 256 KB
 const STREAM_TICKET_TTL_MS = 45 * 60 * 1000; // 45 minutes
 const MAX_STREAM_TICKETS = 400;
 
+export interface EncryptedSecretEnvelope {
+  v: 1;
+  alg: 'aes-256-gcm';
+  iv: string;
+  tag: string;
+  ciphertext: string;
+}
+
+export function deriveAes256Key(rawSecret: string, salt = 'wavechord-vault-v1'): Buffer {
+  const trimmed = rawSecret.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return Buffer.from(trimmed, 'hex');
+  }
+  return crypto.scryptSync(trimmed, salt, 32);
+}
+
+export function encryptSecretPayload(
+  plaintext: string,
+  key: Buffer,
+  aad?: string
+): EncryptedSecretEnvelope {
+  if (!Buffer.isBuffer(key) || key.length !== 32) {
+    throw new Error('AES-256-GCM encryption requires a 32-byte key.');
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  if (aad) {
+    cipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    v: 1,
+    alg: 'aes-256-gcm',
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: encrypted.toString('base64'),
+  };
+}
+
+export function decryptSecretPayload(
+  envelope: EncryptedSecretEnvelope,
+  key: Buffer,
+  aad?: string
+): string {
+  if (!Buffer.isBuffer(key) || key.length !== 32) {
+    throw new Error('AES-256-GCM decryption requires a 32-byte key.');
+  }
+  if (!envelope || envelope.v !== 1 || envelope.alg !== 'aes-256-gcm') {
+    throw new Error('Unsupported encrypted payload format.');
+  }
+  const iv = Buffer.from(envelope.iv, 'base64');
+  const tag = Buffer.from(envelope.tag, 'base64');
+  const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  if (aad) {
+    decipher.setAAD(Buffer.from(aad, 'utf8'));
+  }
+  decipher.setAuthTag(tag);
+  const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return decrypted.toString('utf8');
+}
+
 interface StreamTicketEntry {
   targetUrl: string;
   headers: Record<string, string>;

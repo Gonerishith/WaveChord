@@ -103,30 +103,32 @@ export const AddToPlaylistModal: React.FC = () => {
             </form>
 
             <div className="max-h-64 overflow-y-auto divide-y divide-black/[0.07] dark:divide-white/[0.07]">
-              {playlists.length === 0 ? (
+              {playlists.filter((pl) => !pl.readOnly).length === 0 ? (
                 <p className="py-6 text-center text-[13.5px] text-zinc-500 dark:text-white/50">
-                  No playlists yet. Create one above to save this track.
+                  No local playlists yet. Create one above to save this track.
                 </p>
               ) : (
-                playlists.map((pl) => (
-                  <button
-                    key={pl.id}
-                    type="button"
-                    onClick={async () => {
-                      triggerHaptic('selection');
-                      await addTrackToPlaylist(pl.id, playlistModalTrack);
-                      setPlaylistModalTrack(null);
-                    }}
-                    className="w-full flex items-center gap-3 py-3 px-2 rounded-xl hover:bg-black/[0.05] active:bg-black/[0.09] dark:hover:bg-white/[0.07] dark:active:bg-white/[0.11] transition-colors text-left"
-                  >
-                    <Artwork src={pl.artwork || pl.tracks[0]?.artwork} alt={pl.name} className="w-10 h-10 shrink-0" rounded="rounded-lg" iconSize={16} />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[14px] font-medium text-zinc-950 dark:text-white truncate">{pl.name}</p>
-                      <p className="text-[12px] text-zinc-500 dark:text-white/50 tabular-nums">{pl.tracks.length} tracks</p>
-                    </div>
-                    <AppIcon name="playlist" className="w-4 h-4 text-zinc-400 dark:text-white/45 shrink-0" />
-                  </button>
-                ))
+                playlists
+                  .filter((pl) => !pl.readOnly)
+                  .map((pl) => (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      onClick={async () => {
+                        triggerHaptic('selection');
+                        await addTrackToPlaylist(pl.id, playlistModalTrack);
+                        setPlaylistModalTrack(null);
+                      }}
+                      className="w-full flex items-center gap-3 py-3 px-2 rounded-xl hover:bg-black/[0.05] active:bg-black/[0.09] dark:hover:bg-white/[0.07] dark:active:bg-white/[0.11] transition-colors text-left"
+                    >
+                      <Artwork src={pl.artwork || pl.tracks[0]?.artwork} alt={pl.name} className="w-10 h-10 shrink-0" rounded="rounded-lg" iconSize={16} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[14px] font-medium text-zinc-950 dark:text-white truncate">{pl.name}</p>
+                        <p className="text-[12px] text-zinc-500 dark:text-white/50 tabular-nums">{pl.tracks.length} tracks</p>
+                      </div>
+                      <AppIcon name="playlist" className="w-4 h-4 text-zinc-400 dark:text-white/45 shrink-0" />
+                    </button>
+                  ))
               )}
             </div>
           </motion.div>

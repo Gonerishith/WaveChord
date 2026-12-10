@@ -8,7 +8,8 @@ export type MusicProviderId =
   | 'spotify'
   | 'local'
   | 'addon'
-  | 'webdav';
+  | 'webdav'
+  | 'smb';
 
 export type PlaybackSourceStatus = 'full-audio' | 'official-video' | 'preview-only' | 'unavailable';
 
@@ -122,6 +123,20 @@ export interface WebDavSourceConfig {
   addedAt: number;
 }
 
+export interface SmbSourceConfig {
+  id: string;
+  name: string;
+  host: string;
+  port?: number;
+  shareName: string;
+  folderPath?: string;
+  username?: string;
+  password?: string;
+  gatewayUrl?: string;
+  allowDownloads: boolean;
+  addedAt: number;
+}
+
 export interface SpotifyAccountProfile {
   id: string;
   displayName: string;
@@ -216,21 +231,59 @@ export interface LastFmConnectionStatus {
   reason?: string;
 }
 
+export interface YouTubeMusicLibraryPlaylistSummary {
+  id: string;
+  playlistId: string;
+  title: string;
+  subtitle: string;
+  artwork: string;
+  ownerName?: string;
+  description?: string;
+  trackCount?: number;
+  privacy?: 'public' | 'unlisted' | 'private' | 'unknown';
+  ytProfileId?: string;
+  tracks?: Track[];
+}
+
+export interface YouTubeMusicPaginationState {
+  hasMore: boolean;
+  nextContinuation?: string | null;
+  incompleteReason?: string;
+}
+
+export interface YouTubeMusicPlaylistDetail {
+  playlistId: string;
+  title: string;
+  description: string;
+  ownerName?: string;
+  artwork: string;
+  trackCount: number;
+  tracks: Track[];
+  accessClient: 'TV' | 'YTMUSIC';
+  truncated?: boolean;
+  hasMore?: boolean;
+  nextContinuation?: string | null;
+  incompleteReason?: string;
+  notice?: string;
+}
+
+export interface YouTubeMusicCollectionSupport {
+  savedAlbums: 'supported' | 'empty_or_unsupported';
+  followedArtists: 'supported' | 'empty_or_unsupported';
+  note?: string;
+}
+
 export interface YouTubeMusicLibrarySync {
+  schemaVersion?: number;
   syncedAt: number;
   activeProfile: YouTubeMusicProfile | null;
   likedTracks: Track[];
-  playlists: {
-    id: string;
-    playlistId: string;
-    title: string;
-    subtitle: string;
-    artwork: string;
-    tracks?: Track[];
-  }[];
+  likedPagination?: YouTubeMusicPaginationState;
+  playlists: YouTubeMusicLibraryPlaylistSummary[];
   savedAlbums: AlbumSummary[];
   followedArtists: ArtistSummary[];
   historyTracks: Track[];
+  historyPagination?: YouTubeMusicPaginationState;
   recommendations: Track[];
   mixes: {
     id: string;
@@ -239,7 +292,17 @@ export interface YouTubeMusicLibrarySync {
     artwork: string;
     tracks: Track[];
   }[];
+  collectionSupport?: YouTubeMusicCollectionSupport;
   apiNotice?: string;
+}
+
+export interface HistoryEntry {
+  eventId: string;
+  track: Track;
+  playedAt: number | null;
+  source: 'local' | 'youtube_music';
+  ytProfileId?: string;
+  remoteOrderIndex?: number;
 }
 
 
@@ -377,6 +440,17 @@ export interface Playlist {
   createdAt: number;
   updatedAt: number;
   isSystemMix?: boolean;
+  source?: 'local' | 'youtube_music' | 'spotify';
+  remotePlaylistId?: string;
+  readOnly?: boolean;
+  ownerUid?: string;
+  ytProfileId?: string;
+  privacy?: 'public' | 'unlisted' | 'private' | 'unknown';
+  tracksLoaded?: boolean;
+  hasMore?: boolean;
+  nextContinuation?: string | null;
+  truncated?: boolean;
+  incompleteReason?: string;
 }
 
 export interface LyricWord {
@@ -535,7 +609,9 @@ export interface UserPreferences {
   disabledAudioSources?: string[];
   customAudioAddons?: CustomAddonConfig[];
   webdavSources?: WebDavSourceConfig[];
+  smbSources?: SmbSourceConfig[];
   sourceConfigs?: Record<string, Record<string, string | boolean>>;
+  trackLengthToleranceSec?: number;
   ytMusicLibrarySyncEnabled?: boolean;
   ytMusicSelectedPageId?: string;
   listenBrainzEnabled?: boolean;
@@ -559,6 +635,11 @@ export interface UserPreferences {
   activeAccountHandle?: string;
   activeAccountName?: string;
   autoplay?: boolean;
+  downloadQuality?: 'lossless' | 'high' | 'standard';
+  downloadOverWifiOnly?: boolean;
+  exportCompatibleDownloads?: boolean;
+  keepPlaylistsUpdated?: boolean;
+  downloadLikedSongs?: boolean;
 }
 
 export interface ExploreCategory {
@@ -605,6 +686,7 @@ export type SettingsSubView =
   | 'wifiQuality'
   | 'mobileQuality'
   | 'downloads'
+  | 'downloadQuality'
   | 'playback'
   | 'contentPreferences'
   | 'appearance'
@@ -618,7 +700,7 @@ export type SettingsSubView =
 
 export interface ListenTogetherPlaybackState {
   trackId: string;
-  provider: MusicProviderId | 'custom' | 'webdav';
+  provider: MusicProviderId | 'custom' | 'webdav' | 'smb';
   title: string;
   artist: string;
   album?: string;
@@ -650,4 +732,37 @@ export interface ListenTogetherParticipantData {
   joinedAtMs?: number;
   lastActiveAtMs?: number;
 }
+
+export type DownloadQualityTier = 'standard' | 'high' | 'lossless';
+
+export type DownloadTaskStatus =
+  | 'queued'
+  | 'downloading'
+  | 'paused'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export interface DownloadTaskItem {
+  trackId: string;
+  track: Track;
+  status: DownloadTaskStatus;
+  requestedQuality: DownloadQualityTier;
+  actualQualityLabel?: string;
+  actualCodec?: AudioCodec;
+  actualBitrateKbps?: number;
+  isLossless?: boolean;
+  receivedBytes: number;
+  totalBytes: number | null;
+  progressPct: number; // 0 to 100
+  speedBytesPerSec: number;
+  etaSeconds: number | null;
+  supportsRangeResume: boolean;
+  errorMessage?: string;
+  batchLabel?: string; // e.g., playlist or album title
+  batchId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 

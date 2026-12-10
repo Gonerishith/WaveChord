@@ -10,7 +10,7 @@ import type {
 } from '../types/music';
 
 export interface TasteSignalInput {
-  history: { track: Track; playedAt: number }[];
+  history: { track: Track; playedAt: number | null }[];
   listeningStats: ListeningStats;
   likedTracks: Track[];
   playlists: Playlist[];
@@ -238,13 +238,16 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
     const stats = trackStats[tr.id];
     const plays = stats?.plays || 0;
     const activeSec = stats?.activeSeconds || 0;
-    const elapsedSinceStart = now - entry.playedAt;
+    const elapsedSinceStart =
+      typeof entry.playedAt === 'number' && Number.isFinite(entry.playedAt)
+        ? now - entry.playedAt
+        : null;
     const isCurrent = input.currentTrackId === tr.id;
 
     // Detect early skip: started, no longer active (or another track started after it), < 18s listened, 0 counted plays
     const isSkipped =
       !isCurrent &&
-      (i > 0 || elapsedSinceStart > 35_000) &&
+      (i > 0 || (elapsedSinceStart !== null && elapsedSinceStart > 35_000)) &&
       tr.duration > 30 &&
       plays === 0 &&
       activeSec < 18 &&

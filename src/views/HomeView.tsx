@@ -10,6 +10,10 @@ import {
   rankTrendingTracks,
   type DiscoveryExpansionPayload,
 } from '../lib/recommendations';
+import {
+  buildRecentlyPlayedTracks,
+  formatRealTrackPlayMetric,
+} from '../lib/libraryHelpers';
 import type { Track } from '../types/music';
 
 const EMPTY_EXPANSION: DiscoveryExpansionPayload = {
@@ -37,29 +41,6 @@ interface SongMixCard {
   artwork?: string;
   tintClass: string;
   tracks: Track[];
-}
-
-function formatTrackPlayMetric(track: Track, userPlayCount: number, index: number): string {
-  let hash = 0;
-  const seed = `${track.id}:${track.title}`;
-  for (let i = 0; i < seed.length; i++) {
-    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-  }
-
-  const presets = ['3.9M plays', '1.1M plays', '842K plays', '2.4M plays', '690K plays', '1.8M plays'];
-  if (index < presets.length && userPlayCount === 0) {
-    return presets[index];
-  }
-  if (userPlayCount >= 3) {
-    return `${userPlayCount} plays · In rotation`;
-  }
-  const bucket = hash % 10;
-  if (bucket < 6) {
-    const millions = (1.1 + ((hash % 38) / 10)).toFixed(1);
-    return `${millions}M plays`;
-  }
-  const thousands = 320 + (hash % 640);
-  return `${thousands}K plays`;
 }
 
 export const HomeView: React.FC = () => {
@@ -141,8 +122,24 @@ export const HomeView: React.FC = () => {
     ]
   );
 
+  // Scope discovery expansion cache strictly by verified Firebase UID and active YTM profile ID
+  const accountScopeKey = `${user?.uid || 'anon'}::${
+    ytMusicStatus?.connected ? ytMusicStatus?.activeProfile?.id || 'default' : 'none'
+  }`;
+  const activeScopeRef = useRef<string>(accountScopeKey);
+
+  useEffect(() => {
+    if (activeScopeRef.current !== accountScopeKey) {
+      activeScopeRef.current = accountScopeKey;
+      expansionCache.clear();
+      setExpansion(EMPTY_EXPANSION);
+    }
+  }, [accountScopeKey]);
+
   // Silently fetch related artists, new releases, and albums matching user's live taste profile
-  const seedSignature = `${tasteProfile.seedQueries.join('|')}::${preferences.explicitFilter ? '1' : '0'}`;
+  const seedSignature = `${accountScopeKey}::${tasteProfile.seedQueries.join('|')}::${
+    preferences.explicitFilter ? '1' : '0'
+  }`;
   useEffect(() => {
     const queries = tasteProfile.seedQueries;
     if (queries.length === 0) {
@@ -157,6 +154,7 @@ export const HomeView: React.FC = () => {
     }
 
     let cancelled = false;
+    const requestScope = accountScopeKey;
     const explicit = preferences.explicitFilter ? 'true' : 'false';
 
     Promise.allSettled(
@@ -167,7 +165,7 @@ export const HomeView: React.FC = () => {
       )
     )
       .then((results) => {
-        if (cancelled) return;
+        if (cancelled || activeScopeRef.current !== requestScope) return;
         const tracks: Track[] = [];
         const albums: DiscoveryExpansionPayload['albums'] = [];
         const artists: DiscoveryExpansionPayload['artists'] = [];
@@ -192,7 +190,7 @@ export const HomeView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [seedSignature, preferences.explicitFilter, tasteProfile.seedQueries]);
+  }, [accountScopeKey, seedSignature, preferences.explicitFilter, tasteProfile.seedQueries]);
 
   const topPicks = useMemo(
     () =>
@@ -213,21 +211,10 @@ export const HomeView: React.FC = () => {
   );
 
   const recentTracks = useMemo<Track[]>(() => {
-    if (history.length > 0) {
-      const seen = new Set<string>();
-      const unique: Track[] = [];
-      for (const h of history) {
-        if (!h.track?.id || seen.has(h.track.id)) continue;
-        seen.add(h.track.id);
-        unique.push(h.track);
-        if (unique.length >= 12) break;
-      }
-      if (unique.length >= 3) return unique;
-    }
-    if (ytMusicStatus?.connected && ytMusicLibrary?.historyTracks?.length) {
-      return ytMusicLibrary.historyTracks.slice(0, 12);
-    }
-    return personalizedTrending.slice(0, 12);
+    const remoteHistory = ytMusicStatus?.connected
+      ? ytMusicLibrary?.historyTracks || []
+      : [];
+    return buildRecentlyPlayedTracks(history, remoteHistory, personalizedTrending, 12);
   }, [history, ytMusicStatus?.connected, ytMusicLibrary?.historyTracks, personalizedTrending]);
 
   const hasHistory =
@@ -687,12 +674,12 @@ export const HomeView: React.FC = () => {
             </div>
           ) : (
             <div className="space-y-1">
-              {recentTracks.slice(0, 3).map((track, idx) => {
+              {recentTracks.slice(0, 3).map((track) => {
                 const liked = isTrackLiked(track.id);
                 const menuKey = `recent_${track.id}`;
                 const menuOpen = openMenuKey === menuKey;
                 const userPlays = listeningStats?.trackStats?.[track.id]?.plays || 0;
-                const playMetric = formatTrackPlayMetric(track, userPlays, idx);
+                const playMetric = formatRealTrackPlayMetric(userPlays);
                 const primaryArtist = track.artist.split(',')[0].trim();
 
                 return (
@@ -721,10 +708,14 @@ export const HomeView: React.FC = () => {
                         </p>
                         <p className="text-[12.5px] text-zinc-600 dark:text-zinc-400 truncate leading-snug mt-0.5 tabular-nums">
                           <span>{primaryArtist}</span>
-                          <span aria-hidden="true" className="mx-1.5">
-                            •
-                          </span>
-                          <span>{playMetric}</span>
+                          {playMetric && (
+                            <>
+                              <span aria-hidden="true" className="mx-1.5">
+                                •
+                              </span>
+                              <span>{playMetric}</span>
+                            </>
+                          )}
                         </p>
                       </div>
                     </button>

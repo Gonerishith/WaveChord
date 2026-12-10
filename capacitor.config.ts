@@ -48,6 +48,9 @@ const config: WaveChordCapacitorConfig = {
     backgroundColor: '#050507',
   },
   plugins: {
+    CapacitorHttp: {
+      enabled: true,
+    },
     WaveChordMedia3: {
       foregroundServiceEnabled: true,
       handleAudioBecomingNoisy: true,

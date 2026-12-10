@@ -9,6 +9,7 @@ import {
   Video,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { searchYtmSongsOnDevice } from '../services/ytmClient';
 import type { SearchPlaylistSummary, SearchResponsePayload, Track } from '../types/music';
 import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
@@ -179,14 +180,35 @@ export const SearchView: React.FC = () => {
           page: String(page),
           limit: '24',
         });
-        const res = await fetch(`/api/search?${params.toString()}`, {
-          signal: controller.signal,
-        });
+        const [res, onDeviceYtmSongs] = await Promise.all([
+          fetch(`/api/search?${params.toString()}`, {
+            signal: controller.signal,
+          }),
+          page === 1 && (filter === 'all' || filter === 'songs')
+            ? searchYtmSongsOnDevice(trimmed, 10).catch(() => [])
+            : Promise.resolve([] as Track[]),
+        ]);
         const data = await res.json();
         if (!res.ok) {
           throw new Error(data.error || 'Search failed.');
         }
         const payload = data as SearchResponsePayload;
+        if (onDeviceYtmSongs.length > 0) {
+          const seenKeys = new Set(
+            payload.tracks.map(
+              (t) => t.videoId || `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`
+            )
+          );
+          const uniqueDeviceTracks = onDeviceYtmSongs.filter((t) => {
+            const key = t.videoId || `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+            if (seenKeys.has(key)) return false;
+            seenKeys.add(key);
+            return true;
+          });
+          if (uniqueDeviceTracks.length > 0) {
+            payload.tracks = [...uniqueDeviceTracks, ...payload.tracks];
+          }
+        }
         setClientCachedSearch(cacheKey, payload);
         setResults(payload);
         if (page === 1) {
@@ -206,7 +228,7 @@ export const SearchView: React.FC = () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, filter, language, preferences.explicitFilter, scope, page, isSubmitted]);
+  }, [query, filter, language, preferences.explicitFilter, scope, page, isSubmitted, user?.uid]);
 
   // Real-time Library filtering
   const libraryMatches = useMemo(() => {

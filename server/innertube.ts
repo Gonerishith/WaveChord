@@ -1,4 +1,4 @@
-import { Innertube, Log } from 'youtubei.js';
+import { Innertube, Log, Platform, UniversalCache } from 'youtubei.js';
 import type {
   AlbumSummary,
   ArtistSummary,
@@ -6,12 +6,23 @@ import type {
   Track,
   YouTubeMusicAccountStatus,
   YouTubeMusicDeviceCode,
+  YouTubeMusicLibraryPlaylistSummary,
   YouTubeMusicLibrarySync,
+  YouTubeMusicPlaylistDetail,
   YouTubeMusicProfile,
 } from '../src/types/music.ts';
 import { apiCache } from './cache.ts';
+import {
+  assertValidAccountUid,
+  createCredentialVault,
+  isValidAccountUid,
+} from './credentialVault.ts';
 
-interface OAuth2Tokens {
+const DEFAULT_QUALITY_LABEL = 'High (256 kbps AAC / 160 kbps Opus)';
+const SERVER_SCOPE_NOTICE =
+  'Authenticated on WaveChord server via YouTube TV device-code flow. Encrypted credentials stay on the server only.';
+
+export interface StoredYtmCredentials {
   access_token: string;
   expiry_date: string;
   expires_in?: number;
@@ -20,45 +31,214 @@ interface OAuth2Tokens {
   token_type?: string;
 }
 
-interface DeviceAndUserCode {
-  device_code: string;
-  expires_in: number;
-  interval: number;
-  user_code: string;
-  verification_url: string;
-  error_code?: string;
+interface PersistedServerYtmRecord {
+  credentials: StoredYtmCredentials;
+  selectedProfileId?: string;
+  selectedPageId?: string;
+  profile?: YouTubeMusicProfile | null;
+  savedAt: number;
 }
 
+interface ServerYtmSessionState {
+  ownerKey: string;
+  ytPromise: Promise<Innertube> | null;
+  yt: Innertube | null;
+  credentials: StoredYtmCredentials | null;
+  selectedProfileId?: string;
+  selectedPageId?: string;
+  profileGeneration: number;
+  profiles: YouTubeMusicProfile[];
+  authPending: boolean;
+  deviceCode: YouTubeMusicDeviceCode | null;
+  expired?: boolean;
+  authError?: string;
+  lastSyncedAt?: number;
+  listenersAttached: boolean;
+}
+
+const sessionsByKey = new Map<string, ServerYtmSessionState>();
 let logConfigured = false;
 let innertubePromise: Promise<Innertube> | null = null;
-let authenticatedInnertubePromise: Promise<Innertube> | null = null;
-
-// In-memory OAuth2 session state (never stores passwords or raw cookies)
-let oauthTokens: OAuth2Tokens | null = null;
-let authPendingFlag = false;
-let activeDeviceCode: YouTubeMusicDeviceCode | null = null;
-let authErrorMessage: string | undefined;
-let availableProfilesCache: YouTubeMusicProfile[] = [];
-let selectedPageId: string | undefined;
-let lastLibrarySyncAt: number | undefined;
-let listenersAttached = false;
 
 function ensureInnertubeLogConfigured(): void {
   if (!logConfigured) {
     Log.setLevel(Log.Level.NONE);
+    Platform.shim.eval = async (data: any, env: Record<string, any>) => {
+      const code = String(data?.output || '').trim();
+      if (!code) return {};
+      if (/\breturn\s+process\s*\(/.test(code)) {
+        const executor = new Function(code);
+        return executor();
+      }
+      const properties: string[] = [];
+      if (typeof env?.n === 'string' && code.includes('nFunction')) {
+        properties.push(`n: exportedVars.nFunction(${JSON.stringify(env.n)})`);
+      }
+      if (typeof env?.sig === 'string' && code.includes('sigFunction')) {
+        properties.push(`sig: exportedVars.sigFunction(${JSON.stringify(env.sig)})`);
+      }
+      const executor = new Function(`${code}\nreturn { ${properties.join(', ')} };`);
+      return executor();
+    };
     logConfigured = true;
   }
 }
 
-export async function getInnertubeClient(): Promise<Innertube> {
-  ensureInnertubeLogConfigured();
-  if (oauthTokens && authenticatedInnertubePromise) {
-    return authenticatedInnertubePromise;
+const ytmCredentialVault = createCredentialVault<PersistedServerYtmRecord>();
+
+export function sanitizeYtmOwnerKey(raw?: string | null): string {
+  return assertValidAccountUid(raw);
+}
+
+/**
+ * Validates that a value is a real YouTube Brand/Gaia page ID suitable for
+ * InnerTube `onBehalfOfUser`. Strictly rejects synthetic local profile IDs
+ * (`ytm_prof_*`, `ytm_personal_default`), channel handles (`@*`), and placeholders.
+ */
+export function isValidYoutubePageId(raw?: string | null): raw is string {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (
+    trimmed.startsWith('ytm_prof_') ||
+    trimmed === 'ytm_personal_default' ||
+    trimmed.startsWith('@') ||
+    trimmed === 'default' ||
+    trimmed === 'none'
+  ) {
+    return false;
   }
+  // Real Google/YouTube Brand Account pageId / Gaia IDs are numeric strings (typically 21 digits)
+  return /^\d{8,32}$/.test(trimmed);
+}
+
+export function resolveActiveProfileScope(
+  profiles: YouTubeMusicProfile[],
+  selectedProfileId?: string,
+  selectedPageId?: string
+): string {
+  const active =
+    profiles.find((p) => p.isSelected) ||
+    (selectedProfileId ? profiles.find((p) => p.id === selectedProfileId) : undefined) ||
+    (selectedPageId ? profiles.find((p) => p.pageId === selectedPageId) : undefined) ||
+    profiles[0] ||
+    null;
+  const raw = active?.id || selectedProfileId || selectedPageId || 'default';
+  const safe = String(raw).trim().replace(/[^a-zA-Z0-9_@.-]/g, '_').slice(0, 96);
+  return safe || 'default';
+}
+
+export function buildHomeFeedCacheKey(
+  verifiedUid: string | null,
+  activeProfileId: string | null | undefined,
+  isSignedIn: boolean
+): string {
+  if (!isSignedIn || !verifiedUid) {
+    return 'ytjs:home_feed:v4:public:anon';
+  }
+  const safeProfile = String(activeProfileId || 'default')
+    .trim()
+    .replace(/[^a-zA-Z0-9_@.-]/g, '_')
+    .slice(0, 96) || 'default';
+  return `ytjs:home_feed:v4:${verifiedUid}:${safeProfile}:auth`;
+}
+
+export function buildPlaylistDetailCacheKey(
+  verifiedUid: string | null,
+  activeProfileId: string | null | undefined,
+  playlistId: string,
+  limit: number,
+  continuation?: string | null
+): string {
+  const scopeUid = verifiedUid || 'public';
+  const safeProfile = String(activeProfileId || 'none')
+    .trim()
+    .replace(/[^a-zA-Z0-9_@.-]/g, '_')
+    .slice(0, 96) || 'none';
+  const contSuffix = continuation ? `:c_${continuation.slice(0, 24)}_${continuation.length}` : ':p1';
+  return `ytjs:pl_detail:v3:${scopeUid}:${safeProfile}:${playlistId}:${limit}${contSuffix}`;
+}
+
+export function invalidateUserInnertubeCaches(uid: string): number {
+  if (!isValidAccountUid(uid)) return 0;
+  const cleanUid = uid.trim();
+  return (
+    apiCache.deleteByPrefix(`ytjs:home_feed:v4:${cleanUid}:`) +
+    apiCache.deleteByPrefix(`ytjs:pl_detail:v3:${cleanUid}:`) +
+    apiCache.deleteByPrefix(`ytjs:lib_page:v1:${cleanUid}:`)
+  );
+}
+
+export function validateContinuationToken(raw?: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 1024) return null;
+  // Continuation tokens are printable non-whitespace ASCII (base64/url-safe)
+  if (!/^[\x21-\x7E]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function readSavedRecordForOwner(ownerKey: string): PersistedServerYtmRecord | null {
+  if (!isValidAccountUid(ownerKey)) return null;
+  const record = ytmCredentialVault.readRecord(ownerKey);
+  if (!record?.credentials?.access_token && !record?.credentials?.refresh_token) {
+    return null;
+  }
+  return record;
+}
+
+function saveRecordForOwner(ownerKey: string, record: PersistedServerYtmRecord): void {
+  const uid = assertValidAccountUid(ownerKey);
+  try {
+    ytmCredentialVault.writeRecord(uid, record);
+  } catch (err) {
+    console.warn(
+      '[InnerTube] Could not persist encrypted credentials:',
+      err instanceof Error ? err.message : 'Storage error'
+    );
+  }
+}
+
+function deleteRecordForOwner(ownerKey: string): void {
+  if (!isValidAccountUid(ownerKey)) return;
+  try {
+    ytmCredentialVault.deleteRecord(ownerKey);
+  } catch (err) {
+    console.warn(
+      '[InnerTube] Could not delete encrypted credentials:',
+      err instanceof Error ? err.message : 'Storage error'
+    );
+  }
+}
+
+function getOrCreateServerSession(ownerKey: string): ServerYtmSessionState {
+  const key = assertValidAccountUid(ownerKey);
+  let state = sessionsByKey.get(key);
+  if (!state) {
+    state = {
+      ownerKey: key,
+      ytPromise: null,
+      yt: null,
+      credentials: null,
+      profileGeneration: 0,
+      profiles: [],
+      authPending: false,
+      deviceCode: null,
+      expired: false,
+      listenersAttached: false,
+    };
+    sessionsByKey.set(key, state);
+  }
+  return state;
+}
+
+export async function getInnertubeClient(_ownerKey?: string | null): Promise<Innertube> {
+  ensureInnertubeLogConfigured();
   if (!innertubePromise) {
     innertubePromise = Innertube.create({
-      retrieve_player: false,
-      generate_session_locally: true,
+      cache: new UniversalCache(false),
+      retrieve_player: true,
+      generate_session_locally: false,
     }).catch((err) => {
       innertubePromise = null;
       throw err;
@@ -66,63 +246,6 @@ export async function getInnertubeClient(): Promise<Innertube> {
   }
   return innertubePromise;
 }
-
-async function getOrCreateAuthInnertubeClient(): Promise<Innertube> {
-  ensureInnertubeLogConfigured();
-  if (!authenticatedInnertubePromise) {
-    authenticatedInnertubePromise = Innertube.create({
-      retrieve_player: true,
-      generate_session_locally: false,
-      on_behalf_of_user: selectedPageId,
-    }).catch((err) => {
-      authenticatedInnertubePromise = null;
-      throw err;
-    });
-  }
-  const yt = await authenticatedInnertubePromise;
-  attachOAuthSessionListeners(yt);
-  return yt;
-}
-
-function attachOAuthSessionListeners(yt: Innertube): void {
-  if (listenersAttached) return;
-  listenersAttached = true;
-
-  yt.session.on('auth-pending', (data: DeviceAndUserCode) => {
-    authPendingFlag = true;
-    authErrorMessage = undefined;
-    activeDeviceCode = {
-      userCode: String(data.user_code || '').trim(),
-      verificationUrl: String(data.verification_url || 'https://www.google.com/device').trim(),
-      expiresIn: Number(data.expires_in) || 1800,
-      interval: Number(data.interval) || 5,
-      issuedAt: Date.now(),
-    };
-  });
-
-  yt.session.on('auth', async ({ credentials }) => {
-    authPendingFlag = false;
-    activeDeviceCode = null;
-    authErrorMessage = undefined;
-    if (credentials) {
-      oauthTokens = credentials;
-      await refreshConnectedYouTubeProfiles(yt).catch(() => {});
-    }
-  });
-
-  yt.session.on('update-credentials', ({ credentials }) => {
-    if (credentials) {
-      oauthTokens = credentials;
-    }
-  });
-
-  yt.session.on('auth-error', (err: any) => {
-    authPendingFlag = false;
-    activeDeviceCode = null;
-    authErrorMessage = String(err?.message || 'YouTube Music authorization expired or was cancelled.');
-  });
-}
-
 
 function sanitizeId(raw: string): string {
   return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
@@ -999,11 +1122,23 @@ export async function searchInnertubePlaylists(
 export async function getInnertubePlaylistTracks(
   playlistId: string,
   limit = 40
-): Promise<{ title: string; artwork: string; tracks: Track[] } | null> {
+): Promise<{
+  title: string;
+  artwork: string;
+  tracks: Track[];
+  truncated?: boolean;
+  incompleteReason?: string;
+} | null> {
   const cleanId = playlistId.trim().replace(/^VL/, '');
   if (!cleanId) return null;
-  const cacheKey = `ytjs:pl_tracks:v2:${cleanId}:${limit}`;
-  const cached = apiCache.get<{ title: string; artwork: string; tracks: Track[] }>(cacheKey);
+  const cacheKey = `ytjs:pl_tracks:v3:${cleanId}:${limit}`;
+  const cached = apiCache.get<{
+    title: string;
+    artwork: string;
+    tracks: Track[];
+    truncated?: boolean;
+    incompleteReason?: string;
+  }>(cacheKey);
   if (cached) return cached;
 
   try {
@@ -1091,36 +1226,72 @@ export async function getInnertubePlaylistTracks(
       return payload;
     }
 
-    // 3. Standard YouTube Music Playlist ID (PL..., RDCLAK...)
-    const pl = await yt.music.getPlaylist(cleanId);
-    const title = String((pl as any)?.header?.title?.text || 'Playlist').trim();
-    const artwork = upgradeGoogleThumb((pl as any)?.header?.thumbnail?.contents || []);
-    const items = Array.isArray((pl as any)?.items) ? (pl as any).items : [];
+    // 3. Standard YouTube Music Playlist ID (PL..., RDCLAK...) with bounded continuation pagination
+    let pl: any = await yt.music.getPlaylist(cleanId);
+    const title = String(pl?.header?.title?.text || 'Playlist').trim();
+    const artwork = upgradeGoogleThumb(pl?.header?.thumbnail?.contents || []);
     const tracks: Track[] = [];
+    const seenIds = new Set<string>();
 
-    for (const item of items) {
-      const mapped = mapInnertubeMusicItem(item, {
-        fallbackAlbum: title,
-        fallbackArtwork: artwork,
-      });
-      if (mapped) {
-        tracks.push({
-          ...mapped,
-          videoId: mapped.playbackRef,
-          playbackStatus: 'preview-only',
-          capabilities: {
-            ...mapped.capabilities,
-            audioOnly: true,
-            requiresVisibleVideo: false,
-            isPreviewOnly: true,
-            qualityLabel: 'Global Catalog · Auto-Resolve Audio',
-          },
+    const collectItems = (rawItems: any[]): number => {
+      let added = 0;
+      for (const item of rawItems) {
+        const mapped = mapInnertubeMusicItem(item, {
+          fallbackAlbum: title,
+          fallbackArtwork: artwork,
         });
+        if (mapped && !seenIds.has(mapped.id)) {
+          seenIds.add(mapped.id);
+          tracks.push({
+            ...mapped,
+            videoId: mapped.playbackRef,
+            playbackStatus: 'preview-only',
+            capabilities: {
+              ...mapped.capabilities,
+              audioOnly: true,
+              requiresVisibleVideo: false,
+              isPreviewOnly: true,
+              qualityLabel: 'Global Catalog · Auto-Resolve Audio',
+            },
+          });
+          added++;
+        }
+        if (tracks.length >= limit) break;
       }
-      if (tracks.length >= limit) break;
+      return added;
+    };
+
+    collectItems(Array.isArray(pl?.items) ? pl.items : []);
+
+    let pages = 1;
+    let truncated = false;
+    while (
+      tracks.length < limit &&
+      pages < 5 &&
+      pl?.has_continuation &&
+      typeof pl?.getContinuation === 'function'
+    ) {
+      pages++;
+      const nextPl: any = await pl.getContinuation().catch(() => null);
+      if (!nextPl) break;
+      const added = collectItems(Array.isArray(nextPl?.items) ? nextPl.items : []);
+      pl = nextPl;
+      if (added === 0) break;
     }
 
-    const payload = { title, artwork, tracks };
+    if (pl?.has_continuation) {
+      truncated = true;
+    }
+
+    const payload = {
+      title,
+      artwork,
+      tracks,
+      truncated,
+      incompleteReason: truncated
+        ? 'Additional tracks exist on YouTube Music beyond the public fallback page limit.'
+        : undefined,
+    };
     if (tracks.length > 0) apiCache.set(cacheKey, payload, 20 * 60 * 1000);
     return payload;
   } catch {
@@ -1128,478 +1299,2341 @@ export async function getInnertubePlaylistTracks(
   }
 }
 
-// ============================================================================
-// BitChord-Inspired YouTube Music Account OAuth2 Device Flow & Library Sync
-// ============================================================================
-
-async function refreshConnectedYouTubeProfiles(yt: Innertube): Promise<YouTubeMusicProfile[]> {
+async function refreshServerProfilesForState(
+  yt: Innertube,
+  state: ServerYtmSessionState
+): Promise<YouTubeMusicProfile[]> {
   if (!yt.session.logged_in) {
-    availableProfilesCache = [];
+    state.profiles = [];
     return [];
   }
 
   const profiles: YouTubeMusicProfile[] = [];
   try {
-    const items = await yt.account.getInfo(true).catch(() => []);
-    const list = Array.isArray(items) ? items : [];
-    for (let i = 0; i < list.length; i++) {
-      const item: any = list[i];
-      const name = String(item?.account_name?.text || item?.account_name || '').trim();
+    const tvAcctRes: any = await yt.actions
+      .execute('/account/accounts_list', { client: 'TV', parse: true })
+      .catch(() => null);
+    const tvItems: any[] = tvAcctRes?.contents_memo?.get?.('AccountItem') || [];
+
+    const primaryInfo: any =
+      tvItems.length === 0 ? await yt.account.getInfo().catch(() => null) : null;
+    const allItems: any =
+      tvItems.length === 0 ? await yt.account.getInfo(true).catch(() => null) : null;
+
+    const rawCandidates: any[] = [...tvItems];
+    if (Array.isArray(allItems)) {
+      rawCandidates.push(...allItems);
+    } else if (Array.isArray(allItems?.contents)) {
+      rawCandidates.push(...allItems.contents);
+    }
+    if (Array.isArray(primaryInfo)) {
+      rawCandidates.push(...primaryInfo);
+    } else if (Array.isArray(primaryInfo?.contents)) {
+      rawCandidates.push(...primaryInfo.contents);
+    } else if (primaryInfo && typeof primaryInfo === 'object') {
+      rawCandidates.push(primaryInfo);
+    }
+
+    const seenIds = new Set<string>();
+    for (let i = 0; i < rawCandidates.length; i++) {
+      const item: any = rawCandidates[i];
+      const name = String(
+        item?.account_name?.text ||
+          item?.account_name ||
+          item?.name?.text ||
+          item?.name ||
+          ''
+      ).trim();
       if (!name) continue;
-      const handle = String(item?.channel_handle?.text || item?.channel_handle || '').trim() || undefined;
-      const byline = String(item?.account_byline?.text || item?.account_byline || '').trim() || undefined;
-      const avatarUrl = upgradeGoogleThumb(item?.account_photo || []);
-      const subId =
+      const handle =
+        String(item?.channel_handle?.text || item?.channel_handle || '').trim() || undefined;
+      const byline =
+        String(item?.account_byline?.text || item?.account_byline || '').trim() || undefined;
+      const photoArr = Array.isArray(item?.account_photo)
+        ? item.account_photo
+        : Array.isArray(item?.photo)
+        ? item.photo
+        : item?.account_photo?.thumbnails || [];
+      const avatarUrl = upgradeGoogleThumb(photoArr) || undefined;
+      const rawSubId =
         String(
           item?.endpoint?.payload?.SubAccountId ||
-            item?.endpoint?.payload?.supportedTokens?.find?.((t: any) => t?.pageIdToken)?.pageIdToken?.pageId ||
+            item?.endpoint?.payload?.supportedTokens?.find?.((t: any) => t?.pageIdToken)
+              ?.pageIdToken?.pageId ||
             ''
         ).trim() || undefined;
+      const validPageId = isValidYoutubePageId(rawSubId) ? rawSubId : undefined;
       const isBrandAccount = Boolean(
-        subId || (byline && /brand|channel|subscriber/i.test(byline) && i > 0)
+        validPageId || (byline && /brand|channel|subscriber/i.test(byline) && i > 0)
       );
-      const id = subId || handle || `ytm_prof_${i}`;
-      const isSelected = selectedPageId
-        ? subId === selectedPageId || id === selectedPageId
-        : Boolean(item?.is_selected) || i === 0;
+      const id = validPageId || handle || `ytm_prof_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+
+      const isSelected = state.selectedProfileId
+        ? id === state.selectedProfileId || (Boolean(validPageId) && validPageId === state.selectedProfileId)
+        : state.selectedPageId
+        ? validPageId === state.selectedPageId
+        : Boolean(item?.is_selected) || profiles.length === 0;
 
       profiles.push({
         id,
-        pageId: subId,
+        pageId: validPageId,
         name,
         handle,
-        byline: byline || (isBrandAccount ? 'Brand account' : 'Personal account'),
+        byline: byline || (isBrandAccount ? 'Brand account' : 'YouTube Music Account'),
         avatarUrl,
         isBrandAccount,
         isSelected,
       });
     }
   } catch {
-    // Fallback to single active account info if getInfo(true) is restricted
+    // Fallback to persisted profile if account info call fails
   }
 
-  if (profiles.length === 0) {
-    try {
-      const info: any = await yt.account.getInfo(false);
-      const contents = info?.contents?.contents || [];
-      for (let i = 0; i < contents.length; i++) {
-        const item = contents[i];
-        const name = String(item?.account_name?.text || 'YouTube Music User').trim();
-        const handle = String(item?.channel_handle?.text || '').trim() || undefined;
-        const byline = String(item?.account_byline?.text || 'Personal account').trim();
-        const avatarUrl = upgradeGoogleThumb(item?.account_photo || []);
-        profiles.push({
-          id: handle || `ytm_prof_${i}`,
-          name,
-          handle,
-          byline,
-          avatarUrl,
-          isBrandAccount: false,
-          isSelected: i === 0,
-        });
-      }
-    } catch {
-      // Fallback profile representation when OAuth token is valid
-    }
+  if (profiles.length === 0 && state.profiles.length > 0) {
+    return state.profiles;
   }
 
   if (profiles.length === 0 && yt.session.logged_in) {
     profiles.push({
       id: 'ytm_personal_default',
-      name: 'YouTube Music Account',
-      byline: 'Personal account · Connected via Google Device OAuth',
+      name: 'YouTube Music Listener',
+      byline: 'Connected to YouTube Music',
       isBrandAccount: false,
       isSelected: true,
     });
   }
 
-  // Ensure exactly one profile is marked selected
   if (profiles.length > 0 && !profiles.some((p) => p.isSelected)) {
     profiles[0].isSelected = true;
   }
 
-  availableProfilesCache = profiles;
+  state.profiles = profiles;
   return profiles;
 }
 
-export async function getYouTubeMusicAuthStatus(): Promise<YouTubeMusicAccountStatus> {
-  try {
-    if (oauthTokens || authPendingFlag) {
-      const yt = await getOrCreateAuthInnertubeClient();
-      if (yt.session.logged_in && availableProfilesCache.length === 0) {
-        await refreshConnectedYouTubeProfiles(yt).catch(() => {});
-      }
-      const activeProfile =
-        availableProfilesCache.find((p) => p.isSelected) || availableProfilesCache[0] || null;
-      return {
-        connected: Boolean(yt.session.logged_in && oauthTokens),
-        authPending: authPendingFlag,
-        deviceCode: authPendingFlag ? activeDeviceCode : null,
-        activeProfile: yt.session.logged_in ? activeProfile : null,
-        availableProfiles: yt.session.logged_in ? availableProfilesCache : [],
-        lastSyncedAt: lastLibrarySyncAt,
-        supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
-        error: authErrorMessage,
-      };
-    }
-  } catch (err: any) {
-    return {
-      connected: false,
-      authPending: false,
-      deviceCode: null,
-      activeProfile: null,
-      availableProfiles: [],
-      supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
-      error: err?.message || 'Unable to check YouTube Music account status.',
+function attachServerSessionListeners(yt: Innertube, state: ServerYtmSessionState): void {
+  if (state.listenersAttached) return;
+  state.listenersAttached = true;
+
+  yt.session.on('auth-pending', (data: any) => {
+    state.authPending = true;
+    state.expired = false;
+    state.authError = undefined;
+    state.deviceCode = {
+      userCode: String(data?.user_code || '').trim(),
+      verificationUrl: String(data?.verification_url || 'https://www.google.com/device').trim(),
+      expiresIn: Number(data?.expires_in) || 1800,
+      interval: Number(data?.interval) || 5,
+      issuedAt: Date.now(),
     };
-  }
+  });
 
-  return {
-    connected: false,
-    authPending: authPendingFlag,
-    deviceCode: authPendingFlag ? activeDeviceCode : null,
-    activeProfile: null,
-    availableProfiles: [],
-    lastSyncedAt: lastLibrarySyncAt,
-    supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
-    error: authErrorMessage,
-  };
+  yt.session.on('auth', async ({ credentials }: any) => {
+    state.authPending = false;
+    state.deviceCode = null;
+    state.expired = false;
+    state.authError = undefined;
+    state.profileGeneration += 1;
+    invalidateUserInnertubeCaches(state.ownerKey);
+    if (credentials) {
+      state.credentials = credentials as StoredYtmCredentials;
+      const profiles = await refreshServerProfilesForState(yt, state).catch(() => state.profiles);
+      const activeProfile = profiles.find((p) => p.isSelected) || profiles[0] || null;
+      state.selectedProfileId = activeProfile?.id;
+      state.selectedPageId = isValidYoutubePageId(activeProfile?.pageId)
+        ? activeProfile.pageId
+        : undefined;
+      saveRecordForOwner(state.ownerKey, {
+        credentials: state.credentials,
+        selectedProfileId: state.selectedProfileId,
+        selectedPageId: state.selectedPageId,
+        profile: activeProfile,
+        savedAt: Date.now(),
+      });
+    }
+  });
+
+  yt.session.on('update-credentials', ({ credentials }: any) => {
+    if (credentials) {
+      state.credentials = credentials as StoredYtmCredentials;
+      state.expired = false;
+      const activeProfile = state.profiles.find((p) => p.isSelected) || state.profiles[0] || null;
+      saveRecordForOwner(state.ownerKey, {
+        credentials: state.credentials,
+        selectedProfileId: state.selectedProfileId || activeProfile?.id,
+        selectedPageId: isValidYoutubePageId(state.selectedPageId) ? state.selectedPageId : undefined,
+        profile: activeProfile,
+        savedAt: Date.now(),
+      });
+    }
+  });
+
+  yt.session.on('auth-error', (err: any) => {
+    const wasLoggedIn = Boolean(state.credentials);
+    state.authPending = false;
+    state.deviceCode = null;
+    const message = String(
+      err?.message ||
+        (wasLoggedIn
+          ? 'Your YouTube Music session has expired. Please sign in again.'
+          : 'YouTube authorization expired or was cancelled.')
+    );
+    state.authError = message;
+    if (wasLoggedIn) {
+      state.expired = true;
+      state.credentials = null;
+      state.profiles = [];
+      state.selectedProfileId = undefined;
+      state.selectedPageId = undefined;
+      state.profileGeneration += 1;
+      invalidateUserInnertubeCaches(state.ownerKey);
+      deleteRecordForOwner(state.ownerKey);
+    }
+  });
 }
 
-export async function startYouTubeMusicSignIn(): Promise<YouTubeMusicAccountStatus> {
-  const yt = await getOrCreateAuthInnertubeClient();
-  if (yt.session.logged_in && oauthTokens) {
-    await refreshConnectedYouTubeProfiles(yt).catch(() => {});
-    return getYouTubeMusicAuthStatus();
+async function getOrInitServerInnertubeSession(
+  ownerKey: string,
+  options?: { retrievePlayer?: boolean }
+): Promise<Innertube> {
+  ensureInnertubeLogConfigured();
+  const state = getOrCreateServerSession(ownerKey);
+
+  if (state.yt) {
+    return state.yt;
   }
 
-  authErrorMessage = undefined;
-
-  if (!authPendingFlag || !activeDeviceCode) {
-    // Wait briefly for the 'auth-pending' event to fire with the device & user code
-    await new Promise<void>((resolve) => {
-      const timeout = setTimeout(() => resolve(), 4500);
-      const onPending = () => {
-        clearTimeout(timeout);
-        resolve();
-      };
-      yt.session.once('auth-pending', onPending);
-      yt.session.signIn().catch((err: any) => {
-        authPendingFlag = false;
-        authErrorMessage = String(err?.message || 'Failed to initiate YouTube Music sign-in.');
-        clearTimeout(timeout);
-        resolve();
-      });
-    });
-  }
-
-  return getYouTubeMusicAuthStatus();
-}
-
-export async function switchYouTubeMusicProfile(
-  profileIdOrPageId?: string
-): Promise<YouTubeMusicAccountStatus> {
-  const yt = await getOrCreateAuthInnertubeClient();
-  if (!yt.session.logged_in) {
-    return getYouTubeMusicAuthStatus();
-  }
-
-  const target = availableProfilesCache.find(
-    (p) => p.id === profileIdOrPageId || p.pageId === profileIdOrPageId
-  );
-
-  selectedPageId = target?.pageId || undefined;
-  if (yt.session.context?.user) {
-    if (selectedPageId) {
-      yt.session.context.user.onBehalfOfUser = selectedPageId;
-    } else {
-      delete yt.session.context.user.onBehalfOfUser;
-    }
-  }
-
-  availableProfilesCache = availableProfilesCache.map((p) => ({
-    ...p,
-    isSelected: target ? p.id === target.id : !p.isBrandAccount,
-  }));
-
-  return getYouTubeMusicAuthStatus();
-}
-
-export async function disconnectYouTubeMusic(): Promise<YouTubeMusicAccountStatus> {
-  try {
-    if (authenticatedInnertubePromise) {
-      const yt = await authenticatedInnertubePromise;
-      if (yt.session.logged_in) {
-        await yt.session.signOut().catch(() => {});
-      }
-    }
-  } catch {
-    // Ignore sign-out errors
-  }
-
-  oauthTokens = null;
-  authPendingFlag = false;
-  activeDeviceCode = null;
-  authErrorMessage = undefined;
-  availableProfilesCache = [];
-  selectedPageId = undefined;
-  lastLibrarySyncAt = undefined;
-  listenersAttached = false;
-  authenticatedInnertubePromise = null;
-
-  return getYouTubeMusicAuthStatus();
-}
-
-export async function syncYouTubeMusicLibrary(): Promise<YouTubeMusicLibrarySync | null> {
-  if (!oauthTokens) return null;
-  const yt = await getOrCreateAuthInnertubeClient();
-  if (!yt.session.logged_in) return null;
-
-  if (availableProfilesCache.length === 0) {
-    await refreshConnectedYouTubeProfiles(yt).catch(() => {});
-  }
-  const activeProfile =
-    availableProfilesCache.find((p) => p.isSelected) || availableProfilesCache[0] || null;
-
-  const likedTracks: Track[] = [];
-  const playlists: YouTubeMusicLibrarySync['playlists'] = [];
-  const savedAlbums: AlbumSummary[] = [];
-  const followedArtists: ArtistSummary[] = [];
-  const historyTracks: Track[] = [];
-  const recommendations: Track[] = [];
-  const mixes: YouTubeMusicLibrarySync['mixes'] = [];
-
-  // 1. Liked Music playlist ('LM')
-  try {
-    const likedPl = await yt.music.getPlaylist('LM');
-    const items = Array.isArray((likedPl as any)?.items) ? (likedPl as any).items : [];
-    for (const item of items) {
-      const mapped = mapInnertubeMusicItem(item, { fallbackAlbum: 'Liked Music' });
-      if (mapped) likedTracks.push(mapped);
-      if (likedTracks.length >= 50) break;
-    }
-  } catch {
-    // Liked Music playlist may be empty or restricted
-  }
-
-  // 2. Saved Playlists ('FEmusic_liked_playlists')
-  try {
-    const plBrowse = await yt.actions.execute('/browse', {
-      browseId: 'FEmusic_liked_playlists',
-      client: 'YTMUSIC',
-      parse: true,
-    });
-    const gridItems =
-      (plBrowse as any)?.contents_memo?.get?.('MusicTwoRowItem') ||
-      (plBrowse as any)?.contents_memo?.get?.('MusicResponsiveListItem') ||
-      [];
-    for (const item of gridItems) {
-      const rawId = String(item?.id || '').trim();
-      const title = String(item?.title?.text || item?.title || '').trim();
-      if (!rawId || !title || rawId === 'VLSE') continue;
-      const playlistId = rawId.startsWith('VL') ? rawId.slice(2) : rawId;
-      const artwork = upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []);
-      playlists.push({
-        id: sanitizeId(`ytm_lib_pl_${playlistId}`),
-        playlistId,
-        title,
-        subtitle: String(item?.subtitle?.text || 'YouTube Music Library').trim(),
-        artwork,
-      });
-      if (playlists.length >= 24) break;
-    }
-  } catch {
-    // Ignore playlist browse errors
-  }
-
-  // 3. Saved Albums ('FEmusic_liked_albums')
-  try {
-    const albBrowse = await yt.actions.execute('/browse', {
-      browseId: 'FEmusic_liked_albums',
-      client: 'YTMUSIC',
-      parse: true,
-    });
-    const albItems = (albBrowse as any)?.contents_memo?.get?.('MusicTwoRowItem') || [];
-    for (const item of albItems) {
-      const rawId = String(item?.id || '').trim();
-      const title = String(item?.title?.text || item?.title || '').trim();
-      if (!rawId || !title) continue;
-      const subtitle = String(item?.subtitle?.text || '').trim();
-      const artist = subtitle.split('•').pop()?.trim() || 'YouTube Music';
-      savedAlbums.push({
-        id: sanitizeId(`ytm_alb_${rawId}`),
-        provider: 'youtube',
-        title,
-        artist,
-        artwork: upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []),
-      });
-      if (savedAlbums.length >= 24) break;
-    }
-  } catch {
-    // Ignore album browse errors
-  }
-
-  // 4. Followed / Subscribed Artists ('FEmusic_library_corpus_track_artists')
-  try {
-    const artBrowse = await yt.actions.execute('/browse', {
-      browseId: 'FEmusic_library_corpus_track_artists',
-      client: 'YTMUSIC',
-      parse: true,
-    });
-    const artItems =
-      (artBrowse as any)?.contents_memo?.get?.('MusicResponsiveListItem') ||
-      (artBrowse as any)?.contents_memo?.get?.('MusicTwoRowItem') ||
-      [];
-    for (const item of artItems) {
-      const rawId = String(item?.id || '').trim();
-      const name = String(item?.title?.text || item?.name || item?.title || '').trim();
-      if (!name) continue;
-      followedArtists.push({
-        id: sanitizeId(`ytm_art_${rawId || name}`),
-        provider: 'youtube',
-        name,
-        artwork: upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []),
-      });
-      if (followedArtists.length >= 24) break;
-    }
-  } catch {
-    // Ignore artist browse errors
-  }
-
-  // 5. Listening History ('FEmusic_history')
-  try {
-    const histBrowse = await yt.actions.execute('/browse', {
-      browseId: 'FEmusic_history',
-      client: 'YTMUSIC',
-      parse: true,
-    });
-    const histItems = (histBrowse as any)?.contents_memo?.get?.('MusicResponsiveListItem') || [];
-    for (const item of histItems) {
-      const mapped = mapInnertubeMusicItem(item, { fallbackAlbum: 'Recently Played' });
-      if (mapped) historyTracks.push(mapped);
-      if (historyTracks.length >= 30) break;
-    }
-  } catch {
-    // Ignore history browse errors
-  }
-
-  // 6. Personalized Home Feed Recommendations & Mixes
-  try {
-    const home = await yt.music.getHomeFeed();
-    const sections = Array.isArray((home as any)?.sections) ? (home as any).sections : [];
-    for (const sec of sections) {
-      const secTitle = String(sec?.header?.title?.text || '').trim();
-      const contents = Array.isArray(sec?.contents) ? sec.contents : [];
-      for (const item of contents) {
-        const mappedTrack = mapInnertubeMusicItem(item);
-        if (mappedTrack && recommendations.length < 24) {
-          recommendations.push(mappedTrack);
-          continue;
-        }
-        const rawId = String(item?.id || '').trim();
-        const itemTitle = String(item?.title?.text || item?.title || '').trim();
-        if (
-          rawId &&
-          itemTitle &&
-          (rawId.startsWith('VLRD') || rawId.startsWith('RD') || /mix/i.test(itemTitle) || /mix/i.test(secTitle)) &&
-          mixes.length < 8
-        ) {
-          const playlistId = rawId.startsWith('VL') ? rawId.slice(2) : rawId;
-          const artwork = upgradeGoogleThumb(item?.thumbnail?.contents || item?.thumbnail || item?.thumbnails || []);
-          const plData = await getInnertubePlaylistTracks(playlistId, 16).catch(() => null);
-          if (plData && plData.tracks.length > 0) {
-            mixes.push({
-              id: sanitizeId(`ytm_mix_${playlistId}`),
-              title: itemTitle,
-              subtitle: String(item?.subtitle?.text || secTitle || 'YouTube Music Personalized Mix').trim(),
-              artwork: artwork || plData.artwork,
-              tracks: plData.tracks,
-            });
+  if (!state.ytPromise) {
+    state.ytPromise = (async () => {
+      if (!state.credentials) {
+        const saved = readSavedRecordForOwner(state.ownerKey);
+        if (saved?.credentials) {
+          state.credentials = saved.credentials;
+          state.selectedProfileId = saved.selectedProfileId || saved.profile?.id;
+          state.selectedPageId = isValidYoutubePageId(saved.selectedPageId)
+            ? saved.selectedPageId
+            : isValidYoutubePageId(saved.profile?.pageId)
+            ? saved.profile?.pageId
+            : undefined;
+          if (saved.profile) {
+            state.profiles = [saved.profile];
           }
         }
       }
-    }
-  } catch {
-    // Ignore home feed errors
+
+      const validPageId = isValidYoutubePageId(state.selectedPageId)
+        ? state.selectedPageId
+        : undefined;
+      state.selectedPageId = validPageId;
+
+      const yt = await Innertube.create({
+        cache: new UniversalCache(false),
+        retrieve_player: options?.retrievePlayer !== false,
+        generate_session_locally: false,
+        ...(validPageId ? { on_behalf_of_user: validPageId } : {}),
+      });
+
+      attachServerSessionListeners(yt, state);
+
+      if (state.credentials) {
+        try {
+          await yt.session.signIn(state.credentials as any);
+          if (yt.session.logged_in) {
+            state.expired = false;
+            const profiles = await refreshServerProfilesForState(yt, state).catch(
+              () => state.profiles
+            );
+            const activeProfile = profiles.find((p) => p.isSelected) || profiles[0] || null;
+            state.selectedProfileId = activeProfile?.id || state.selectedProfileId;
+            state.selectedPageId = isValidYoutubePageId(activeProfile?.pageId)
+              ? activeProfile.pageId
+              : undefined;
+            if (yt.session?.context?.user) {
+              if (state.selectedPageId) {
+                yt.session.context.user.onBehalfOfUser = state.selectedPageId;
+              } else {
+                delete yt.session.context.user.onBehalfOfUser;
+              }
+            }
+            saveRecordForOwner(state.ownerKey, {
+              credentials: state.credentials,
+              selectedProfileId: state.selectedProfileId,
+              selectedPageId: state.selectedPageId,
+              profile: activeProfile,
+              savedAt: Date.now(),
+            });
+          }
+        } catch {
+          state.expired = true;
+          state.authError = 'Your YouTube Music session has expired. Please sign in again.';
+          state.credentials = null;
+          state.profiles = [];
+          state.selectedProfileId = undefined;
+          state.selectedPageId = undefined;
+          state.profileGeneration += 1;
+          invalidateUserInnertubeCaches(state.ownerKey);
+          deleteRecordForOwner(state.ownerKey);
+        }
+      }
+
+      state.yt = yt;
+      return yt;
+    })().catch((err) => {
+      state.ytPromise = null;
+      state.yt = null;
+      throw err;
+    });
   }
 
-  lastLibrarySyncAt = Date.now();
+  return state.ytPromise;
+}
+
+function buildServerStatus(state: ServerYtmSessionState): YouTubeMusicAccountStatus {
+  const activeProfile = state.profiles.find((p) => p.isSelected) || state.profiles[0] || null;
+  const connected = Boolean(state.yt?.session?.logged_in && state.credentials);
+
   return {
-    syncedAt: lastLibrarySyncAt,
+    connected,
+    expired: Boolean(!connected && state.expired),
+    authMode: 'innertube-device',
+    authPending: state.authPending,
+    deviceCode: state.authPending ? state.deviceCode : null,
+    activeProfile: connected ? activeProfile : null,
+    availableProfiles: connected ? state.profiles : [],
+    lastSyncedAt: state.lastSyncedAt,
+    supportedQualityLabel: DEFAULT_QUALITY_LABEL,
+    premiumVerified: false,
+    premiumNotice: connected ? SERVER_SCOPE_NOTICE : undefined,
+    error: state.authError,
+  };
+}
+
+export async function initInnertubeAuthOnBoot(): Promise<void> {
+  try {
+    const uids = ytmCredentialVault.listUids();
+    if (uids.length === 0) return;
+    for (const uid of uids) {
+      await getOrInitServerInnertubeSession(uid).catch(() => {
+        console.warn('[InnerTube] Could not restore an encrypted user session on boot.');
+      });
+    }
+  } catch (err) {
+    console.warn('[InnerTube] Boot session restore warning:', err instanceof Error ? err.message : 'Unknown error');
+  }
+}
+
+export async function getInnertubeAuthStatus(
+  ownerKey: string
+): Promise<YouTubeMusicAccountStatus> {
+  const uid = assertValidAccountUid(ownerKey);
+  const state = getOrCreateServerSession(uid);
+  try {
+    if (!state.yt) {
+      const saved = readSavedRecordForOwner(state.ownerKey);
+      if (saved?.credentials) {
+        await getOrInitServerInnertubeSession(state.ownerKey);
+      }
+    }
+    return buildServerStatus(state);
+  } catch (err: any) {
+    return {
+      connected: false,
+      authMode: 'innertube-device',
+      authPending: state.authPending,
+      deviceCode: state.authPending ? state.deviceCode : null,
+      activeProfile: null,
+      availableProfiles: [],
+      supportedQualityLabel: DEFAULT_QUALITY_LABEL,
+      error: String(err?.message || 'Unable to verify YouTube Music session on server.'),
+    };
+  }
+}
+
+export async function startInnertubeDeviceLogin(ownerKey: string): Promise<{
+  ok: boolean;
+  connected: boolean;
+  authPending: boolean;
+  verification_url?: string;
+  user_code?: string;
+  expires_in?: number;
+  interval?: number;
+  error?: string;
+  status: YouTubeMusicAccountStatus;
+}> {
+  const uid = assertValidAccountUid(ownerKey);
+  const state = getOrCreateServerSession(uid);
+  try {
+    const yt = await getOrInitServerInnertubeSession(state.ownerKey);
+
+    if (yt.session.logged_in && state.credentials) {
+      return {
+        ok: true,
+        connected: true,
+        authPending: false,
+        status: buildServerStatus(state),
+      };
+    }
+
+    if (state.authPending && state.deviceCode?.userCode) {
+      return {
+        ok: true,
+        connected: false,
+        authPending: true,
+        verification_url: state.deviceCode.verificationUrl,
+        user_code: state.deviceCode.userCode,
+        expires_in: state.deviceCode.expiresIn,
+        interval: state.deviceCode.interval,
+        status: buildServerStatus(state),
+      };
+    }
+
+    state.authError = undefined;
+    state.authPending = false;
+    state.deviceCode = null;
+
+    const codePayload = await new Promise<YouTubeMusicDeviceCode>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          yt.session.off?.('auth-pending', onPending);
+          yt.session.off?.('auth-error', onAuthErr);
+          reject(new Error('Timed out waiting for Google TV device code from YouTube.'));
+        }
+      }, 15000);
+
+      const onPending = (data: any) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        yt.session.off?.('auth-pending', onPending);
+        yt.session.off?.('auth-error', onAuthErr);
+        resolve({
+          userCode: String(data?.user_code || '').trim(),
+          verificationUrl: String(data?.verification_url || 'https://www.google.com/device').trim(),
+          expiresIn: Number(data?.expires_in) || 1800,
+          interval: Number(data?.interval) || 5,
+          issuedAt: Date.now(),
+        });
+      };
+
+      const onAuthErr = (err: any) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        yt.session.off?.('auth-pending', onPending);
+        yt.session.off?.('auth-error', onAuthErr);
+        reject(new Error(String(err?.message || 'Unable to generate YouTube TV device code.')));
+      };
+
+      yt.session.on('auth-pending', onPending);
+      yt.session.on('auth-error', onAuthErr);
+
+      void yt.session.signIn().catch((err: any) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          yt.session.off?.('auth-pending', onPending);
+          yt.session.off?.('auth-error', onAuthErr);
+          reject(
+            new Error(String(err?.message || 'Unable to start YouTube TV device sign-in.'))
+          );
+        }
+      });
+    });
+
+    if (!codePayload.userCode) {
+      throw new Error('Google did not return a device verification code.');
+    }
+
+    return {
+      ok: true,
+      connected: false,
+      authPending: true,
+      verification_url: codePayload.verificationUrl,
+      user_code: codePayload.userCode,
+      expires_in: codePayload.expiresIn,
+      interval: codePayload.interval,
+      status: buildServerStatus(state),
+    };
+  } catch (err: any) {
+    const message = String(err?.message || 'Unable to start YouTube Music device login.');
+    state.authError = message;
+    return {
+      ok: false,
+      connected: false,
+      authPending: false,
+      error: message,
+      status: buildServerStatus(state),
+    };
+  }
+}
+
+export async function selectInnertubeProfile(
+  ownerKey: string,
+  profileId?: string
+): Promise<YouTubeMusicAccountStatus> {
+  const uid = assertValidAccountUid(ownerKey);
+  const state = getOrCreateServerSession(uid);
+  if (!state.credentials) {
+    return buildServerStatus(state);
+  }
+
+  const matched = state.profiles.find(
+    (p) => p.id === profileId || (Boolean(p.pageId) && p.pageId === profileId)
+  );
+  // Strictly assign ONLY real YouTube numeric/Gaia pageId values to onBehalfOfUser;
+  // never pass synthetic profile IDs (ytm_prof_*, @handle, ytm_personal_default).
+  const nextValidPageId = isValidYoutubePageId(matched?.pageId)
+    ? matched.pageId
+    : isValidYoutubePageId(profileId)
+    ? profileId
+    : undefined;
+
+  state.selectedProfileId = matched?.id || state.profiles[0]?.id || undefined;
+  state.selectedPageId = nextValidPageId;
+  state.profileGeneration += 1;
+
+  state.profiles = state.profiles.map((p) => ({
+    ...p,
+    isSelected: Boolean(profileId) && (p.id === profileId || (Boolean(p.pageId) && p.pageId === profileId)),
+  }));
+  if (state.profiles.length > 0 && !state.profiles.some((p) => p.isSelected)) {
+    state.profiles[0].isSelected = true;
+    state.selectedProfileId = state.profiles[0].id;
+    state.selectedPageId = isValidYoutubePageId(state.profiles[0].pageId)
+      ? state.profiles[0].pageId
+      : undefined;
+  }
+
+  if (state.yt?.session?.context?.user) {
+    if (state.selectedPageId) {
+      state.yt.session.context.user.onBehalfOfUser = state.selectedPageId;
+    } else {
+      delete state.yt.session.context.user.onBehalfOfUser;
+    }
+  }
+
+  // Evict all server-side personal caches for this UID so the previous profile's
+  // home feed, playlist details, or library pages cannot bleed across profiles.
+  invalidateUserInnertubeCaches(uid);
+
+  const activeProfile = state.profiles.find((p) => p.isSelected) || state.profiles[0] || null;
+  saveRecordForOwner(state.ownerKey, {
+    credentials: state.credentials,
+    selectedProfileId: state.selectedProfileId,
+    selectedPageId: state.selectedPageId,
+    profile: activeProfile,
+    savedAt: Date.now(),
+  });
+
+  return buildServerStatus(state);
+}
+
+export async function logoutInnertube(
+  ownerKey: string
+): Promise<YouTubeMusicAccountStatus> {
+  const uid = assertValidAccountUid(ownerKey);
+  const state = sessionsByKey.get(uid);
+  if (state) {
+    state.profileGeneration += 1;
+    try {
+      await state.yt?.session?.signOut?.().catch(() => {});
+    } catch {
+      // Ignore sign-out errors
+    }
+
+    state.yt = null;
+    state.ytPromise = null;
+    state.credentials = null;
+    state.profiles = [];
+    state.selectedProfileId = undefined;
+    state.selectedPageId = undefined;
+    state.authPending = false;
+    state.deviceCode = null;
+    state.expired = false;
+    state.authError = undefined;
+    state.listenersAttached = false;
+    sessionsByKey.delete(uid);
+  }
+
+  invalidateUserInnertubeCaches(uid);
+  deleteRecordForOwner(uid);
+  return {
+    connected: false,
+    expired: false,
+    authMode: 'innertube-device',
+    authPending: false,
+    deviceCode: null,
+    activeProfile: null,
+    availableProfiles: [],
+    supportedQualityLabel: DEFAULT_QUALITY_LABEL,
+    premiumVerified: false,
+  };
+}
+
+function mapTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track | null {
+  const contentType = String(tile?.content_type || '').toUpperCase();
+  if (contentType && contentType !== 'TILE_CONTENT_TYPE_VIDEO') return null;
+
+  const videoId = String(
+    tile?.content_id ||
+      tile?.endpoint?.payload?.videoId ||
+      tile?.endpoint?.payload?.contentId ||
+      tile?.metadata?.title?.runs?.[0]?.endpoint?.payload?.videoId ||
+      ''
+  ).trim();
+  if (!videoId || !/^[a-zA-Z0-9_-]{8,16}$/.test(videoId)) return null;
+
+  const title = String(
+    tile?.metadata?.title?.text ||
+      tile?.metadata?.title?.simpleText ||
+      tile?.endpoint?.payload?.title?.simpleText ||
+      ''
+  ).trim();
+  if (!title) return null;
+
+  const lineStrings: string[] = [];
+  if (Array.isArray(tile?.metadata?.lines)) {
+    for (const line of tile.metadata.lines) {
+      if (Array.isArray(line?.items)) {
+        const joined = line.items
+          .map((i: any) => String(i?.text?.text || '').trim())
+          .filter(Boolean)
+          .join(' ');
+        if (joined) lineStrings.push(joined);
+      }
+    }
+  }
+  const rawSubtitle =
+    lineStrings[0] ||
+    String(tile?.endpoint?.payload?.subtitle?.simpleText || '').trim() ||
+    'YouTube Music';
+  const artist =
+    rawSubtitle
+      .split(/•|\u00a0\s*\u00a0|\s{2,}/)[0]
+      ?.trim() || 'YouTube Music';
+
+  const thumbs =
+    tile?.header?.thumbnails ||
+    tile?.endpoint?.payload?.thumbnail?.thumbnails ||
+    [];
+  const artwork =
+    upgradeGoogleThumb(thumbs) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  const timeOverlay = Array.isArray(tile?.header?.thumbnail_overlays)
+    ? tile.header.thumbnail_overlays.find(
+        (o: any) => o?.type === 'ThumbnailOverlayTimeStatus' || o?.text
+      )
+    : null;
+  const duration = parseDurationSeconds({ text: String(timeOverlay?.text || '') });
+
+  return {
+    id: sanitizeId(`ytm_${videoId}`),
+    provider: 'youtube',
+    title,
+    artist,
+    album: fallbackAlbum,
+    artwork,
+    duration,
+    playbackRef: videoId,
+    videoId,
+    externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+    isExplicit: false,
+    isDownloadable: true,
+    playbackStatus: 'full-audio',
+    capabilities: {
+      audioOnly: true,
+      requiresVisibleVideo: false,
+      supportsEqualizer: true,
+      supportsVisualizer: true,
+      supportsCrossfade: true,
+      supportsPlaybackSpeed: true,
+      supportsOfflineDownload: true,
+      isPreviewOnly: false,
+      qualityLabel: DEFAULT_QUALITY_LABEL,
+    },
+  };
+}
+
+export async function getInnertubeHomeFeed(ownerKey?: string | null): Promise<{
+  sections: Array<{ id: string; title: string; subtitle?: string; tracks: Track[] }>;
+  songs: Track[];
+  profileId?: string;
+}> {
+  const verifiedUid = isValidAccountUid(ownerKey) ? ownerKey.trim() : null;
+  let state: ServerYtmSessionState | null = null;
+  if (verifiedUid) {
+    state = sessionsByKey.get(verifiedUid) || null;
+    if (!state && readSavedRecordForOwner(verifiedUid)) {
+      await getOrInitServerInnertubeSession(verifiedUid).catch(() => null);
+      state = sessionsByKey.get(verifiedUid) || null;
+    }
+  }
+  const isSignedIn = Boolean(verifiedUid && state?.yt?.session?.logged_in && state.credentials);
+  const activeProfileId = isSignedIn && state
+    ? resolveActiveProfileScope(state.profiles, state.selectedProfileId, state.selectedPageId)
+    : null;
+  const reqProfileGen = state?.profileGeneration ?? 0;
+  const cacheKey = buildHomeFeedCacheKey(verifiedUid, activeProfileId, isSignedIn);
+  const cached = apiCache.get<{
+    sections: Array<{ id: string; title: string; subtitle?: string; tracks: Track[] }>;
+    songs: Track[];
+    profileId?: string;
+  }>(cacheKey);
+  if (cached) return cached;
+
+  const sections: Array<{ id: string; title: string; subtitle?: string; tracks: Track[] }> = [];
+  const seenIds = new Set<string>();
+  const allSongs: Track[] = [];
+
+  // 1. If signed in via TV device-code OAuth for this verified UID, fetch personalized music shelves using client: 'TV'
+  let profileStale = false;
+  if (isSignedIn && state?.yt) {
+    try {
+      const tvMusic: any = await state.yt.actions.execute('/browse', {
+        browseId: 'FEtopics_music',
+        client: 'TV',
+        parse: true,
+      });
+      // Guard against stale/delayed response after a profile switch or logout
+      if (!state.credentials || state.profileGeneration !== reqProfileGen) {
+        profileStale = true;
+      } else {
+        const tvShelves: any[] = tvMusic?.contents_memo?.get?.('Shelf') || [];
+        for (let idx = 0; idx < tvShelves.length; idx++) {
+          const shelf = tvShelves[idx];
+          const rawTitle = String(
+            shelf?.title?.text || shelf?.header?.title?.text || ''
+          ).trim();
+          const title =
+            rawTitle && rawTitle.toLowerCase() !== 'music'
+              ? rawTitle
+              : idx === 0
+              ? 'Recommended for You'
+              : `Your Music Mix ${idx + 1}`;
+          const items = Array.isArray(shelf?.content?.items) ? shelf.content.items : [];
+          const tracks: Track[] = [];
+          for (const tile of items) {
+            const mapped = mapTvTileToTrack(tile, title);
+            if (mapped) {
+              tracks.push(mapped);
+              if (!seenIds.has(mapped.id)) {
+                seenIds.add(mapped.id);
+                allSongs.push(mapped);
+              }
+            }
+            if (tracks.length >= 16) break;
+          }
+          if (tracks.length > 0) {
+            sections.push({
+              id: sanitizeId(`ytm_tv_sec_${idx}_${title}`),
+              title,
+              subtitle: 'Personalized from your YouTube Music account',
+              tracks,
+            });
+          }
+          if (sections.length >= 4) break;
+        }
+      }
+    } catch {
+      // Fall through to unauthenticated YTMUSIC home feed below
+    }
+  }
+
+  // 2. Fetch standard YouTube Music home shelves via unauthenticated YTMUSIC client
+  try {
+    const anonYt = await getInnertubeClient();
+    const homeFeed: any = await anonYt.music.getHomeFeed();
+    const rawSections = Array.isArray(homeFeed?.sections) ? homeFeed.sections : [];
+
+    for (let sIdx = 0; sIdx < rawSections.length; sIdx++) {
+      const sec = rawSections[sIdx];
+      const title = String(sec?.header?.title?.text || sec?.title?.text || sec?.title || '').trim();
+      const contents = Array.isArray(sec?.contents) ? sec.contents : [];
+      const tracks: Track[] = [];
+
+      for (const item of contents) {
+        const mapped = mapInnertubeMusicItem(item, { fallbackAlbum: title || 'YouTube Music' });
+        if (mapped) {
+          tracks.push(mapped);
+          if (!seenIds.has(mapped.id)) {
+            seenIds.add(mapped.id);
+            allSongs.push(mapped);
+          }
+        }
+        if (tracks.length >= 16) break;
+      }
+
+      if (title && tracks.length > 0) {
+        sections.push({
+          id: sanitizeId(`ytm_sec_${sIdx}_${title}`),
+          title,
+          tracks,
+        });
+      }
+      if (sections.length >= 8) break;
+    }
+  } catch (err) {
+    console.warn('[InnerTube] Public YTMUSIC home feed warning:', err);
+  }
+
+  const result = {
+    sections,
+    songs: allSongs.slice(0, 32),
+    ...(activeProfileId ? { profileId: activeProfileId } : {}),
+  };
+  const stillSameGeneration = !state || state.profileGeneration === reqProfileGen;
+  if (!profileStale && stillSameGeneration && (sections.length > 0 || allSongs.length > 0)) {
+    apiCache.set(cacheKey, result, 5 * 60 * 1000);
+  }
+  return result;
+}
+
+const EXCLUDED_SYSTEM_PLAYLIST_IDS = new Set(['LM', 'LL', 'WL', 'YS', 'SE']);
+
+function extractRawText(val: any): string {
+  if (!val) return '';
+  if (typeof val === 'string') return val.trim();
+  if (typeof val.simpleText === 'string') return val.simpleText.trim();
+  if (typeof val.text === 'string') return val.text.trim();
+  if (Array.isArray(val.runs)) {
+    return val.runs.map((r: any) => String(r?.text || '')).join('').trim();
+  }
+  return '';
+}
+
+function extractRawLines(tile: any): string[] {
+  const lines = tile?.metadata?.tileMetadataRenderer?.lines;
+  if (!Array.isArray(lines)) return [];
+  const out: string[] = [];
+  for (const line of lines) {
+    const items = line?.lineRenderer?.items;
+    if (!Array.isArray(items)) continue;
+    const parts = items
+      .map((i: any) => extractRawText(i?.lineItemRenderer?.text))
+      .map((s: string) => s.replace(/\u00a0/g, ' ').trim())
+      .filter((s: string) => Boolean(s) && s !== '•' && s !== '·');
+    if (parts.length > 0) {
+      out.push(parts.join(' · '));
+    }
+  }
+  return out;
+}
+
+function parseTrackCountFromText(text: string): number | undefined {
+  const match = text.match(/(\d[\d,]*)\s*(tracks?|songs?|videos?|episodes?)\b/i);
+  if (!match) return undefined;
+  const parsed = Number(match[1].replace(/,/g, ''));
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function parsePrivacyFromText(text: string): 'public' | 'unlisted' | 'private' | 'unknown' {
+  if (/\bprivate\b/i.test(text)) return 'private';
+  if (/\bunlisted\b/i.test(text)) return 'unlisted';
+  if (/\bpublic\b/i.test(text)) return 'public';
+  return 'unknown';
+}
+
+function normalizeExtractedPlaylistId(raw: unknown): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const stripped = trimmed.startsWith('VL') ? trimmed.slice(2).trim() : trimmed;
+  if (!/^[a-zA-Z0-9_-]{2,128}$/.test(stripped)) return '';
+  return stripped;
+}
+
+function looksLikePlaylistId(id: string): boolean {
+  if (!id) return false;
+  if (
+    id.startsWith('PL') ||
+    id.startsWith('OLAK') ||
+    id.startsWith('RDCLAK') ||
+    id.startsWith('RDAMPL') ||
+    id.startsWith('UU') ||
+    id.startsWith('FL') ||
+    id === 'SS'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractNextContinuations(rawData: any): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 25) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    const nextTok =
+      typeof node.nextContinuationData?.continuation === 'string'
+        ? node.nextContinuationData.continuation.trim()
+        : typeof node.continuationCommand?.token === 'string'
+        ? node.continuationCommand.token.trim()
+        : '';
+    if (nextTok && !seen.has(nextTok)) {
+      seen.add(nextTok);
+      tokens.push(nextTok);
+    }
+    for (const v of Object.values(node)) {
+      walk(v, depth + 1);
+    }
+  };
+  walk(rawData);
+  return tokens;
+}
+
+function mapRawTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track | null {
+  const contentType = String(tile?.contentType || '').toUpperCase();
+  if (contentType && contentType !== 'TILE_CONTENT_TYPE_VIDEO') return null;
+
+  const nav = tile?.onSelectCommand || tile?.navigationEndpoint || {};
+  const videoId = String(
+    nav?.watchEndpoint?.videoId ||
+      tile?.contentId ||
+      tile?.metadata?.tileMetadataRenderer?.title?.runs?.[0]?.navigationEndpoint?.watchEndpoint
+        ?.videoId ||
+      ''
+  ).trim();
+  if (!videoId || !/^[a-zA-Z0-9_-]{8,16}$/.test(videoId)) return null;
+
+  const title = extractRawText(tile?.metadata?.tileMetadataRenderer?.title);
+  if (!title) return null;
+
+  const lines = extractRawLines(tile);
+  const rawSubtitle = lines[0] || 'YouTube Music';
+  const artist =
+    rawSubtitle
+      .split(/·|•|\u00a0\s*\u00a0|\s{2,}/)[0]
+      ?.trim() || 'YouTube Music';
+
+  const thumbs = tile?.header?.tileHeaderRenderer?.thumbnail?.thumbnails || [];
+  const artwork =
+    upgradeGoogleThumb(thumbs) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  const overlays = Array.isArray(tile?.header?.tileHeaderRenderer?.thumbnailOverlays)
+    ? tile.header.tileHeaderRenderer.thumbnailOverlays
+    : [];
+  let durationText = '';
+  for (const overlay of overlays) {
+    const t = extractRawText(overlay?.thumbnailOverlayTimeStatusRenderer?.text);
+    if (t) {
+      durationText = t;
+      break;
+    }
+  }
+  const duration = parseDurationSeconds({ text: durationText });
+
+  return {
+    id: sanitizeId(`ytm_${videoId}`),
+    provider: 'youtube',
+    title,
+    artist,
+    album: fallbackAlbum,
+    artwork,
+    duration,
+    playbackRef: videoId,
+    videoId,
+    externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+    isExplicit: false,
+    isDownloadable: true,
+    playbackStatus: 'full-audio',
+    capabilities: {
+      audioOnly: true,
+      requiresVisibleVideo: false,
+      supportsEqualizer: true,
+      supportsVisualizer: true,
+      supportsCrossfade: true,
+      supportsPlaybackSpeed: true,
+      supportsOfflineDownload: true,
+      isPreviewOnly: false,
+      qualityLabel: DEFAULT_QUALITY_LABEL,
+    },
+  };
+}
+
+function extractRawTvTracks(rawData: any, fallbackAlbum: string): Track[] {
+  const tracks: Track[] = [];
+  const seen = new Set<string>();
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 25) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (node.tileRenderer) {
+      const mapped = mapRawTvTileToTrack(node.tileRenderer, fallbackAlbum);
+      if (mapped && !seen.has(mapped.id)) {
+        seen.add(mapped.id);
+        tracks.push(mapped);
+      }
+      return;
+    }
+    for (const v of Object.values(node)) {
+      walk(v, depth + 1);
+    }
+  };
+  walk(rawData);
+  return tracks;
+}
+
+export function extractPlaylistsFromAnyResponse(
+  rawData: any,
+  opts: {
+    allowSystemSounds?: boolean;
+    ytProfileId?: string;
+    defaultOwnerName?: string;
+  } = {}
+): YouTubeMusicLibraryPlaylistSummary[] {
+  const results: YouTubeMusicLibraryPlaylistSummary[] = [];
+  const seenIds = new Set<string>();
+
+  const pushCandidate = (candidate: {
+    rawId: string;
+    title: string;
+    artwork: string;
+    ownerName?: string;
+    description?: string;
+    subtitle?: string;
+    trackCount?: number;
+    privacy?: 'public' | 'unlisted' | 'private' | 'unknown';
+  }) => {
+    const playlistId = normalizeExtractedPlaylistId(candidate.rawId);
+    const title = candidate.title.trim();
+    if (!playlistId || !title) return;
+    if (EXCLUDED_SYSTEM_PLAYLIST_IDS.has(playlistId.toUpperCase())) return;
+    if (playlistId.toUpperCase() === 'SS' && !opts.allowSystemSounds) return;
+    if (seenIds.has(playlistId)) return;
+    seenIds.add(playlistId);
+
+    const subtitle =
+      candidate.subtitle?.trim() ||
+      (typeof candidate.trackCount === 'number'
+        ? `YouTube Music · ${candidate.trackCount} ${candidate.trackCount === 1 ? 'track' : 'tracks'}`
+        : 'YouTube Music Playlist');
+
+    results.push({
+      id: sanitizeId(`ytm_lib_pl_${playlistId}`),
+      playlistId,
+      title,
+      subtitle,
+      artwork: candidate.artwork || '',
+      ownerName: candidate.ownerName?.trim() || opts.defaultOwnerName || undefined,
+      description: candidate.description?.trim() || undefined,
+      trackCount: candidate.trackCount,
+      privacy: candidate.privacy || 'unknown',
+      ytProfileId: opts.ytProfileId,
+    });
+  };
+
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 25) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+
+    // 1. YouTube TV tileRenderer (FEmusic_liked_playlists, FElibrary, FEplaylist_aggregation)
+    if (node.tileRenderer) {
+      const tile = node.tileRenderer;
+      const cType = String(tile?.contentType || '').toUpperCase();
+      const nav = tile?.onSelectCommand || tile?.navigationEndpoint || {};
+      const titleNav =
+        tile?.metadata?.tileMetadataRenderer?.title?.runs?.[0]?.navigationEndpoint || {};
+      const navBrowseId = String(
+        nav?.browseEndpoint?.browseId || titleNav?.browseEndpoint?.browseId || ''
+      ).trim();
+      const navPlaylistId = String(
+        nav?.watchPlaylistEndpoint?.playlistId ||
+          nav?.watchEndpoint?.playlistId ||
+          titleNav?.watchPlaylistEndpoint?.playlistId ||
+          titleNav?.watchEndpoint?.playlistId ||
+          ''
+      ).trim();
+      const rawContentId = String(tile?.contentId || '').trim();
+
+      const isPlaylistTile =
+        cType === 'TILE_CONTENT_TYPE_PLAYLIST' ||
+        navBrowseId.startsWith('VL') ||
+        Boolean(navPlaylistId);
+
+      if (isPlaylistTile) {
+        // Priority: VL browseId -> watchPlaylistEndpoint.playlistId -> contentId ONLY if it looks like a playlist ID
+        // (on FEmusic_liked_playlists, tile.contentId is often the first video's ID, NOT the playlist ID!)
+        const chosenId =
+          (navBrowseId.startsWith('VL') ? navBrowseId : '') ||
+          navPlaylistId ||
+          (looksLikePlaylistId(rawContentId) ? rawContentId : '');
+        const title = extractRawText(tile?.metadata?.tileMetadataRenderer?.title);
+        const lines = extractRawLines(tile);
+        const joinedLines = lines.join(' · ');
+        const trackCount = parseTrackCountFromText(joinedLines);
+        const privacy = parsePrivacyFromText(joinedLines);
+
+        // On FEmusic_liked_playlists: lines[0] is typically ownerName ("BeyondFrame Studios." / "antonio romero perez"),
+        // lines[1] is "Playlist · 25 tracks" or "Auto playlist · Owner · 1 song".
+        // On FElibrary / FEplaylist_aggregation: lines[0] is "Public · Updated 4 days ago" or "Private".
+        let ownerName = '';
+        let description = '';
+        if (lines.length >= 2) {
+          if (!/^(public|private|unlisted|playlist|auto playlist)\b/i.test(lines[0])) {
+            ownerName = lines[0];
+          }
+          description = lines.slice(1).join(' · ');
+        } else if (lines.length === 1) {
+          const autoMatch = lines[0].match(/auto playlist\s*·\s*([^·]+)/i);
+          if (autoMatch?.[1]) {
+            ownerName = autoMatch[1].trim();
+          }
+          description = lines[0];
+        }
+
+        const thumbs = tile?.header?.tileHeaderRenderer?.thumbnail?.thumbnails || [];
+        pushCandidate({
+          rawId: chosenId,
+          title,
+          artwork: upgradeGoogleThumb(thumbs),
+          ownerName,
+          description,
+          subtitle: joinedLines || 'YouTube Music Playlist',
+          trackCount,
+          privacy,
+        });
+      }
+      return;
+    }
+
+    // 2. gridPlaylistRenderer / compactPlaylistRenderer
+    const plRenderer = node.gridPlaylistRenderer || node.compactPlaylistRenderer;
+    if (plRenderer && typeof plRenderer === 'object') {
+      const rawId =
+        plRenderer.playlistId ||
+        plRenderer.navigationEndpoint?.browseEndpoint?.browseId ||
+        plRenderer.navigationEndpoint?.watchEndpoint?.playlistId ||
+        '';
+      const title = extractRawText(plRenderer.title);
+      const countText = extractRawText(plRenderer.videoCountText || plRenderer.videoCountShortText);
+      const ownerName = extractRawText(plRenderer.shortBylineText || plRenderer.longBylineText);
+      const thumbs =
+        plRenderer.thumbnail?.thumbnails ||
+        plRenderer.thumbnails?.[0]?.thumbnails ||
+        [];
+      pushCandidate({
+        rawId,
+        title,
+        artwork: upgradeGoogleThumb(thumbs),
+        ownerName,
+        subtitle: [ownerName, countText].filter(Boolean).join(' · '),
+        trackCount: parseTrackCountFromText(`${countText} tracks`) ?? (Number(countText) || undefined),
+      });
+      return;
+    }
+
+    // 3. musicTwoRowItemRenderer (YouTube Music shelves)
+    if (node.musicTwoRowItemRenderer) {
+      const m = node.musicTwoRowItemRenderer;
+      const browseId = String(m?.navigationEndpoint?.browseEndpoint?.browseId || '').trim();
+      const playlistId =
+        (browseId.startsWith('VL') ? browseId : '') ||
+        String(m?.navigationEndpoint?.watchPlaylistEndpoint?.playlistId || '').trim();
+      if (playlistId) {
+        const title = extractRawText(m.title);
+        const subtitle = extractRawText(m.subtitle);
+        const thumbs = m?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        pushCandidate({
+          rawId: playlistId,
+          title,
+          artwork: upgradeGoogleThumb(thumbs),
+          subtitle,
+          trackCount: parseTrackCountFromText(subtitle),
+        });
+      }
+      return;
+    }
+
+    // 4. lockupViewModel (newer YouTube playlist lockups)
+    if (node.lockupViewModel && node.lockupViewModel.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST') {
+      const lv = node.lockupViewModel;
+      const rawId =
+        lv.contentId ||
+        lv.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint?.browseId ||
+        '';
+      const title = extractRawText(lv.metadata?.lockupMetadataViewModel?.title?.content);
+      const thumbs =
+        lv.contentImage?.collectionThumbnailViewModel?.primaryThumbnail?.thumbnailViewModel?.image
+          ?.sources || [];
+      pushCandidate({
+        rawId,
+        title,
+        artwork: upgradeGoogleThumb(thumbs),
+        subtitle: 'YouTube Music Playlist',
+      });
+      return;
+    }
+
+    for (const v of Object.values(node)) {
+      walk(v, depth + 1);
+    }
+  };
+
+  walk(rawData);
+  return results;
+}
+
+function parseSubscriberCount(text: string): number | undefined {
+  if (!text) return undefined;
+  const m = text.match(/([\d.,]+)\s*([KMB])?\s*(?:subscribers?|monthly listeners?)/i);
+  if (!m) return undefined;
+  const base = Number(m[1].replace(/,/g, ''));
+  if (!Number.isFinite(base) || base <= 0) return undefined;
+  const suffix = (m[2] || '').toUpperCase();
+  if (suffix === 'B') return Math.round(base * 1_000_000_000);
+  if (suffix === 'M') return Math.round(base * 1_000_000);
+  if (suffix === 'K') return Math.round(base * 1_000);
+  return Math.round(base);
+}
+
+/**
+ * Extracts real saved albums from raw YouTube TV `/browse` responses (`parse: false`).
+ * Strictly requires an explicit album browseId (`MPREb_*`, `OLAK5uy_*`) or explicit
+ * album tile/page type so user playlists are never misclassified as albums.
+ */
+export function extractAlbumsFromTvResponse(rawData: any): AlbumSummary[] {
+  const results: AlbumSummary[] = [];
+  const seenIds = new Set<string>();
+
+  const pushAlbum = (candidate: {
+    rawId: string;
+    title: string;
+    artist: string;
+    artwork: string;
+    releaseYear?: string;
+    trackCount?: number;
+  }) => {
+    const cleanId = String(candidate.rawId || '').trim().replace(/^VL/, '');
+    const title = String(candidate.title || '').trim();
+    if (!cleanId || !title) return;
+    const key = cleanId.toLowerCase();
+    if (seenIds.has(key)) return;
+    seenIds.add(key);
+    results.push({
+      id: sanitizeId(`ytm_alb_${cleanId}`),
+      provider: 'youtube',
+      title,
+      artist: candidate.artist.trim() || 'Unknown Artist',
+      artwork: candidate.artwork || '',
+      releaseYear: candidate.releaseYear,
+      trackCount: candidate.trackCount,
+    });
+  };
+
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 25) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+
+    if (node.tileRenderer) {
+      const tile = node.tileRenderer;
+      const cType = String(tile?.contentType || '').toUpperCase();
+      const nav = tile?.onSelectCommand || tile?.navigationEndpoint || {};
+      const browseId = String(nav?.browseEndpoint?.browseId || '').trim();
+      const watchPlaylistId = String(
+        nav?.watchPlaylistEndpoint?.playlistId || nav?.watchEndpoint?.playlistId || ''
+      ).trim();
+      const candidateId = browseId || watchPlaylistId;
+      const strippedId = candidateId.replace(/^VL/, '');
+      const isAlbumId = strippedId.startsWith('MPREb_') || strippedId.startsWith('OLAK5uy_');
+      const isAlbumTile = cType === 'TILE_CONTENT_TYPE_ALBUM' || isAlbumId;
+
+      if (isAlbumTile && strippedId) {
+        const title = extractRawText(tile?.metadata?.tileMetadataRenderer?.title);
+        const lines = extractRawLines(tile);
+        const joined = lines.join(' · ');
+        const yearMatch = joined.match(/\b(19|20)\d{2}\b/);
+        const artistLine =
+          lines.find((l) => l && !/^(album|ep|single|\d+\s+songs?)$/i.test(l.trim())) || '';
+        const artist = artistLine.split(/·|•/)[0]?.replace(/^(Album|EP|Single)\s*/i, '').trim() || '';
+        const thumbs = tile?.header?.tileHeaderRenderer?.thumbnail?.thumbnails || [];
+        pushAlbum({
+          rawId: strippedId,
+          title,
+          artist,
+          artwork: upgradeGoogleThumb(thumbs),
+          releaseYear: yearMatch?.[0],
+          trackCount: parseTrackCountFromText(joined),
+        });
+      }
+      return;
+    }
+
+    if (node.musicTwoRowItemRenderer) {
+      const m = node.musicTwoRowItemRenderer;
+      const browseId = String(m?.navigationEndpoint?.browseEndpoint?.browseId || '').trim();
+      const pageType = String(
+        m?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs
+          ?.browseEndpointContextMusicConfig?.pageType || ''
+      );
+      if (browseId.startsWith('MPREb_') || pageType === 'MUSIC_PAGE_TYPE_ALBUM') {
+        const title = extractRawText(m.title);
+        const subtitle = extractRawText(m.subtitle);
+        const parts = subtitle.split(/·|•/).map((s) => s.trim()).filter(Boolean);
+        const artist =
+          parts.find((p) => !/^(album|ep|single|(19|20)\d{2})$/i.test(p)) || parts[0] || '';
+        const yearMatch = subtitle.match(/\b(19|20)\d{2}\b/);
+        const thumbs = m?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        pushAlbum({
+          rawId: browseId,
+          title,
+          artist,
+          artwork: upgradeGoogleThumb(thumbs),
+          releaseYear: yearMatch?.[0],
+        });
+      }
+      return;
+    }
+
+    for (const v of Object.values(node)) {
+      walk(v, depth + 1);
+    }
+  };
+
+  walk(rawData);
+  return results;
+}
+
+/**
+ * Extracts real subscribed channels / followed artists from raw YouTube TV `/browse`
+ * responses (`parse: false`). Never fabricates follower counts or synthetic entries.
+ */
+export function extractArtistsFromTvResponse(rawData: any): ArtistSummary[] {
+  const results: ArtistSummary[] = [];
+  const seenIds = new Set<string>();
+
+  const pushArtist = (candidate: {
+    rawId: string;
+    name: string;
+    artwork: string;
+    followerCount?: number;
+  }) => {
+    const cleanId = String(candidate.rawId || '').trim();
+    const name = String(candidate.name || '').trim();
+    if (!cleanId || !name) return;
+    const key = cleanId.toLowerCase();
+    if (seenIds.has(key)) return;
+    seenIds.add(key);
+    results.push({
+      id: sanitizeId(`ytm_art_${cleanId}`),
+      provider: 'youtube',
+      name,
+      artwork: candidate.artwork || '',
+      ...(typeof candidate.followerCount === 'number' && candidate.followerCount > 0
+        ? { followerCount: candidate.followerCount }
+        : {}),
+    });
+  };
+
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 25) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+
+    if (node.tileRenderer) {
+      const tile = node.tileRenderer;
+      const cType = String(tile?.contentType || '').toUpperCase();
+      const nav = tile?.onSelectCommand || tile?.navigationEndpoint || {};
+      const browseId = String(nav?.browseEndpoint?.browseId || '').trim();
+      const isArtistChannel =
+        cType === 'TILE_CONTENT_TYPE_CHANNEL' ||
+        browseId.startsWith('UC') ||
+        browseId.startsWith('FEmusic_library_privately_owned_artist_detaila_');
+
+      if (isArtistChannel && browseId) {
+        const name = extractRawText(tile?.metadata?.tileMetadataRenderer?.title);
+        const lines = extractRawLines(tile);
+        const joined = lines.join(' · ');
+        const thumbs = tile?.header?.tileHeaderRenderer?.thumbnail?.thumbnails || [];
+        pushArtist({
+          rawId: browseId,
+          name,
+          artwork: upgradeGoogleThumb(thumbs),
+          followerCount: parseSubscriberCount(joined),
+        });
+      }
+      return;
+    }
+
+    const chRenderer =
+      node.gridChannelRenderer || node.compactChannelRenderer || node.channelRenderer;
+    if (chRenderer && typeof chRenderer === 'object') {
+      const channelId = String(
+        chRenderer.channelId || chRenderer.navigationEndpoint?.browseEndpoint?.browseId || ''
+      ).trim();
+      const name = extractRawText(chRenderer.title);
+      const subText = extractRawText(chRenderer.subscriberCountText);
+      const thumbs = chRenderer.thumbnail?.thumbnails || [];
+      if (channelId && name) {
+        pushArtist({
+          rawId: channelId,
+          name,
+          artwork: upgradeGoogleThumb(thumbs),
+          followerCount: parseSubscriberCount(subText),
+        });
+      }
+      return;
+    }
+
+    if (node.musicTwoRowItemRenderer) {
+      const m = node.musicTwoRowItemRenderer;
+      const browseId = String(m?.navigationEndpoint?.browseEndpoint?.browseId || '').trim();
+      const pageType = String(
+        m?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs
+          ?.browseEndpointContextMusicConfig?.pageType || ''
+      );
+      if (browseId.startsWith('UC') || pageType === 'MUSIC_PAGE_TYPE_ARTIST') {
+        const name = extractRawText(m.title);
+        const subtitle = extractRawText(m.subtitle);
+        const thumbs = m?.thumbnailRenderer?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        pushArtist({
+          rawId: browseId,
+          name,
+          artwork: upgradeGoogleThumb(thumbs),
+          followerCount: parseSubscriberCount(subtitle),
+        });
+      }
+      return;
+    }
+
+    for (const v of Object.values(node)) {
+      walk(v, depth + 1);
+    }
+  };
+
+  walk(rawData);
+  return results;
+}
+
+export interface PaginatedTvCollectionResult<T> {
+  items: T[];
+  nextContinuation: string | null;
+  hasMore: boolean;
+  pagesFetched: number;
+  stoppedByLoopDetection: boolean;
+  incompleteReason?: string;
+}
+
+/**
+ * Controlled, loop-safe continuation paginator for TV InnerTube `/browse` collections.
+ * Enforces bounded page/item caps per call, tracks seen continuation tokens, stops on
+ * repeating zero-yield pages, and returns the exact `nextContinuation` cursor when
+ * additional pages remain upstream.
+ */
+export async function paginateTvBrowseCollection<T>(params: {
+  fetchPage: (req: { browseId?: string; continuation?: string }) => Promise<any>;
+  extractItems: (rawPage: any) => T[];
+  getItemKey: (item: T) => string;
+  initialBrowseId?: string;
+  initialContinuation?: string | null;
+  maxPages: number;
+  maxItems: number;
+  initialSeenIds?: Iterable<string>;
+  extractContinuations?: (rawPage: any) => string[];
+}): Promise<PaginatedTvCollectionResult<T>> {
+  const {
+    fetchPage,
+    extractItems,
+    getItemKey,
+    initialBrowseId,
+    initialContinuation,
+    maxPages,
+    maxItems,
+    initialSeenIds,
+    extractContinuations = extractNextContinuations,
+  } = params;
+
+  const safeMaxPages = Math.max(1, Math.min(20, Math.floor(maxPages)));
+  const safeMaxItems = Math.max(1, Math.min(500, Math.floor(maxItems)));
+
+  const items: T[] = [];
+  const seenIds = new Set<string>(initialSeenIds || []);
+  const seenTokens = new Set<string>();
+  const queue: string[] = [];
+  let pagesFetched = 0;
+  let stoppedByLoopDetection = false;
+
+  const processPage = (rawPage: any): { added: number; hitItemCap: boolean } => {
+    const extracted = extractItems(rawPage);
+    let added = 0;
+    let hitItemCap = false;
+    for (const item of extracted) {
+      const key = getItemKey(item);
+      if (!key || seenIds.has(key)) continue;
+      if (items.length >= safeMaxItems) {
+        hitItemCap = true;
+        break;
+      }
+      seenIds.add(key);
+      items.push(item);
+      added++;
+    }
+    const nextTokens = extractContinuations(rawPage);
+    for (const tok of nextTokens) {
+      if (tok && !seenTokens.has(tok) && !queue.includes(tok)) {
+        queue.push(tok);
+      }
+    }
+    return { added, hitItemCap };
+  };
+
+  if (initialContinuation) {
+    seenTokens.add(initialContinuation);
+  }
+
+  const firstRes = await fetchPage(
+    initialContinuation
+      ? { continuation: initialContinuation }
+      : { browseId: initialBrowseId }
+  ).catch(() => null);
+  const firstData = firstRes?.data || firstRes;
+  if (!firstData) {
+    return {
+      items: [],
+      nextContinuation: null,
+      hasMore: false,
+      pagesFetched: 0,
+      stoppedByLoopDetection: false,
+    };
+  }
+
+  pagesFetched = 1;
+  const firstOutcome = processPage(firstData);
+
+  // If the first page already hit maxItems, leave the first continuation token queued for next request
+  let hitItemCap = firstOutcome.hitItemCap;
+  let consecutiveZeroPages = 0;
+
+  while (queue.length > 0 && pagesFetched < safeMaxPages && items.length < safeMaxItems && !hitItemCap) {
+    const token = queue.shift()!;
+    if (!token || seenTokens.has(token)) {
+      stoppedByLoopDetection = true;
+      continue;
+    }
+    seenTokens.add(token);
+
+    const nextRes = await fetchPage({ continuation: token }).catch(() => null);
+    const nextData = nextRes?.data || nextRes;
+    if (!nextData) break;
+    pagesFetched++;
+
+    const outcome = processPage(nextData);
+    if (outcome.hitItemCap) {
+      hitItemCap = true;
+      break;
+    }
+    if (outcome.added === 0) {
+      consecutiveZeroPages++;
+      if (consecutiveZeroPages >= 1) {
+        // Upstream returned a repeating page with zero new unique items — stop continuation loop
+        stoppedByLoopDetection = true;
+        queue.length = 0;
+        break;
+      }
+    } else {
+      consecutiveZeroPages = 0;
+    }
+  }
+
+  const nextContinuation = !stoppedByLoopDetection && queue.length > 0 ? queue[0] : null;
+  const hasMore = Boolean(nextContinuation);
+  return {
+    items,
+    nextContinuation,
+    hasMore,
+    pagesFetched,
+    stoppedByLoopDetection,
+    ...(stoppedByLoopDetection && items.length > 0
+      ? { incompleteReason: 'Upstream pagination stopped after returning duplicate pages.' }
+      : {}),
+  };
+}
+
+export async function syncInnertubeLibrary(
+  ownerKey: string
+): Promise<YouTubeMusicLibrarySync> {
+  const uid = assertValidAccountUid(ownerKey);
+  const state = getOrCreateServerSession(uid);
+  const yt = await getOrInitServerInnertubeSession(state.ownerKey);
+  if (!yt.session.logged_in || !state.credentials) {
+    throw new Error('Connect YouTube Music first to synchronize your library.');
+  }
+
+  if (state.profiles.length === 0 || state.profiles[0]?.id === 'ytm_personal_default') {
+    await refreshServerProfilesForState(yt, state).catch(() => {});
+  }
+
+  const reqProfileGen = state.profileGeneration;
+  const activeProfile = state.profiles.find((p) => p.isSelected) || state.profiles[0] || null;
+  const activeProfileId = resolveActiveProfileScope(
+    state.profiles,
+    state.selectedProfileId,
+    state.selectedPageId
+  );
+
+  const likedTracks: Track[] = [];
+  let likedPagination: YouTubeMusicLibrarySync['likedPagination'] = { hasMore: false, nextContinuation: null };
+  const historyTracks: Track[] = [];
+  let historyPagination: YouTubeMusicLibrarySync['historyPagination'] = { hasMore: false, nextContinuation: null };
+  const recommendations: Track[] = [];
+  const mixes: YouTubeMusicLibrarySync['mixes'] = [];
+  const playlists: YouTubeMusicLibraryPlaylistSummary[] = [];
+  const playlistMap = new Map<string, YouTubeMusicLibraryPlaylistSummary>();
+  const savedAlbums: AlbumSummary[] = [];
+  const seenAlbumIds = new Set<string>();
+  const followedArtists: ArtistSummary[] = [];
+  const seenArtistIds = new Set<string>();
+  const seenLikedIds = new Set<string>();
+
+  const tvFetchPage = (req: { browseId?: string; continuation?: string }) =>
+    yt.actions.execute('/browse', {
+      ...(req.continuation ? { continuation: req.continuation } : { browseId: req.browseId }),
+      client: 'TV',
+      parse: false,
+    });
+
+  const mergePlaylistCandidate = (pl: YouTubeMusicLibraryPlaylistSummary) => {
+    const existing = playlistMap.get(pl.playlistId);
+    if (!existing) {
+      playlistMap.set(pl.playlistId, pl);
+      playlists.push(pl);
+      return;
+    }
+    if (!existing.artwork && pl.artwork) existing.artwork = pl.artwork;
+    if (!existing.ownerName && pl.ownerName) existing.ownerName = pl.ownerName;
+    if (typeof existing.trackCount !== 'number' && typeof pl.trackCount === 'number') {
+      existing.trackCount = pl.trackCount;
+    }
+    if ((!existing.privacy || existing.privacy === 'unknown') && pl.privacy && pl.privacy !== 'unknown') {
+      existing.privacy = pl.privacy;
+    }
+    if (!existing.description && pl.description) {
+      existing.description = pl.description;
+    }
+  };
+
+  const mergeAlbumCandidates = (albums: AlbumSummary[]) => {
+    for (const alb of albums) {
+      if (!alb?.id || seenAlbumIds.has(alb.id)) continue;
+      seenAlbumIds.add(alb.id);
+      savedAlbums.push(alb);
+    }
+  };
+
+  const mergeArtistCandidates = (artists: ArtistSummary[]) => {
+    for (const art of artists) {
+      if (!art?.id || seenArtistIds.has(art.id)) continue;
+      seenArtistIds.add(art.id);
+      followedArtists.push(art);
+    }
+  };
+
+  // 1. Fetch Liked Music (VLLM) via controlled TV continuation pagination
+  // Initial sync fetches up to 4 pages / 150 items and returns `nextContinuation` for progressive "Load more".
+  try {
+    const likedPage = await paginateTvBrowseCollection<Track>({
+      fetchPage: tvFetchPage,
+      extractItems: (page) => extractRawTvTracks(page, 'Liked Music'),
+      getItemKey: (t) => t.id,
+      initialBrowseId: 'VLLM',
+      maxPages: 4,
+      maxItems: 150,
+    });
+    for (const t of likedPage.items) {
+      if (!seenLikedIds.has(t.id)) {
+        seenLikedIds.add(t.id);
+        likedTracks.push(t);
+      }
+    }
+    likedPagination = {
+      hasMore: likedPage.hasMore,
+      nextContinuation: likedPage.nextContinuation,
+      incompleteReason: likedPage.incompleteReason,
+    };
+  } catch {
+    // Non-fatal VLLM error
+  }
+
+  // 2A. Fetch YouTube Music Playlists (FEmusic_liked_playlists) via TV client (parse: false + pagination)
+  try {
+    const plPage = await paginateTvBrowseCollection<YouTubeMusicLibraryPlaylistSummary>({
+      fetchPage: tvFetchPage,
+      extractItems: (page) =>
+        extractPlaylistsFromAnyResponse(page, {
+          allowSystemSounds: true,
+          ytProfileId: activeProfileId,
+        }),
+      getItemKey: (pl) => pl.playlistId,
+      initialBrowseId: 'FEmusic_liked_playlists',
+      maxPages: 12,
+      maxItems: 300,
+    });
+    for (const pl of plPage.items) mergePlaylistCandidate(pl);
+  } catch {
+    // Non-fatal FEmusic_liked_playlists error
+  }
+
+  // 2B. Supplement with FEplaylist_aggregation & FElibrary (TV client, parse: false) to capture any
+  // additional user-created PL playlists, albums in FElibrary, and enrich metadata without duplicates.
+  for (const browseId of ['FEplaylist_aggregation', 'FElibrary'] as const) {
+    try {
+      let feLibraryFirstData: any = null;
+      const suppPage = await paginateTvBrowseCollection<YouTubeMusicLibraryPlaylistSummary>({
+        fetchPage: async (req) => {
+          const res = await tvFetchPage(req);
+          if (browseId === 'FElibrary' && !req.continuation) {
+            feLibraryFirstData = res?.data || res;
+          }
+          return res;
+        },
+        extractItems: (page) => {
+          if (browseId === 'FElibrary') {
+            mergeAlbumCandidates(extractAlbumsFromTvResponse(page));
+            mergeArtistCandidates(extractArtistsFromTvResponse(page));
+          }
+          return extractPlaylistsFromAnyResponse(page, {
+            allowSystemSounds: false,
+            ytProfileId: activeProfileId,
+          });
+        },
+        getItemKey: (pl) => pl.playlistId,
+        initialBrowseId: browseId,
+        maxPages: 6,
+        maxItems: 200,
+      });
+      for (const pl of suppPage.items) mergePlaylistCandidate(pl);
+
+      if (browseId === 'FElibrary' && feLibraryFirstData && likedTracks.length < 40) {
+        for (const track of extractRawTvTracks(feLibraryFirstData, 'YouTube Library')) {
+          if (!seenLikedIds.has(track.id)) {
+            seenLikedIds.add(track.id);
+            likedTracks.push(track);
+          }
+          if (likedTracks.length >= 40) break;
+        }
+      }
+    } catch {
+      // Non-fatal supplementary browse error
+    }
+  }
+
+  // 2C. Probe TV-supported Saved Albums (`FEmusic_liked_albums`) and Subscribed/Followed Artists
+  // (`FEmusic_library_corpus_artists`, `FEmusic_library_corpus_track_artists`, `FEchannels`).
+  // Strictly populates only when real account items are returned; never fabricates entries.
+  try {
+    const albPage = await paginateTvBrowseCollection<AlbumSummary>({
+      fetchPage: tvFetchPage,
+      extractItems: extractAlbumsFromTvResponse,
+      getItemKey: (a) => a.id,
+      initialBrowseId: 'FEmusic_liked_albums',
+      maxPages: 3,
+      maxItems: 100,
+      initialSeenIds: seenAlbumIds,
+    });
+    mergeAlbumCandidates(albPage.items);
+  } catch {
+    // TV client may not expose FEmusic_liked_albums
+  }
+
+  for (const artistBrowseId of [
+    'FEmusic_library_corpus_artists',
+    'FEmusic_library_corpus_track_artists',
+    'FEchannels',
+  ] as const) {
+    try {
+      const artPage = await paginateTvBrowseCollection<ArtistSummary>({
+        fetchPage: tvFetchPage,
+        extractItems: extractArtistsFromTvResponse,
+        getItemKey: (a) => a.id,
+        initialBrowseId: artistBrowseId,
+        maxPages: 3,
+        maxItems: 100,
+        initialSeenIds: seenArtistIds,
+      });
+      mergeArtistCandidates(artPage.items);
+    } catch {
+      // Non-fatal if TV client does not expose this browseId
+    }
+  }
+
+  // 3. Fetch Watch / Listening History (FEhistory) via controlled TV continuation pagination
+  // Initial sync fetches up to 3 pages / 60 tracks (previously capped at 24 / 1 page) and returns `nextContinuation`.
+  try {
+    const histPage = await paginateTvBrowseCollection<Track>({
+      fetchPage: tvFetchPage,
+      extractItems: (page) => extractRawTvTracks(page, 'Recently Played'),
+      getItemKey: (t) => t.id,
+      initialBrowseId: 'FEhistory',
+      maxPages: 3,
+      maxItems: 60,
+    });
+    historyTracks.push(...histPage.items);
+    historyPagination = {
+      hasMore: histPage.hasMore,
+      nextContinuation: histPage.nextContinuation,
+      incompleteReason: histPage.incompleteReason,
+    };
+  } catch {
+    // Non-fatal history error
+  }
+
+  // 4. Fetch Personalized Home Feed & Mixes (profile-scoped)
+  try {
+    const home = await getInnertubeHomeFeed(state.ownerKey);
+    recommendations.push(...home.songs.slice(0, 20));
+    for (const sec of home.sections.slice(0, 4)) {
+      mixes.push({
+        id: sec.id,
+        title: sec.title,
+        subtitle: sec.subtitle || 'YouTube Music Mix',
+        artwork: sec.tracks[0]?.artwork || '',
+        tracks: sec.tracks.slice(0, 12),
+      });
+    }
+  } catch {
+    // Non-fatal home feed error
+  }
+
+  const albumsSupported = savedAlbums.length > 0 ? 'supported' : 'empty_or_unsupported';
+  const artistsSupported = followedArtists.length > 0 ? 'supported' : 'empty_or_unsupported';
+  const unsupportedNames: string[] = [];
+  if (albumsSupported !== 'supported') unsupportedNames.push('saved albums');
+  if (artistsSupported !== 'supported') unsupportedNames.push('followed artists');
+
+  if (state.profileGeneration === reqProfileGen) {
+    state.lastSyncedAt = Date.now();
+  }
+
+  return {
+    schemaVersion: 3,
+    syncedAt: Date.now(),
     activeProfile,
     likedTracks,
+    likedPagination,
     playlists,
     savedAlbums,
     followedArtists,
     historyTracks,
+    historyPagination,
     recommendations,
     mixes,
+    collectionSupport: {
+      savedAlbums: albumsSupported,
+      followedArtists: artistsSupported,
+      ...(unsupportedNames.length > 0
+        ? {
+            note: `YouTube TV OAuth returned no ${unsupportedNames.join(' or ')} items (the TV surface may not expose these YouTube Music-specific library tabs for this account).`,
+          }
+        : {}),
+    },
   };
 }
 
+export interface InnertubeLibraryPageResult {
+  ok: boolean;
+  section: 'liked' | 'history';
+  tracks: Track[];
+  hasMore: boolean;
+  nextContinuation: string | null;
+  incompleteReason?: string;
+  expired?: boolean;
+  status?: number;
+  error?: string;
+}
+
 /**
- * Extracts a direct adaptive audio stream URL from Innertube when authenticated
- * via YouTube Music OAuth2 Device Flow (or when player formats are permitted).
+ * Progressive continuation loader for Liked Songs (`VLLM`) and Listening History (`FEhistory`).
  */
-export async function resolveInnertubeAudioStream(videoId: string): Promise<{
-  url: string;
-  codec: AudioCodec;
-  container: string;
-  bitrateKbps: number;
-  sampleRateHz: number;
-  channels: number;
-  mimeType: string;
-} | null> {
-  const cleanId = videoId.trim();
-  if (!cleanId || !/^[a-zA-Z0-9_-]{11}$/.test(cleanId)) return null;
-  if (!oauthTokens) return null;
+export async function getInnertubeLibraryPage(
+  ownerKey: string,
+  section: 'liked' | 'history',
+  continuation: string,
+  options: { limit?: number } = {}
+): Promise<InnertubeLibraryPageResult> {
+  const uid = assertValidAccountUid(ownerKey);
+  const validContinuation = validateContinuationToken(continuation);
+  if (!validContinuation) {
+    return {
+      ok: false,
+      section,
+      tracks: [],
+      hasMore: false,
+      nextContinuation: null,
+      status: 400,
+      error: 'Invalid continuation token.',
+    };
+  }
 
+  const state = getOrCreateServerSession(uid);
+  const yt = await getOrInitServerInnertubeSession(state.ownerKey);
+  if (!yt.session.logged_in || !state.credentials) {
+    return {
+      ok: false,
+      section,
+      tracks: [],
+      hasMore: false,
+      nextContinuation: null,
+      status: 401,
+      expired: true,
+      error: 'Connect YouTube Music first to load additional items.',
+    };
+  }
+
+  const activeProfileId = resolveActiveProfileScope(
+    state.profiles,
+    state.selectedProfileId,
+    state.selectedPageId
+  );
+  const limit = Math.max(10, Math.min(200, Math.floor(options.limit ?? (section === 'liked' ? 150 : 60))));
+  const maxPages = section === 'liked' ? 4 : 3;
+  const fallbackAlbum = section === 'liked' ? 'Liked Music' : 'Recently Played';
+  const cacheKey = `ytjs:lib_page:v1:${uid}:${activeProfileId}:${section}:${limit}:${validContinuation.slice(0, 24)}_${validContinuation.length}`;
+  const cached = apiCache.get<InnertubeLibraryPageResult>(cacheKey);
+  if (cached) return cached;
+
+  const reqProfileGen = state.profileGeneration;
   try {
-    const yt = await getOrCreateAuthInnertubeClient();
-    if (!yt.session.logged_in) return null;
+    const page = await paginateTvBrowseCollection<Track>({
+      fetchPage: (req) =>
+        yt.actions.execute('/browse', {
+          continuation: req.continuation,
+          client: 'TV',
+          parse: false,
+        }),
+      extractItems: (raw) => extractRawTvTracks(raw, fallbackAlbum),
+      getItemKey: (t) => t.id,
+      initialContinuation: validContinuation,
+      maxPages,
+      maxItems: limit,
+    });
 
-    const info = await yt.getBasicInfo(cleanId, { client: 'YTMUSIC' });
-    const adaptive = Array.isArray(info?.streaming_data?.adaptive_formats)
-      ? info.streaming_data.adaptive_formats
-      : [];
-    const standard = Array.isArray(info?.streaming_data?.formats)
-      ? info.streaming_data.formats
-      : [];
-    const audioFormats = [...adaptive, ...standard]
-      .filter((f: any) => f?.has_audio && !f?.has_video)
-      .sort((a: any, b: any) => (Number(b?.bitrate || 0) - Number(a?.bitrate || 0)));
-
-    for (const fmt of audioFormats) {
-      let url = '';
-      try {
-        url =
-          typeof fmt.decipher === 'function'
-            ? String(await fmt.decipher(yt.session.player))
-            : String(fmt.url || '');
-      } catch {
-        url = String(fmt.url || '');
-      }
-      if (!url || !url.startsWith('https://')) continue;
-
-      const mime = String(fmt.mime_type || 'audio/mp4');
-      const isOpus = mime.toLowerCase().includes('opus') || mime.toLowerCase().includes('webm');
-      const bitrateKbps = Math.round((Number(fmt.bitrate) || (isOpus ? 160000 : 256000)) / 1000);
-      const sampleRateHz = Number(fmt.audio_sample_rate) || (isOpus ? 48000 : 44100);
-      const channels = Number(fmt.audio_channels) || 2;
-
+    const result: InnertubeLibraryPageResult = {
+      ok: true,
+      section,
+      tracks: page.items,
+      hasMore: page.hasMore,
+      nextContinuation: page.nextContinuation,
+      incompleteReason: page.incompleteReason,
+    };
+    if (state.profileGeneration === reqProfileGen && page.items.length > 0) {
+      apiCache.set(cacheKey, result, 3 * 60 * 1000);
+    }
+    return result;
+  } catch (err: any) {
+    const status = Number(err?.info?.status || err?.status_code || err?.response?.status || 0);
+    const rawMsg = String(err?.message || 'Unable to load additional library items.');
+    if (status === 401 || /unauthenticated|invalid_grant|token expired/i.test(rawMsg)) {
       return {
-        url,
-        codec: isOpus ? 'OPUS' : 'AAC',
-        container: isOpus ? 'WebM' : 'M4A/MP4',
-        bitrateKbps,
-        sampleRateHz,
-        channels,
-        mimeType: mime.split(';')[0] || 'audio/mp4',
+        ok: false,
+        section,
+        tracks: [],
+        hasMore: false,
+        nextContinuation: null,
+        status: 401,
+        expired: true,
+        error: 'Your YouTube Music session has expired. Please reconnect your account.',
       };
     }
-    return null;
-  } catch {
-    return null;
+    return {
+      ok: false,
+      section,
+      tracks: [],
+      hasMore: false,
+      nextContinuation: null,
+      status: status || 502,
+      error: rawMsg.slice(0, 220),
+    };
+  }
+}
+
+export interface InnertubePlaylistDetailResult {
+  ok: boolean;
+  detail?: YouTubeMusicPlaylistDetail;
+  status?: number;
+  expired?: boolean;
+  clientType?: 'TV' | 'YTMUSIC';
+  error?: string;
+}
+
+function extractEntityMetadata(rawData: any): {
+  title: string;
+  description: string;
+  ownerName?: string;
+  artwork: string;
+} {
+  let title = '';
+  let description = '';
+  let ownerName = '';
+  let artwork = '';
+
+  const walk = (node: any, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 20 || (title && artwork)) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (node.entityMetadataRenderer) {
+      const em = node.entityMetadataRenderer;
+      title = title || extractRawText(em.title);
+      description = description || extractRawText(em.description);
+      const thumbs = em.thumbnail?.thumbnails || [];
+      artwork = artwork || upgradeGoogleThumb(thumbs);
+      if (Array.isArray(em.bylines)) {
+        for (const byline of em.bylines) {
+          const text = extractRawText(byline?.text || byline?.simpleText || byline);
+          if (text && !ownerName) {
+            ownerName = text.split(/·|•/)[0]?.trim() || '';
+          }
+        }
+      }
+      return;
+    }
+    for (const v of Object.values(node)) walk(v, depth + 1);
+  };
+
+  walk(rawData);
+  return { title, description, ownerName: ownerName || undefined, artwork };
+}
+
+export async function getInnertubePlaylistDetails(
+  playlistId: string,
+  ownerKey?: string | null,
+  options: { limit?: number; continuation?: string | null; forceRefresh?: boolean } = {}
+): Promise<InnertubePlaylistDetailResult> {
+  const cleanId = normalizeExtractedPlaylistId(playlistId);
+  if (!cleanId) {
+    return { ok: false, status: 400, error: 'Invalid YouTube Music playlist ID.' };
+  }
+
+  const validContinuation =
+    options.continuation !== undefined && options.continuation !== null && options.continuation !== ''
+      ? validateContinuationToken(options.continuation)
+      : null;
+  if (options.continuation && !validContinuation) {
+    return { ok: false, status: 400, error: 'Invalid continuation token.' };
+  }
+
+  // Controlled chunk size per request (progressive continuation loads remaining pages without hard 200/300 wall)
+  const limit = Math.max(1, Math.min(250, Math.floor(options.limit ?? 150)));
+  const verifiedUid = ownerKey ? assertValidAccountUid(ownerKey) : null;
+
+  let state: ServerYtmSessionState | null = null;
+  if (verifiedUid) {
+    state = sessionsByKey.get(verifiedUid) || null;
+    if (!state && readSavedRecordForOwner(verifiedUid)) {
+      await getOrInitServerInnertubeSession(verifiedUid).catch(() => null);
+      state = sessionsByKey.get(verifiedUid) || null;
+    }
+  }
+
+  const activeProfileId = state
+    ? resolveActiveProfileScope(state.profiles, state.selectedProfileId, state.selectedPageId)
+    : 'none';
+  const reqProfileGen = state?.profileGeneration ?? 0;
+  const cacheKey = buildPlaylistDetailCacheKey(
+    verifiedUid,
+    activeProfileId,
+    cleanId,
+    limit,
+    validContinuation
+  );
+  if (!options.forceRefresh) {
+    const cached = apiCache.get<YouTubeMusicPlaylistDetail>(cacheKey);
+    if (cached) {
+      return { ok: true, detail: cached, clientType: cached.accessClient };
+    }
+  }
+
+  let tvFailureStatus: number | undefined;
+  let tvFailureMessage = '';
+
+  // 1. Authenticated TV client (supports private, unlisted, and public user playlists + continuation pages).
+  // Strictly uses client: 'TV' so TV OAuth tokens are never sent to incompatible client types.
+  if (verifiedUid && state?.yt && state.yt.session.logged_in && state.credentials) {
+    try {
+      let meta: { title: string; description: string; ownerName?: string; artwork: string } = {
+        title: '',
+        description: '',
+        artwork: '',
+      };
+      const pageResult = await paginateTvBrowseCollection<Track>({
+        fetchPage: async (req) => {
+          const res: any = await state!.yt!.actions.execute('/browse', {
+            ...(req.continuation
+              ? { continuation: req.continuation }
+              : { browseId: req.browseId }),
+            client: 'TV',
+            parse: false,
+          });
+          const data = res?.data || res;
+          if (!req.continuation && data && !meta.title) {
+            meta = extractEntityMetadata(data);
+          }
+          return res;
+        },
+        extractItems: (raw) => extractRawTvTracks(raw, meta.title || 'YouTube Music Playlist'),
+        getItemKey: (t) => t.id,
+        initialBrowseId: validContinuation ? undefined : `VL${cleanId}`,
+        initialContinuation: validContinuation,
+        maxPages: 8,
+        maxItems: limit,
+      });
+
+      if (pageResult.items.length > 0 || meta.title || validContinuation) {
+        const detail: YouTubeMusicPlaylistDetail = {
+          playlistId: cleanId,
+          title: meta.title || 'YouTube Music Playlist',
+          description: meta.description || '',
+          ownerName: meta.ownerName,
+          artwork: meta.artwork || pageResult.items[0]?.artwork || '',
+          trackCount: pageResult.items.length,
+          tracks: pageResult.items,
+          accessClient: 'TV',
+          truncated: pageResult.hasMore || Boolean(pageResult.incompleteReason),
+          hasMore: pageResult.hasMore,
+          nextContinuation: pageResult.nextContinuation,
+          incompleteReason: pageResult.incompleteReason,
+        };
+        if (state.profileGeneration === reqProfileGen) {
+          apiCache.set(cacheKey, detail, 3 * 60 * 1000);
+        }
+        return { ok: true, detail, clientType: 'TV' };
+      }
+    } catch (err: any) {
+      const status = Number(err?.info?.status || err?.status_code || err?.response?.status || 0);
+      const rawMsg = String(err?.message || 'Unable to load playlist from YouTube TV client.');
+      if (status === 401 || /unauthenticated|invalid_grant|token expired/i.test(rawMsg)) {
+        return {
+          ok: false,
+          status: 401,
+          expired: true,
+          clientType: 'TV',
+          error: 'Your YouTube Music session has expired. Please reconnect your account.',
+        };
+      }
+      tvFailureStatus = status || 502;
+      tvFailureMessage = rawMsg.slice(0, 220);
+    }
+  }
+
+  // Continuation tokens from TV client cannot be replayed against unauthenticated YTMUSIC fallback
+  if (validContinuation) {
+    return {
+      ok: false,
+      status: tvFailureStatus || 400,
+      clientType: 'TV',
+      error: tvFailureMessage || 'Unable to load the next playlist page right now.',
+    };
+  }
+
+  // 2. Public fallback via unauthenticated YTMUSIC client (never sends TV OAuth credentials).
+  const publicFallback = await getInnertubePlaylistTracks(cleanId, limit).catch(() => null);
+  if (publicFallback && publicFallback.tracks.length > 0) {
+    const playableTracks: Track[] = publicFallback.tracks.map((t) => ({
+      ...t,
+      playbackStatus: 'full-audio',
+      isDownloadable: true,
+      capabilities: {
+        ...t.capabilities,
+        isPreviewOnly: false,
+        supportsOfflineDownload: true,
+        qualityLabel: DEFAULT_QUALITY_LABEL,
+      },
+    }));
+    const detail: YouTubeMusicPlaylistDetail = {
+      playlistId: cleanId,
+      title: publicFallback.title || 'YouTube Music Playlist',
+      description: '',
+      artwork: publicFallback.artwork || playableTracks[0]?.artwork || '',
+      trackCount: playableTracks.length,
+      tracks: playableTracks,
+      accessClient: 'YTMUSIC',
+      truncated: Boolean(publicFallback.truncated),
+      hasMore: false,
+      nextContinuation: null,
+      incompleteReason: publicFallback.incompleteReason,
+    };
+    if (!state || state.profileGeneration === reqProfileGen) {
+      apiCache.set(cacheKey, detail, 3 * 60 * 1000);
+    }
+    return { ok: true, detail, clientType: 'YTMUSIC' };
+  }
+
+  if (tvFailureStatus) {
+    return {
+      ok: false,
+      status: tvFailureStatus,
+      clientType: 'TV',
+      error:
+        tvFailureStatus === 403 || tvFailureStatus === 404
+          ? `This playlist could not be accessed with the current TV session (HTTP ${tvFailureStatus}).`
+          : `Unable to load playlist tracks via TV client (HTTP ${tvFailureStatus}): ${tvFailureMessage}`,
+    };
+  }
+
+  return {
+    ok: false,
+    status: 404,
+    clientType: verifiedUid && state?.credentials ? 'TV' : 'YTMUSIC',
+    error: 'Playlist tracks are unavailable or this playlist is empty or private.',
+  };
+}
+
+export interface ResolvedServerYtmStream {
+  ok: boolean;
+  url?: string;
+  codec?: AudioCodec;
+  container?: string;
+  bitrateKbps?: number;
+  sampleRateHz?: number;
+  channels?: number;
+  mimeType?: string;
+  contentLength?: number;
+  clientUsed?: string;
+  deciphered?: boolean;
+  error?: string;
+}
+
+export async function resolveInnertubeAudioStream(
+  videoId: string,
+  ownerKey?: string | null
+): Promise<ResolvedServerYtmStream> {
+  const cleanId = String(videoId || '')
+    .trim()
+    .replace(/^ytm_/, '');
+  if (!/^[a-zA-Z0-9_-]{6,20}$/.test(cleanId)) {
+    return { ok: false, error: 'Invalid YouTube video ID.' };
+  }
+
+  const verifiedUid = isValidAccountUid(ownerKey) ? ownerKey.trim() : null;
+  const cacheScope = verifiedUid || 'public';
+  const cacheKey = `ytjs:stream_url:v2:${cacheScope}:${cleanId}`;
+  const cached = apiCache.get<ResolvedServerYtmStream>(cacheKey);
+  if (cached && cached.ok && cached.url) {
+    return cached;
+  }
+
+  try {
+    let state: ServerYtmSessionState | null = null;
+    if (verifiedUid) {
+      state = sessionsByKey.get(verifiedUid) || null;
+      if (!state && readSavedRecordForOwner(verifiedUid)) {
+        await getOrInitServerInnertubeSession(verifiedUid).catch(() => null);
+        state = sessionsByKey.get(verifiedUid) || null;
+      }
+    }
+    const anonYt = await getInnertubeClient();
+    const hasTvSession = Boolean(verifiedUid && state?.yt && state.yt.session.logged_in);
+
+    const clientsToTry: Array<'TV' | 'ANDROID' | 'IOS' | 'YTMUSIC'> = hasTvSession
+      ? ['TV', 'ANDROID', 'IOS', 'YTMUSIC']
+      : ['ANDROID', 'IOS', 'YTMUSIC', 'TV'];
+
+    let lastClientError = '';
+
+    for (const clientType of clientsToTry) {
+      try {
+        // Only send the TV OAuth bearer token when clientType === 'TV'
+        const clientYt = clientType === 'TV' && hasTvSession && state?.yt ? state.yt : anonYt;
+        const info: any = await clientYt.getBasicInfo(cleanId, { client: clientType as any });
+        const playabilityStatus = String(info?.playability_status?.status || '');
+        if (playabilityStatus && playabilityStatus !== 'OK') {
+          const reason = String(info?.playability_status?.reason || playabilityStatus);
+          lastClientError = `${clientType}: ${reason}`;
+          continue;
+        }
+
+        const adaptive = Array.isArray(info?.streaming_data?.adaptive_formats)
+          ? info.streaming_data.adaptive_formats
+          : [];
+        const standard = Array.isArray(info?.streaming_data?.formats)
+          ? info.streaming_data.formats
+          : [];
+
+        const audioFormats = [...adaptive, ...standard]
+          .filter((f: any) => f?.has_audio && !f?.has_video)
+          .sort((a: any, b: any) => Number(b?.bitrate || 0) - Number(a?.bitrate || 0));
+
+        for (const fmt of audioFormats) {
+          let resolvedUrl = '';
+          let wasDeciphered = false;
+
+          if (typeof fmt?.decipher === 'function') {
+            try {
+              resolvedUrl = String(await fmt.decipher(clientYt.session.player || anonYt.session.player));
+              wasDeciphered = Boolean(fmt?.signature_cipher || fmt?.cipher);
+            } catch (decipherErr: any) {
+              lastClientError = `Decipher failed (${clientType}): ${String(
+                decipherErr?.message || decipherErr
+              )}`;
+              resolvedUrl = typeof fmt?.url === 'string' ? fmt.url : '';
+            }
+          } else if (typeof fmt?.url === 'string') {
+            resolvedUrl = fmt.url;
+          }
+
+          if (!resolvedUrl || !resolvedUrl.startsWith('https://')) {
+            continue;
+          }
+
+          const mime = String(fmt?.mime_type || 'audio/mp4');
+          const isOpus =
+            mime.toLowerCase().includes('opus') || mime.toLowerCase().includes('webm');
+          const bitrateKbps = Math.round(
+            (Number(fmt?.bitrate) || (isOpus ? 160000 : 256000)) / 1000
+          );
+          const sampleRateHz = Number(fmt?.audio_sample_rate) || (isOpus ? 48000 : 44100);
+          const channels = Number(fmt?.audio_channels) || 2;
+          const contentLength = Number(fmt?.content_length) || undefined;
+
+          const payload: ResolvedServerYtmStream = {
+            ok: true,
+            url: resolvedUrl,
+            codec: isOpus ? 'OPUS' : 'AAC',
+            container: isOpus ? 'WebM' : 'M4A/MP4',
+            bitrateKbps,
+            sampleRateHz,
+            channels,
+            mimeType: mime.split(';')[0] || 'audio/mp4',
+            contentLength,
+            clientUsed: clientType,
+            deciphered: wasDeciphered,
+          };
+          apiCache.set(cacheKey, payload, 3 * 60 * 1000);
+          return payload;
+        }
+      } catch (clientErr: any) {
+        lastClientError = `${clientType}: ${String(clientErr?.message || clientErr)}`;
+      }
+    }
+
+    return {
+      ok: false,
+      error:
+        lastClientError ||
+        'YouTube did not return a playable direct audio stream for this track.',
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      error: String(err?.message || 'Unable to extract YouTube audio stream on server.'),
+    };
   }
 }
 

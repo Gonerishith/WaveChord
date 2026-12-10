@@ -9,6 +9,7 @@ import type {
   Track,
 } from '../src/types/music.ts';
 import { apiCache } from './cache.ts';
+import { getVerifiedUidFromRequest } from './firebaseAuth.ts';
 
 const SPOTIFY_SCOPES = [
   'user-read-private',
@@ -54,10 +55,8 @@ function pruneMaps(): void {
   }
 }
 
-export function getOwnerKeyFromRequest(req?: Request): string {
-  const raw = req?.get?.('x-wc-account')?.trim() || '';
-  const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-  return sanitized || 'guest';
+export function getOwnerKeyFromRequest(req?: Request): string | null {
+  return getVerifiedUidFromRequest(req);
 }
 
 export function isSpotifyConfigured(): boolean {
@@ -111,11 +110,6 @@ export function extractSpotifySessionId(req: Request): string | null {
   if (headerToken && headerToken.length <= 128) {
     return headerToken;
   }
-  const authHeader = req.get('authorization')?.trim();
-  if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
-    const token = authHeader.slice(7).trim();
-    if (token && token.length <= 128) return token;
-  }
   const cookieToken = parseCookieValue(req, 'wc_spotify_session');
   if (cookieToken && cookieToken.length <= 128) {
     return cookieToken;
@@ -154,6 +148,13 @@ export function createSpotifyAuthUrl(req: Request): {
 
   const origin = getRequestOrigin(req);
   const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return {
+      ok: false,
+      redirectUri,
+      error: 'Authentication required before connecting Spotify.',
+    };
+  }
 
   pendingAuthStates.set(state, {
     codeVerifier,
@@ -342,17 +343,25 @@ export async function exchangeAndroidSpotifyCallback(
     return { ok: false, error: 'Missing authorization code.' };
   }
 
+  const verifiedUid = getOwnerKeyFromRequest(req);
+  if (!verifiedUid) {
+    return { ok: false, error: 'Authentication required.' };
+  }
+
   if (state && pendingAuthStates.has(state)) {
     const pending = pendingAuthStates.get(state)!;
     pendingAuthStates.delete(state);
     if (pending.expiresAt <= Date.now()) {
       return { ok: false, error: 'Spotify OAuth state expired.' };
     }
+    if (pending.ownerKey !== verifiedUid) {
+      return { ok: false, error: 'Spotify OAuth state does not match authenticated user.' };
+    }
     return exchangeSpotifyAuthorizationCode({
       code,
       codeVerifier: pending.codeVerifier,
       redirectUri: pending.redirectUri,
-      ownerKey: getOwnerKeyFromRequest(req) || pending.ownerKey,
+      ownerKey: verifiedUid,
       origin: pending.origin,
     });
   }
@@ -367,7 +376,7 @@ export async function exchangeAndroidSpotifyCallback(
     code,
     codeVerifier,
     redirectUri,
-    ownerKey: getOwnerKeyFromRequest(req),
+    ownerKey: verifiedUid,
   });
 }
 
@@ -420,7 +429,7 @@ export async function getSpotifySessionState(
   if (!session) return { session: null, expired: false };
 
   const reqOwner = getOwnerKeyFromRequest(req);
-  if (session.ownerKey !== reqOwner) {
+  if (!reqOwner || session.ownerKey !== reqOwner) {
     return { session: null, expired: false };
   }
 
@@ -481,10 +490,12 @@ export async function getSpotifyConnectionStatus(req: Request): Promise<SpotifyC
 }
 
 export function disconnectSpotifySession(req: Request): void {
+  const reqOwner = getOwnerKeyFromRequest(req);
+  if (!reqOwner) return;
   const sid = extractSpotifySessionId(req);
   if (!sid) return;
   const session = spotifySessions.get(sid);
-  if (!session || session.ownerKey === getOwnerKeyFromRequest(req)) {
+  if (session && session.ownerKey === reqOwner) {
     spotifySessions.delete(sid);
   }
 }

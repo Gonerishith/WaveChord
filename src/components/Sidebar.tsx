@@ -115,9 +115,11 @@ export const Sidebar: React.FC = () => {
             )}
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-                {user.displayName || user.email?.split('@')[0]}
+                {user.displayName || 'WaveChord Account'}
               </p>
-              <p className="text-[11px] text-zinc-500 truncate">Synced Account</p>
+              <p className="text-[11px] text-zinc-500 truncate">
+                {user.email || 'Google Account'}
+              </p>
             </div>
           </button>
         ) : (
@@ -127,7 +129,7 @@ export const Sidebar: React.FC = () => {
             className="w-full flex items-center justify-center gap-2 rounded-xl wc-card-surface px-3 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-200 hover:bg-zinc-900/[0.06] dark:hover:bg-white/[0.09] transition-colors"
           >
             <LogIn className="w-3.5 h-3.5" />
-            Sign In / Sync
+            Sign in with Google
           </button>
         )}
       </div>

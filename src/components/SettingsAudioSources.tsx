@@ -1,25 +1,32 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
-  FolderOpen,
-  Globe,
+  ArrowDownCircle,
+  ChevronRight,
+  Cloud,
+  CloudOff,
+  Disc3,
   HardDrive,
-  Music2,
+  Menu,
+  PlayCircle,
   Plus,
-  RefreshCw,
-  RotateCcw,
+  Puzzle,
   Server,
-  Trash2,
+  SlidersHorizontal,
+  Waves,
 } from 'lucide-react';
+import { Reorder, useDragControls } from 'motion/react';
 import { useWaveChord } from '../context/WaveChordContext';
-import type { AudioSourceDescriptor } from '../types/music';
-import { AddAddonModal } from './AddAddonModal';
-import { SpotifyBrandIcon, YouTubeMusicBrandIcon } from './BrandIcons';
+import { triggerHaptic } from '../lib/haptics';
+import type {
+  AudioSourceDescriptor,
+  CustomAddonConfig,
+  SmbSourceConfig,
+  WebDavSourceConfig,
+} from '../types/music';
+import { AddAddonModal, type SourceModalKind } from './AddAddonModal';
 import {
   SettingsGroup,
   SettingsPageShell,
-  SettingsRow,
   SettingsSectionTitle,
   SettingsSwitch,
 } from './settings/SettingsPrimitives';
@@ -29,54 +36,281 @@ interface SettingsAudioSourcesProps {
 }
 
 const getSourceMonochromeIcon = (source: AudioSourceDescriptor) => {
-  if (source.id === 'spotify') return <SpotifyBrandIcon className="w-5 h-5" />;
-  if (source.id === 'youtube_music') return <YouTubeMusicBrandIcon className="w-5 h-5" />;
-  if (source.type === 'local' || source.id === 'local') return <HardDrive className="w-5 h-5" />;
-  if (source.type === 'webdav') return <FolderOpen className="w-5 h-5" />;
-  if (source.type === 'addon') return <Server className="w-5 h-5" />;
-  if (source.id === 'saavn') return <Globe className="w-5 h-5" />;
-  return <Music2 className="w-5 h-5" />;
+  if (source.iconUrl) {
+    return (
+      <img
+        src={source.iconUrl}
+        alt=""
+        className="w-5 h-5 rounded-[5px] object-cover grayscale contrast-125"
+        loading="lazy"
+      />
+    );
+  }
+  if (source.id === 'youtube_music') return <PlayCircle className="w-5 h-5 stroke-[1.9]" />;
+  if (source.id === 'saavn') {
+    return (
+      <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round">
+        <path d="M4 10v4" />
+        <path d="M8 7v10" />
+        <path d="M12 4v16" />
+        <path d="M16 7v10" />
+        <path d="M20 10v4" />
+      </svg>
+    );
+  }
+  if (source.id === 'audius') return <Waves className="w-5 h-5 stroke-[1.9]" />;
+  if (source.id === 'jamendo') return <Disc3 className="w-5 h-5 stroke-[1.9]" />;
+  if (source.type === 'local' || source.id === 'local') return <HardDrive className="w-5 h-5 stroke-[1.9]" />;
+  if (source.type === 'webdav') return <Cloud className="w-5 h-5 stroke-[1.9]" />;
+  if (source.type === 'smb') return <Server className="w-5 h-5 stroke-[1.9]" />;
+  return <Puzzle className="w-5 h-5 stroke-[1.9]" />;
+};
+
+interface SortableSourceRowProps {
+  source: AudioSourceDescriptor;
+  indexNumber: number;
+  isDisabled: boolean;
+  onToggle: (source: AudioSourceDescriptor) => void;
+  onOpenDetails: (source: AudioSourceDescriptor) => void;
+  onMoveStep: (id: string, delta: -1 | 1) => void;
+  totalReorderable: number;
+}
+
+const SortableSourceRow: React.FC<SortableSourceRowProps> = ({
+  source,
+  indexNumber,
+  isDisabled,
+  onToggle,
+  onOpenDetails,
+  onMoveStep,
+  totalReorderable,
+}) => {
+  const dragControls = useDragControls();
+  const isErrorHealth =
+    !isDisabled &&
+    (source.health === 'unavailable' ||
+      source.health === 'invalid_manifest' ||
+      source.health === 'auth_required' ||
+      source.health === 'unsupported_format');
+
+  const isClickable =
+    source.type === 'addon' ||
+    source.type === 'webdav' ||
+    source.type === 'smb' ||
+    source.id === 'local' ||
+    Boolean(source.settingsSchema?.length);
+
+  const primaryMetaLine = (() => {
+    if (source.id === 'saavn') {
+      return 'May match the wrong version of a song. Enable at your own risk.';
+    }
+    if (source.type === 'local') {
+      return source.healthMessage || source.description;
+    }
+    if (source.type === 'addon') {
+      return source.capabilities?.supportsLossless
+        ? 'Lossless'
+        : source.capabilities?.maxQualityLabel || 'Audio';
+    }
+    if (source.type === 'webdav' || source.type === 'smb') {
+      return source.baseUrl || source.description;
+    }
+    return source.capabilities?.maxQualityLabel || source.description;
+  })();
+
+  const showDownloadBadge =
+    source.type === 'addon' ||
+    source.type === 'webdav' ||
+    source.type === 'smb' ||
+    source.id === 'audius' ||
+    source.id === 'jamendo';
+
+  return (
+    <Reorder.Item
+      value={source.id}
+      dragListener={false}
+      dragControls={dragControls}
+      as="div"
+      className="relative bg-[#f1f0f5] dark:bg-[#141417]"
+    >
+      <div className="px-4 py-3.5 flex items-center gap-3">
+        {/* Priority Index */}
+        <span className="w-5 text-center text-[14px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0">
+          {indexNumber}
+        </span>
+
+        {/* Monochrome Source Icon */}
+        <span
+          className={`w-6 h-6 flex items-center justify-center shrink-0 ${
+            isDisabled
+              ? 'text-zinc-400 dark:text-zinc-500'
+              : 'text-zinc-950 dark:text-zinc-100'
+          }`}
+        >
+          {getSourceMonochromeIcon(source)}
+        </span>
+
+        {/* Source Title, Quality/Settings, Live Health Error & Download Permission */}
+        <button
+          type="button"
+          disabled={!isClickable}
+          onClick={() => isClickable && onOpenDetails(source)}
+          className={`min-w-0 flex-1 text-left ${isClickable ? 'cursor-pointer' : 'cursor-default'}`}
+        >
+          <p
+            className={`text-[15.5px] font-medium leading-snug truncate ${
+              isDisabled
+                ? 'text-zinc-400 dark:text-zinc-500'
+                : 'text-zinc-950 dark:text-zinc-100'
+            }`}
+          >
+            {source.name}
+          </p>
+
+          {/* Subtitle / Capability / Settings link */}
+          {source.type === 'addon' ? (
+            <div className="mt-0.5 flex items-center gap-1 text-[12.5px] text-zinc-600 dark:text-zinc-400">
+              <SlidersHorizontal className="w-3 h-3 shrink-0" />
+              <span className="truncate">{primaryMetaLine}</span>
+              <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-65" />
+            </div>
+          ) : (
+            <p className="mt-0.5 text-[12.5px] leading-snug text-zinc-500 dark:text-zinc-400">
+              {primaryMetaLine}
+            </p>
+          )}
+
+          {/* Genuine Error Line */}
+          {isErrorHealth && source.healthMessage && (
+            <p className="mt-0.5 text-[12.5px] leading-snug text-rose-700 dark:text-rose-400">
+              {source.healthMessage}
+            </p>
+          )}
+
+          {/* Genuine Download Permission Status */}
+          {showDownloadBadge && (
+            <p className="mt-0.5 flex items-center gap-1 text-[12px] text-zinc-500 dark:text-zinc-400">
+              {source.capabilities?.supportsDownloads ? (
+                <>
+                  <ArrowDownCircle className="w-3 h-3 shrink-0" />
+                  <span>Downloads allowed</span>
+                </>
+              ) : (
+                <>
+                  <CloudOff className="w-3 h-3 shrink-0" />
+                  <span>Streaming only</span>
+                </>
+              )}
+            </p>
+          )}
+        </button>
+
+        {/* Green Toggle & 3-bar Drag Handle */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <SettingsSwitch
+            checked={!isDisabled}
+            onChange={() => onToggle(source)}
+            label={`Enable ${source.name}`}
+          />
+          <button
+            type="button"
+            onPointerDown={(e) => {
+              triggerHaptic('selection');
+              dragControls.start(e);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'ArrowUp' && indexNumber > 1) {
+                e.preventDefault();
+                onMoveStep(source.id, -1);
+              } else if (e.key === 'ArrowDown' && indexNumber < totalReorderable) {
+                e.preventDefault();
+                onMoveStep(source.id, 1);
+              }
+            }}
+            aria-label={`Reorder ${source.name}. Use arrow keys or drag.`}
+            className="w-8 h-9 flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-200 cursor-grab active:cursor-grabbing touch-none"
+          >
+            <Menu className="w-4.5 h-4.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Inset Hairline Divider aligned with source name column */}
+      <div className="ml-[60px] mr-4 border-t border-black/[0.07] dark:border-white/[0.07]" />
+    </Reorder.Item>
+  );
 };
 
 export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBack }) => {
   const {
     audioSources,
-    audioSourcesLoading,
-    refreshAudioSources,
     preferences,
     updatePreferences,
-    removeCustomAddon,
-    removeWebDavSource,
     restoreDefaultAudioSourceOrder,
     setActiveSection,
-    setSettingsSubView,
-    spotifyStatus,
-    ytMusicStatus,
-    pushToast,
   } = useWaveChord();
 
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalKind, setModalKind] = useState<SourceModalKind>('addon');
+  const [editingAddon, setEditingAddon] = useState<CustomAddonConfig | null>(null);
+  const [editingWebDav, setEditingWebDav] = useState<WebDavSourceConfig | null>(null);
+  const [editingSmb, setEditingSmb] = useState<SmbSourceConfig | null>(null);
 
   const disabledSet = useMemo(
     () => new Set(preferences.disabledAudioSources || []),
     [preferences.disabledAudioSources]
   );
 
-  const orderedIds = useMemo(
-    () => audioSources.map((s) => s.id),
+  const reorderableSources = useMemo(
+    () => audioSources.filter((s) => s.id !== 'youtube_music'),
+    [audioSources]
+  );
+  const youtubeSource = useMemo(
+    () => audioSources.find((s) => s.id === 'youtube_music') || null,
     [audioSources]
   );
 
-  const moveSource = async (id: string, direction: -1 | 1) => {
-    const idx = orderedIds.indexOf(id);
-    if (idx === -1) return;
-    const targetIdx = idx + direction;
-    if (targetIdx < 0 || targetIdx >= orderedIds.length) return;
-    const nextOrder = [...orderedIds];
-    const [moved] = nextOrder.splice(idx, 1);
-    nextOrder.splice(targetIdx, 0, moved);
-    await updatePreferences({ audioSourceOrder: nextOrder });
+  const [localOrderIds, setLocalOrderIds] = useState<string[]>(() =>
+    reorderableSources.map((s) => s.id)
+  );
+
+  useEffect(() => {
+    setLocalOrderIds(reorderableSources.map((s) => s.id));
+  }, [reorderableSources]);
+
+  const orderedReorderableSources = useMemo(() => {
+    const map = new Map(reorderableSources.map((s) => [s.id, s]));
+    const list: AudioSourceDescriptor[] = [];
+    for (const id of localOrderIds) {
+      const s = map.get(id);
+      if (s) list.push(s);
+    }
+    for (const s of reorderableSources) {
+      if (!localOrderIds.includes(s.id)) list.push(s);
+    }
+    return list;
+  }, [reorderableSources, localOrderIds]);
+
+  const toleranceSec = useMemo(() => {
+    const raw = Number(preferences.trackLengthToleranceSec);
+    return Number.isFinite(raw) && raw >= 1 && raw <= 15 ? Math.round(raw) : 5;
+  }, [preferences.trackLengthToleranceSec]);
+
+  const handleReorder = (nextIds: string[]) => {
+    setLocalOrderIds(nextIds);
+    const fullOrder = [...nextIds, 'youtube_music'];
+    void updatePreferences({ audioSourceOrder: fullOrder });
+  };
+
+  const handleMoveStep = (id: string, delta: -1 | 1) => {
+    const idx = localOrderIds.indexOf(id);
+    const nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= localOrderIds.length) return;
+    const copy = [...localOrderIds];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, moved);
+    triggerHaptic('selection');
+    handleReorder(copy);
   };
 
   const toggleSourceEnabled = async (source: AudioSourceDescriptor) => {
@@ -89,235 +323,263 @@ export const SettingsAudioSources: React.FC<SettingsAudioSourcesProps> = ({ onBa
     await updatePreferences({ disabledAudioSources: Array.from(current) });
   };
 
-  const updateSourceConfigField = async (sourceId: string, key: string, value: string | boolean) => {
-    const existing = preferences.sourceConfigs || {};
-    const prevObj = existing[sourceId] || {};
-    await updatePreferences({
-      sourceConfigs: {
-        ...existing,
-        [sourceId]: {
-          ...prevObj,
-          [key]: value,
-        },
-      },
-    });
+  const openModal = (
+    kind: SourceModalKind,
+    opts?: {
+      addon?: CustomAddonConfig | null;
+      webdav?: WebDavSourceConfig | null;
+      smb?: SmbSourceConfig | null;
+    }
+  ) => {
+    setModalKind(kind);
+    setEditingAddon(opts?.addon || null);
+    setEditingWebDav(opts?.webdav || null);
+    setEditingSmb(opts?.smb || null);
+    setModalOpen(true);
   };
 
-  const handleDeleteSource = async (source: AudioSourceDescriptor) => {
+  const handleOpenSourceDetails = (source: AudioSourceDescriptor) => {
+    if (source.id === 'local') {
+      setActiveSection('local');
+      return;
+    }
+    if (source.type === 'addon') {
+      const cfg = (preferences.customAudioAddons || []).find((a) => a.id === source.id) || null;
+      openModal('addon', { addon: cfg });
+      return;
+    }
     if (source.type === 'webdav') {
-      await removeWebDavSource(source.id);
-    } else if (source.type === 'addon') {
-      await removeCustomAddon(source.id);
+      const cfg = (preferences.webdavSources || []).find((w) => w.id === source.id) || null;
+      openModal('webdav', { webdav: cfg });
+      return;
     }
-    setExpandedId(null);
+    if (source.type === 'smb') {
+      const cfg = (preferences.smbSources || []).find((s) => s.id === source.id) || null;
+      openModal('smb', { smb: cfg });
+    }
   };
 
-  const getCompactSubtitle = (source: AudioSourceDescriptor, isDisabled: boolean): string => {
-    if (isDisabled) return 'Disabled';
-    if (source.id === 'spotify') {
-      if (spotifyStatus?.connected) {
-        return spotifyStatus.isPremium ? 'Connected · Premium audio' : 'Connected · Free metadata';
-      }
-      return spotifyStatus?.configured === false ? 'OAuth not configured' : 'Not connected';
-    }
-    if (source.id === 'youtube_music') {
-      return ytMusicStatus?.connected
-        ? `Connected · ${ytMusicStatus.activeProfile?.name || 'Personal'}`
-        : 'Public catalog · Sign in in Accounts for library';
-    }
-    if (source.health === 'connected') {
-      return source.capabilities?.maxQualityLabel
-        ? `Active · ${source.capabilities.maxQualityLabel}`
-        : 'Active';
-    }
-    if (source.health === 'auth_required') return 'Sign-in required';
-    return source.healthMessage || 'Unavailable';
-  };
+  const webdavSaved = preferences.webdavSources || [];
+  const smbSaved = preferences.smbSources || [];
+  const sliderPct = ((toleranceSec - 1) / 14) * 100;
 
   return (
-    <SettingsPageShell
-      title="Audio sources"
-      subtitle="Playback resolves top to bottom across enabled sources."
-      onBack={onBack}
-      rightSlot={
-        <div className="flex items-center gap-2">
+    <SettingsPageShell title="Sources" onBack={onBack} childrenSpacingClassName="space-y-6">
+      {/* Main Priority Sources Section */}
+      <div>
+        <SettingsSectionTitle>Sources, tried in this order</SettingsSectionTitle>
+
+        <div className="rounded-[20px] bg-[#f1f0f5] dark:bg-[#141417] border border-black/[0.06] dark:border-white/[0.06] overflow-hidden">
+          <Reorder.Group
+            axis="y"
+            values={localOrderIds}
+            onReorder={handleReorder}
+            as="div"
+          >
+            {orderedReorderableSources.map((source, idx) => (
+              <SortableSourceRow
+                key={source.id}
+                source={source}
+                indexNumber={idx + 1}
+                isDisabled={disabledSet.has(source.id) || !source.enabled}
+                onToggle={toggleSourceEnabled}
+                onOpenDetails={handleOpenSourceDetails}
+                onMoveStep={handleMoveStep}
+                totalReorderable={orderedReorderableSources.length}
+              />
+            ))}
+          </Reorder.Group>
+
+          {/* Pinned YouTube Music Fallback Row */}
+          <div className="px-4 py-3.5 flex items-center gap-3">
+            <span className="w-5 text-center text-[14px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0">
+              {orderedReorderableSources.length + 1}
+            </span>
+            <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100">
+              <PlayCircle className="w-5 h-5 stroke-[1.9]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 leading-snug">
+                {youtubeSource?.name || 'YouTube Music'}
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                Lossy · Full catalogue · Radio
+              </p>
+            </div>
+            <span className="text-[14px] text-zinc-500 dark:text-zinc-400 shrink-0">
+              Always on
+            </span>
+          </div>
+
+          <div className="ml-[60px] mr-4 border-t border-black/[0.07] dark:border-white/[0.07]" />
+
+          {/* Inline Add an addon Row */}
           <button
             type="button"
-            onClick={() => refreshAudioSources(true)}
-            disabled={audioSourcesLoading}
-            aria-label="Refresh sources"
-            className="w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white"
+            onClick={() => openModal('addon')}
+            className="w-full px-4 py-3.5 flex items-center gap-3 text-left hover:bg-black/[0.04] active:bg-black/[0.07] dark:hover:bg-white/[0.04] dark:active:bg-white/[0.07] transition-colors"
           >
-            <RefreshCw className={`w-4 h-4 ${audioSourcesLoading ? 'animate-spin' : ''}`} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddModalOpen(true)}
-            aria-label="Add audio source"
-            className="h-11 px-4 rounded-full wc-floating-glass-btn flex items-center gap-1.5 text-[13px] font-semibold text-zinc-900 dark:text-white"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Add</span>
+            <span className="w-5 shrink-0" />
+            <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100">
+              <Plus className="w-5 h-5 stroke-[2]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 leading-snug">
+                Add an addon
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                Point WaveChord at an addon server you host or were given a link to
+              </p>
+            </div>
           </button>
         </div>
-      }
-    >
-      <div>
-        <SettingsSectionTitle>Priority order</SettingsSectionTitle>
-        <SettingsGroup>
-          {audioSources.map((source, idx) => {
-            const isDisabled = disabledSet.has(source.id) || !source.enabled;
-            const isExpanded = expandedId === source.id;
-            const srcCfg = (preferences.sourceConfigs || {})[source.id] || {};
-            const dotColor = isDisabled
-              ? 'bg-zinc-400 dark:bg-zinc-600'
-              : source.health === 'connected'
-              ? 'bg-[#1ed760]'
-              : source.health === 'auth_required' || source.health === 'checking'
-              ? 'bg-zinc-400'
-              : 'bg-rose-400';
 
-            return (
-              <div key={source.id}>
-                <div className="px-4 py-3.5 flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setExpandedId(isExpanded ? null : source.id)}
-                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                  >
-                    <span className="w-5 h-5 flex items-center justify-center text-zinc-600 dark:text-zinc-300 shrink-0">
-                      {getSourceMonochromeIcon(source)}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
-                        <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100 truncate">
-                          {source.name}
-                        </p>
-                      </div>
-                      <p className="mt-0.5 text-[12.5px] text-zinc-600 dark:text-zinc-400 truncate">
-                        {getCompactSubtitle(source, isDisabled)}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={idx === 0}
-                      onClick={() => moveSource(source.id, -1)}
-                      aria-label={`Move ${source.name} up`}
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-950 hover:bg-black/[0.05] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.06] disabled:opacity-25 transition-colors"
-                    >
-                      <ChevronUp className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === audioSources.length - 1}
-                      onClick={() => moveSource(source.id, 1)}
-                      aria-label={`Move ${source.name} down`}
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-zinc-950 hover:bg-black/[0.05] dark:text-zinc-400 dark:hover:text-white dark:hover:bg-white/[0.06] disabled:opacity-25 transition-colors"
-                    >
-                      <ChevronDown className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <SettingsSwitch
-                    checked={!isDisabled}
-                    onChange={() => toggleSourceEnabled(source)}
-                    label={`Enable ${source.name}`}
-                  />
-                </div>
-
-                {isExpanded && (
-                  <div className="px-4 py-3.5 bg-black/[0.03] dark:bg-black/30 border-t border-black/[0.06] dark:border-white/[0.06] space-y-3">
-                    {source.id === 'local' && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[12.5px] text-zinc-600 dark:text-zinc-400">
-                          Manage local audio files in device storage
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setActiveSection('local')}
-                          className="px-3 py-1.5 rounded-lg bg-black/[0.06] text-[12px] font-medium text-zinc-900 hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
-                        >
-                          Open local files
-                        </button>
-                      </div>
-                    )}
-
-                    {(source.id === 'spotify' || source.id === 'youtube_music') && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[12.5px] text-zinc-600 dark:text-zinc-400">
-                          Account authentication is managed in Account & integrations
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setSettingsSubView('accountIntegrations')}
-                          className="px-3 py-1.5 rounded-lg bg-black/[0.06] text-[12px] font-medium text-zinc-900 hover:bg-black/[0.1] dark:bg-white/[0.08] dark:text-white dark:hover:bg-white/[0.14]"
-                        >
-                          Manage account
-                        </button>
-                      </div>
-                    )}
-
-                    {(source.id === 'audius' || source.id === 'jamendo' || source.id === 'saavn') && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                        <label className="block">
-                          <span className="text-[11px] uppercase tracking-wider text-zinc-500">
-                            Quality preference
-                          </span>
-                          <select
-                            value={String(srcCfg.preferredBitrate || 'best')}
-                            onChange={(e) =>
-                              updateSourceConfigField(source.id, 'preferredBitrate', e.target.value)
-                            }
-                            className="mt-1 w-full rounded-xl bg-white dark:bg-black/60 border border-black/[0.1] dark:border-white/[0.08] px-3 py-2 text-[13px] text-zinc-950 dark:text-white focus:outline-none"
-                          >
-                            <option value="best">Highest available</option>
-                            <option value="320">320 kbps</option>
-                            <option value="160">160 kbps</option>
-                          </select>
-                        </label>
-                      </div>
-                    )}
-
-                    {(source.type === 'addon' || source.type === 'webdav') && (
-                      <div className="flex items-center justify-between gap-3">
-                        <span className="text-[12.5px] text-zinc-600 dark:text-zinc-400 truncate">
-                          {source.baseUrl || source.description}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteSource(source)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[12px] font-medium hover:bg-rose-500/25"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Remove</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-        </SettingsGroup>
+        <p className="mt-2.5 px-1 text-[13px] leading-[1.4] text-zinc-500 dark:text-zinc-400">
+          If a source does not have a track or cannot be reached, WaveChord tries the next one.
+          Sources above YouTube can replace its recording when they return a better version.
+        </p>
       </div>
 
-      <SettingsGroup>
-        <SettingsRow
-          icon={<RotateCcw className="w-4 h-4" />}
-          title="Reset default priority"
-          subtitle="Restore built-in source order and enable all sources"
-          onClick={async () => {
-            await restoreDefaultAudioSourceOrder();
-            pushToast('Default source order restored.', 'success');
-          }}
-        />
-      </SettingsGroup>
+      {/* WEBDAV Section */}
+      <div>
+        <SettingsSectionTitle>WebDAV</SettingsSectionTitle>
+        <SettingsGroup className="bg-[#f1f0f5] dark:bg-[#141417]">
+          <button
+            type="button"
+            onClick={() => openModal('webdav', { webdav: webdavSaved[0] || null })}
+            className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left hover:bg-black/[0.04] active:bg-black/[0.07] dark:hover:bg-white/[0.04] dark:active:bg-white/[0.07] transition-colors"
+          >
+            <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100">
+              <Cloud className="w-5 h-5 stroke-[1.9]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 leading-snug">
+                WebDAV
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug truncate">
+                {webdavSaved.length > 0
+                  ? `${webdavSaved[0].baseUrl}`
+                  : 'Connect a server under Sources'}
+              </p>
+            </div>
+            <ChevronRight className="w-4.5 h-4.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+          </button>
+        </SettingsGroup>
+        <p className="mt-2.5 px-1 text-[13px] leading-[1.4] text-zinc-500 dark:text-zinc-400">
+          Point WaveChord at a WebDAV music folder — your Nextcloud Music directory or any server
+          speaking WebDAV.
+        </p>
+      </div>
 
-      <AddAddonModal isOpen={addModalOpen} onClose={() => setAddModalOpen(false)} />
+      {/* SMB Section */}
+      <div>
+        <SettingsSectionTitle>SMB</SettingsSectionTitle>
+        <SettingsGroup className="bg-[#f1f0f5] dark:bg-[#141417]">
+          <button
+            type="button"
+            onClick={() => openModal('smb', { smb: smbSaved[0] || null })}
+            className="w-full flex items-center gap-3.5 px-4 py-3.5 text-left hover:bg-black/[0.04] active:bg-black/[0.07] dark:hover:bg-white/[0.04] dark:active:bg-white/[0.07] transition-colors"
+          >
+            <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100">
+              <Server className="w-5 h-5 stroke-[1.9]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 leading-snug">
+                SMB
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug truncate">
+                {smbSaved.length > 0
+                  ? `${smbSaved[0].host}/${smbSaved[0].shareName}`
+                  : 'Connect a share under Sources'}
+              </p>
+            </div>
+            <ChevronRight className="w-4.5 h-4.5 text-zinc-400 dark:text-zinc-500 shrink-0" />
+          </button>
+        </SettingsGroup>
+        <p className="mt-2.5 px-1 text-[13px] leading-[1.4] text-zinc-500 dark:text-zinc-400">
+          Point WaveChord at a shared music folder — a NAS or Windows share speaking SMB.
+        </p>
+      </div>
+
+      {/* SOURCE MATCHING Section */}
+      <div>
+        <SettingsSectionTitle>Source matching</SettingsSectionTitle>
+        <div className="rounded-[20px] bg-[#f1f0f5] dark:bg-[#141417] border border-black/[0.06] dark:border-white/[0.06] p-4 space-y-4">
+          <div className="flex items-start gap-3.5">
+            <span className="w-6 h-6 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100 mt-0.5">
+              <SlidersHorizontal className="w-5 h-5 stroke-[1.9]" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 leading-snug">
+                Track length tolerance
+              </p>
+              <p className="mt-0.5 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                Maximum duration difference allowed for a replacement stream
+              </p>
+            </div>
+            <span className="text-[15px] font-medium tabular-nums text-zinc-500 dark:text-zinc-400 shrink-0 pl-2">
+              {toleranceSec} s
+            </span>
+          </div>
+
+          {/* Chunky segmented iOS-style bar slider */}
+          <div className="relative h-12 flex items-center select-none pl-9">
+            <div className="relative w-full h-9 flex items-center">
+              {/* Left Filled Bar */}
+              <div
+                className="h-8 rounded-[10px] bg-zinc-900 dark:bg-white transition-[width] duration-75"
+                style={{ width: sliderPct > 0 ? `max(0px, calc(${sliderPct}% - 6px))` : '0px' }}
+              />
+              {/* Vertical Pill Thumb */}
+              <div
+                className="mx-1.5 w-[4.5px] h-11 rounded-full bg-zinc-900 dark:bg-white shrink-0 shadow-[0_0_0_2px_rgba(241,240,245,0.9)] dark:shadow-[0_0_0_2px_rgba(20,20,23,0.9)]"
+              />
+              {/* Right Recessed Track */}
+              <div
+                className="h-8 flex-1 rounded-[10px] bg-black/[0.06] dark:bg-white/[0.1]"
+              />
+              <input
+                type="range"
+                min={1}
+                max={15}
+                step={1}
+                value={toleranceSec}
+                aria-label="Track length tolerance in seconds"
+                onChange={(e) => {
+                  const next = Math.max(1, Math.min(15, Number(e.target.value) || 5));
+                  triggerHaptic('selection');
+                  void updatePreferences({ trackLengthToleranceSec: next });
+                }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
+        <p className="mt-2.5 px-1 text-[13px] leading-[1.4] text-zinc-500 dark:text-zinc-400">
+          A larger tolerance accepts more source matches; a smaller tolerance is stricter. The default
+          is 5 seconds.
+        </p>
+      </div>
+
+      {/* Subtle Footer Reset Action */}
+      <div className="pt-1 pb-2 flex justify-center">
+        <button
+          type="button"
+          onClick={() => void restoreDefaultAudioSourceOrder()}
+          className="text-[13px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors px-3 py-2"
+        >
+          Reset default source order
+        </button>
+      </div>
+
+      <AddAddonModal
+        isOpen={modalOpen}
+        mode={modalKind}
+        editingAddon={editingAddon}
+        editingWebDav={editingWebDav}
+        editingSmb={editingSmb}
+        onClose={() => setModalOpen(false)}
+      />
     </SettingsPageShell>
   );
 };

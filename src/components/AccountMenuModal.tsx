@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Check, Plus, Settings, User, UserCog } from 'lucide-react';
+import { Check, LogOut, Plus, Settings, User, UserCog } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
@@ -15,6 +15,7 @@ export const AccountMenuModal: React.FC = () => {
     ytMusicStatus,
     startYtMusicSignIn,
     selectYtMusicProfile,
+    logout,
     preferences,
   } = useWaveChord();
 
@@ -31,18 +32,18 @@ export const AccountMenuModal: React.FC = () => {
   }, [accountMenuOpen, setAccountMenuOpen]);
 
   const activeProfile = ytMusicStatus?.activeProfile;
-  const fallbackEmailPrefix = user?.email ? user.email.split('@')[0] : 'guest';
+  const fallbackEmailPrefix = user?.email ? user.email.split('@')[0] : 'ytm';
 
   const accountName =
     activeProfile?.name ||
     preferences.activeAccountName ||
     user?.displayName ||
-    'Guest Listener';
+    'YouTube Music Listener';
 
   const rawHandle =
     activeProfile?.handle ||
     preferences.activeAccountHandle ||
-    (user ? `@${fallbackEmailPrefix}` : '@local');
+    (user ? `@${fallbackEmailPrefix}` : '@youtubemusic');
 
   const accountHandle = rawHandle.startsWith('@') ? rawHandle : `@${rawHandle}`;
   const avatarUrl = activeProfile?.avatarUrl || user?.photoURL || '';
@@ -177,7 +178,7 @@ export const AccountMenuModal: React.FC = () => {
               )}
             </div>
 
-            {/* Action rows matching reference */}
+            {/* Action rows matching reference + Sign out */}
             <div className="px-2.5 pt-1 pb-3 space-y-0.5">
               <button
                 type="button"
@@ -228,6 +229,21 @@ export const AccountMenuModal: React.FC = () => {
                   <Settings className="w-[20px] h-[20px] text-zinc-950 dark:text-zinc-100" strokeWidth={1.85} />
                 </span>
                 <span>Settings</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('medium');
+                  setAccountMenuOpen(false);
+                  void logout();
+                }}
+                className="w-full flex items-center gap-4 px-3.5 py-3 rounded-2xl text-[15.5px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 active:bg-rose-500/15 transition-colors text-left"
+              >
+                <span className="w-7 flex items-center justify-center shrink-0">
+                  <LogOut className="w-[20px] h-[20px]" strokeWidth={1.85} />
+                </span>
+                <span>Sign out</span>
               </button>
             </div>
           </motion.div>

@@ -195,11 +195,12 @@ function renderPopupCallbackHtml(params: {
 // ---------------------------------------------------------------------------
 
 function getListenBrainzSession(req: Request): ListenBrainzSessionRecord | null {
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) return null;
   const sid = parseCookieValue(req, LB_SESSION_COOKIE);
   if (!sid) return null;
   const session = lbSessions.get(sid);
   if (!session) return null;
-  const ownerKey = getOwnerKeyFromRequest(req);
   if (session.ownerKey !== ownerKey) return null;
   return session;
 }
@@ -253,14 +254,28 @@ export async function connectListenBrainzSession(
     };
   }
 
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return {
+      ok: false,
+      valid: false,
+      message: 'Authentication required before connecting ListenBrainz.',
+    };
+  }
+
   const existingSid = parseCookieValue(req, LB_SESSION_COOKIE);
-  if (existingSid) lbSessions.delete(existingSid);
+  if (existingSid) {
+    const existing = lbSessions.get(existingSid);
+    if (existing && existing.ownerKey === ownerKey) {
+      lbSessions.delete(existingSid);
+    }
+  }
 
   const sessionId = crypto.randomBytes(24).toString('base64url');
   const username = String(data.user_name || 'ListenBrainz User').slice(0, 120);
   lbSessions.set(sessionId, {
     sessionId,
-    ownerKey: getOwnerKeyFromRequest(req),
+    ownerKey,
     token,
     username,
     connectedAt: Date.now(),
@@ -277,10 +292,11 @@ export async function connectListenBrainzSession(
 }
 
 export function disconnectListenBrainzSession(req: Request, res: Response): void {
+  const ownerKey = getOwnerKeyFromRequest(req);
   const sid = parseCookieValue(req, LB_SESSION_COOKIE);
-  if (sid) {
+  if (sid && ownerKey) {
     const session = lbSessions.get(sid);
-    if (!session || session.ownerKey === getOwnerKeyFromRequest(req)) {
+    if (session && session.ownerKey === ownerKey) {
       lbSessions.delete(sid);
     }
   }
@@ -401,11 +417,13 @@ function buildLastFmApiSig(params: Record<string, string>, secret: string): stri
 }
 
 function getLastFmSession(req: Request): LastFmSessionRecord | null {
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) return null;
   const sid = parseCookieValue(req, LFM_SESSION_COOKIE);
   if (!sid) return null;
   const session = lastFmSessions.get(sid);
   if (!session) return null;
-  if (session.ownerKey !== getOwnerKeyFromRequest(req)) return null;
+  if (session.ownerKey !== ownerKey) return null;
   return session;
 }
 
@@ -440,11 +458,19 @@ export function createLastFmAuthUrl(
   const nonce = crypto.randomBytes(24).toString('base64url');
   const nonceHash = sha256Hex(nonce);
 
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return {
+      ok: false,
+      error: 'Authentication required before connecting Last.fm.',
+    };
+  }
+
   pendingLastFmStates.set(state, {
     state,
     nonceHash,
     origin,
-    ownerKey: getOwnerKeyFromRequest(req),
+    ownerKey,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
 
@@ -574,10 +600,11 @@ export async function handleLastFmCallback(
 }
 
 export function disconnectLastFmSession(req: Request, res: Response): void {
+  const ownerKey = getOwnerKeyFromRequest(req);
   const sid = parseCookieValue(req, LFM_SESSION_COOKIE);
-  if (sid) {
+  if (sid && ownerKey) {
     const session = lastFmSessions.get(sid);
-    if (!session || session.ownerKey === getOwnerKeyFromRequest(req)) {
+    if (session && session.ownerKey === ownerKey) {
       lastFmSessions.delete(sid);
     }
   }
@@ -685,11 +712,13 @@ export function getDiscordRedirectUri(req: Request): string {
 }
 
 function getDiscordSession(req: Request): DiscordSessionRecord | null {
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) return null;
   const sid = parseCookieValue(req, DISCORD_SESSION_COOKIE);
   if (!sid) return null;
   const session = discordSessions.get(sid);
   if (!session) return null;
-  if (session.ownerKey !== getOwnerKeyFromRequest(req)) return null;
+  if (session.ownerKey !== ownerKey) return null;
   if (session.expiresAt <= Date.now()) {
     discordSessions.delete(sid);
     return null;
@@ -732,12 +761,20 @@ export function createDiscordAuthUrl(
   const nonce = crypto.randomBytes(24).toString('base64url');
   const nonceHash = sha256Hex(nonce);
 
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return {
+      ok: false,
+      error: 'Authentication required before connecting Discord.',
+    };
+  }
+
   pendingDiscordStates.set(state, {
     state,
     nonceHash,
     redirectUri,
     origin,
-    ownerKey: getOwnerKeyFromRequest(req),
+    ownerKey,
     expiresAt: Date.now() + 10 * 60 * 1000,
   });
 
@@ -921,10 +958,11 @@ export async function handleDiscordCallback(
 }
 
 export function disconnectDiscordSession(req: Request, res: Response): void {
+  const ownerKey = getOwnerKeyFromRequest(req);
   const sid = parseCookieValue(req, DISCORD_SESSION_COOKIE);
-  if (sid) {
+  if (sid && ownerKey) {
     const session = discordSessions.get(sid);
-    if (!session || session.ownerKey === getOwnerKeyFromRequest(req)) {
+    if (session && session.ownerKey === ownerKey) {
       discordSessions.delete(sid);
     }
   }

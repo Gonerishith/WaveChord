@@ -370,6 +370,13 @@ export function createYouTubeOAuthUrl(req: Request): {
 
   const origin = getRequestOrigin(req);
   const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return {
+      ok: false,
+      mode: 'google-oauth-pkce',
+      error: 'Authentication required. Sign in with your WaveChord account first.',
+    };
+  }
 
   pendingYtmStates.set(state, {
     codeVerifier,
@@ -562,11 +569,16 @@ export async function exchangeAndroidYouTubeCallback(
     return { ok: false, error: 'Invalid Android Google OAuth PKCE exchange request.' };
   }
 
+  const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return { ok: false, error: 'Authentication required. Sign in with your WaveChord account first.' };
+  }
+
   return exchangeGoogleOAuthCode({
     code,
     codeVerifier,
     redirectUri,
-    ownerKey: getOwnerKeyFromRequest(req),
+    ownerKey,
   });
 }
 
@@ -587,6 +599,22 @@ export async function createYtmSessionFromGoogleToken(
   pruneYtmMaps();
   const accessToken = payload.accessToken.trim();
   const ownerKey = getOwnerKeyFromRequest(req);
+  if (!ownerKey) {
+    return {
+      ok: false,
+      status: {
+        connected: false,
+        expired: false,
+        googleOAuthConfigured: isGoogleOAuthConfigured(),
+        authPending: false,
+        deviceCode: null,
+        activeProfile: null,
+        availableProfiles: [],
+        supportedQualityLabel: 'High (256 kbps AAC / 160 kbps Opus)',
+        error: 'Authentication required. Sign in with your WaveChord account first.',
+      },
+    };
+  }
 
   const { profiles, apiNotice, unauthorized } = await fetchYouTubeProfilesWithToken(accessToken, {
     name: payload.displayName,
@@ -1014,7 +1042,7 @@ export async function syncYouTubeMusicLibrary(req: Request): Promise<{
     upNextResults.forEach((r, idx) => {
       if (r.status !== 'fulfilled' || r.value.length === 0) return;
       const seed = uniqueSeedTracks[idx];
-      const tracks = r.value.filter((t) => t.videoId !== seed.videoId);
+      const tracks = r.value.filter((t: Track) => t.videoId !== seed.videoId);
       if (tracks.length > 0) {
         mixes.push({
           id: sanitizeId(`ytm_personal_mix_${seed.videoId}`),

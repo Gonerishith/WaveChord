@@ -33,6 +33,7 @@ import {
   BackupRestoreSubpage,
   ContentPreferencesSubpage,
   DownloadsSubpage,
+  DownloadQualitySubpage,
   LanguageSubpage,
   LocalMusicSubpage,
   MiscSubpage,
@@ -583,6 +584,8 @@ export const SettingsView: React.FC = () => {
       return <MobileQualitySubpage onBack={goBackToMain} />;
     case 'downloads':
       return <DownloadsSubpage onBack={goBackToMain} />;
+    case 'downloadQuality':
+      return <DownloadQualitySubpage onBack={() => setSettingsSubView('downloads')} />;
     case 'playback':
       return <PlaybackSubpage onBack={goBackToMain} />;
     case 'contentPreferences':

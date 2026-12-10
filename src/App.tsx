@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { AccountMenuModal } from './components/AccountMenuModal';
 import { AppIcon } from './components/AppIcon';
 import { AddToPlaylistModal } from './components/AddToPlaylistModal';
-import { AuthModal } from './components/AuthModal';
+import { AuthModal, YouTubeMusicSignInScreen } from './components/AuthModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { MobileFloatingDock } from './components/MobileFloatingDock';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
@@ -31,6 +31,8 @@ const WaveChordShell: React.FC = () => {
     activeSection,
     currentTrack,
     user,
+    authReady,
+    ytMusicStatus,
     setAccountMenuOpen,
     toasts,
     preferences,
@@ -69,6 +71,18 @@ const WaveChordShell: React.FC = () => {
 
   const keyboardOpen = useKeyboardOpen();
   const compactChrome = useScrollDirection(activeSection, nowPlayingOpen, keyboardOpen);
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen w-full bg-white dark:bg-black text-zinc-950 dark:text-white flex items-center justify-center">
+        <div className="w-8 h-8 rounded-full border-2 border-zinc-400/30 border-t-zinc-900 dark:border-t-white animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <YouTubeMusicSignInScreen />;
+  }
 
   const renderView = () => {
     switch (activeSection) {
@@ -122,7 +136,7 @@ const WaveChordShell: React.FC = () => {
 
   return (
     <div
-      className={`min-h-screen flex transition-colors duration-200 ${
+      className={`min-h-screen flex overflow-x-clip transition-colors duration-200 ${
         isExplorePureBlack
           ? 'bg-white dark:bg-black text-zinc-950 dark:text-white'
           : 'bg-white dark:bg-black text-zinc-950 dark:text-zinc-100'
@@ -190,6 +204,7 @@ const WaveChordShell: React.FC = () => {
           <AnimatePresence mode="wait">
             <motion.div
               key={activeSection}
+              className="w-full min-w-0"
               initial={reduceMotion ? { opacity: 1 } : isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               exit={reduceMotion ? { opacity: 1 } : isExplorePureBlack ? { opacity: 0 } : { opacity: 0, y: -4 }}

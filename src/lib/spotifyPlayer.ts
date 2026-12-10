@@ -1,6 +1,7 @@
 // Official Spotify Web Playback SDK Controller (Premium accounts only).
 // Never extracts or bypasses Spotify audio streams — exclusively delegates
 // authorized playback to Spotify's official browser SDK device.
+import { getVerifiedFirebaseIdToken } from '../services/appAuthService';
 
 export interface SpotifyPlayerCallbacks {
   onTimeUpdate: (currentTimeSec: number, durationSec: number) => void;
@@ -56,6 +57,10 @@ class SpotifySdkController {
 
   private async fetchAccessToken(): Promise<string> {
     const headers: Record<string, string> = {};
+    const idToken = await getVerifiedFirebaseIdToken();
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
     if (this.sessionToken) {
       headers['x-spotify-session'] = this.sessionToken;
     }

@@ -29,6 +29,32 @@ export class TtlCache {
     this.store.set(key, { value, expiresAt: Date.now() + ttlMs });
   }
 
+  delete(key: string): boolean {
+    return this.store.delete(key);
+  }
+
+  deleteByPrefix(prefix: string): number {
+    let removed = 0;
+    for (const key of Array.from(this.store.keys())) {
+      if (key.startsWith(prefix)) {
+        this.store.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  deleteWhere(predicate: (key: string) => boolean): number {
+    let removed = 0;
+    for (const key of Array.from(this.store.keys())) {
+      if (predicate(key)) {
+        this.store.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   clear(): void {
     this.store.clear();
   }

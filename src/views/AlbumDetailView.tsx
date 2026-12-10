@@ -11,6 +11,7 @@ import type { AlbumSummary, Track } from '../types/music';
 import { extractArtworkPalette, getCachedArtworkPalette } from '../lib/colorExtract';
 import { computeAtmosphericPalette } from '../lib/blending';
 import { AtmosphericBackdrop } from '../components/AtmosphericBackdrop';
+import { canTrackAttemptOfflineDownload } from '../lib/audioMetadataExport';
 
 type AlbumDetailsData = AlbumSummary & {
   duration: number;
@@ -61,6 +62,9 @@ export const AlbumDetailView: React.FC = () => {
     isAlbumSaved,
     toggleSaveAlbum,
     navigateToArtist,
+    downloadAlbumForOffline,
+    downloadTrackForOffline,
+    offlineFiles,
     preferences,
     pushToast,
   } = useWaveChord();
@@ -988,6 +992,18 @@ export const AlbumDetailView: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setAlbumMenuOpen(false);
+                    void downloadAlbumForOffline(albumData.title, albumData.artist, sortedTracks);
+                  }}
+                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
+                >
+                  <AppIcon name="download" className="w-5 h-5 text-white/85" />
+                  <span>Download Album</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAlbumMenuOpen(false);
                     handleOpenArtist(albumData.artist);
                   }}
                   className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
@@ -1131,6 +1147,28 @@ export const AlbumDetailView: React.FC = () => {
                   <AppIcon name="add" className="w-5 h-5 text-white/85" />
                   <span>Add to Playlist</span>
                 </button>
+
+                {canTrackAttemptOfflineDownload(actionTrack) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = actionTrack;
+                      setActionTrack(null);
+                      void downloadTrackForOffline(t);
+                    }}
+                    className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
+                  >
+                    <AppIcon
+                      name={offlineFiles.some((f) => f.id === actionTrack.id) ? 'downloaded' : 'download'}
+                      className="w-5 h-5 text-white/85"
+                    />
+                    <span>
+                      {offlineFiles.some((f) => f.id === actionTrack.id)
+                        ? 'Downloaded for Offline'
+                        : 'Download Song'}
+                    </span>
+                  </button>
+                )}
 
                 <button
                   type="button"

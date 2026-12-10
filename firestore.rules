@@ -269,12 +269,12 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().ownerId == existing().ownerId
@@ -294,19 +294,19 @@ service cloud.firestore {
             'crossfadeSeconds', 'updatedAt'
           ])
         );
-      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+      allow delete: if isOwner(userId) && isValidId(userId);
 
       match /playlists/{playlistId} {
         allow get: if isOwner(userId) && isValidId(userId) && isValidId(playlistId);
         allow list: if isOwner(userId) && resource.data.ownerId == request.auth.uid;
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(playlistId)
           && isValidPlaylist(incoming(), userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && parentUserExists(userId);
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(playlistId)
           && isValidPlaylist(incoming(), userId)
@@ -319,7 +319,7 @@ service cloud.firestore {
             || incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'artwork', 'trackIds', 'tracks', 'updatedAt'])
           )
           && parentUserExists(userId);
-        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(playlistId) && parentUserExists(userId);
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(playlistId) && parentUserExists(userId);
       }
 
       match /likedTracks/{trackId} {

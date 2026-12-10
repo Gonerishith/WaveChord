@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   ArrowDown,
@@ -28,6 +29,11 @@ import { useAudioOutputDevice } from '../hooks/useAudioOutputDevice';
 
 const SPEEDS = [0.75, 1, 1.25, 1.5, 1.75, 2];
 const SLEEP_OPTIONS = [null, 5, 10, 15, 30, 45, 60, 90];
+
+function isLetterboxedYtThumb(url?: string | null): boolean {
+  if (!url) return false;
+  return /i\.ytimg\.com\/vi(?:_webp)?\/[^/]+\/(?:hqdefault|sddefault|default)\.(?:jpg|webp)/i.test(url);
+}
 
 export const NowPlayingOverlay: React.FC = () => {
   const {
@@ -157,13 +163,36 @@ export const NowPlayingOverlay: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [heroCurrReady, heroPrevArt, reduceMotion]);
 
-  // Reset multi-select when exiting queue or when queue shrinks
+  // Reset multi-select and transient sub-views when closing Now Playing
   useEffect(() => {
     if (!isQueueTabActive && !nowPlayingOpen) {
       setIsSelectingQueue(false);
       setSelectedQueueIndices([]);
     }
+    if (!nowPlayingOpen) {
+      setMobileSheet('none');
+      setLyricsFullscreen(false);
+    }
   }, [isQueueTabActive, nowPlayingOpen]);
+
+  // Lock background page scroll and clear stray horizontal offset while Now Playing is open
+  const isOverlayVisible = nowPlayingOpen && Boolean(currentTrack);
+  useEffect(() => {
+    if (!isOverlayVisible || typeof document === 'undefined') return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    if (typeof window !== 'undefined' && window.scrollX !== 0) {
+      window.scrollTo(0, window.scrollY);
+    }
+    return () => {
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+    };
+  }, [isOverlayVisible]);
 
   useEffect(() => {
     setSelectedQueueIndices((prev) => prev.filter((idx) => idx >= 0 && idx < queue.length && idx !== currentIndex));
@@ -363,7 +392,7 @@ export const NowPlayingOverlay: React.FC = () => {
     }
   };
 
-  return (
+  const overlayContent = (
     <AnimatePresence>
       {nowPlayingOpen && (
         <motion.div
@@ -373,7 +402,7 @@ export const NowPlayingOverlay: React.FC = () => {
           transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
           onTouchStart={onTouchStart}
           onTouchEnd={onTouchEnd}
-          className={`fixed inset-0 h-[100dvh] z-50 flex flex-col overflow-hidden text-white ${
+          className={`fixed inset-0 w-full h-full z-[49] flex flex-col overflow-hidden text-white ${
             reduceMotion ? '' : 'transition-colors duration-[520ms] ease-out'
           }`}
           style={{
@@ -638,7 +667,9 @@ export const NowPlayingOverlay: React.FC = () => {
                             src={heroPrevArt}
                             alt=""
                             referrerPolicy="no-referrer"
-                            className="absolute inset-0 w-full h-full object-cover opacity-100"
+                            className={`absolute inset-0 w-full h-full object-cover opacity-100 ${
+                              isLetterboxedYtThumb(heroPrevArt) ? 'scale-[1.36]' : ''
+                            }`}
                           />
                         )}
                         <img
@@ -647,6 +678,8 @@ export const NowPlayingOverlay: React.FC = () => {
                           alt={currentTrack.title}
                           referrerPolicy="no-referrer"
                           className={`absolute inset-0 w-full h-full object-cover ${
+                            isLetterboxedYtThumb(heroCurrArt) ? 'scale-[1.36]' : ''
+                          } ${
                             preferences.reduceMotion ? '' : 'transition-opacity duration-[550ms] ease-out'
                           } ${heroCurrReady ? 'opacity-100' : 'opacity-0'}`}
                         />
@@ -2178,4 +2211,7 @@ export const NowPlayingOverlay: React.FC = () => {
       )}
     </AnimatePresence>
   );
+
+  if (typeof document === 'undefined') return overlayContent;
+  return createPortal(overlayContent, document.body);
 };

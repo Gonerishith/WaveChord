@@ -12,6 +12,7 @@ import {
   Keyboard,
   Languages,
   Palette,
+  Pause,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -21,9 +22,11 @@ import {
   Upload,
   Watch,
   Wifi,
+  X,
 } from 'lucide-react';
 import { useWaveChord } from '../../context/WaveChordContext';
 import { EQ_LABELS, EQ_PRESETS } from '../../lib/audioEngine';
+import { evaluateWifiDownloadConstraint } from '../../lib/audioMetadataExport';
 import type { AccentKey, AudioQualityPreference, GlassIntensity, ThemeMode } from '../../types/music';
 import {
   SettingsGroup,
@@ -253,31 +256,300 @@ export const AudioQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
 };
 
 /* 2. Downloads */
+function formatDownloadSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  if (bytesPerSec < 1024 * 1024) return `${(bytesPerSec / 1024).toFixed(0)} KB/s`;
+  return `${(bytesPerSec / (1024 * 1024)).toFixed(1)} MB/s`;
+}
+
+function formatEta(etaSeconds: number | null): string {
+  if (etaSeconds === null || !Number.isFinite(etaSeconds) || etaSeconds < 0) return '';
+  if (etaSeconds < 1) return '<1s left';
+  if (etaSeconds < 60) return `${Math.ceil(etaSeconds)}s left`;
+  const m = Math.floor(etaSeconds / 60);
+  const s = Math.ceil(etaSeconds % 60);
+  return `${m}m ${s}s left`;
+}
+
 export const DownloadsSubpage: React.FC<SubpageProps> = ({ onBack }) => {
-  const { offlineFiles, storageStats, playTrack, removeStoredAudio, clearOfflineDownloads } =
-    useWaveChord();
+  const {
+    offlineFiles,
+    storageStats,
+    playTrack,
+    removeStoredAudio,
+    clearOfflineDownloads,
+    preferences,
+    updatePreferences,
+    setSettingsSubView,
+    downloadQueue,
+    pauseDownload,
+    resumeDownload,
+    cancelDownload,
+    retryDownload,
+    clearCompletedAndFailedDownloads,
+    offlineSubscribedPlaylistIds,
+    requestStoragePersistence,
+  } = useWaveChord();
+
+  const [confirmClearDownloads, setConfirmClearDownloads] = useState(false);
 
   const offlineBytes = offlineFiles.reduce((acc, f) => acc + (f.sizeBytes || 0), 0);
+  const quality = preferences.downloadQuality || 'lossless';
+  const qualityLabel = quality.charAt(0).toUpperCase() + quality.slice(1);
+  const qualitySubtitle =
+    quality === 'lossless'
+      ? 'Lossless FLAC/WAV when offered by source, or best available 192–320 kbps stream'
+      : quality === 'high'
+      ? 'High quality 192–320 kbps source stream (~8 MB per track)'
+      : 'Standard ~96–160 kbps compact download (~4 MB per track)';
+
+  const wifiStatus = evaluateWifiDownloadConstraint(Boolean(preferences.downloadOverWifiOnly));
+  const wifiSubtitle = !wifiStatus.apiSupported
+    ? 'Network Information API unavailable in this browser — connection type cannot be detected automatically'
+    : preferences.downloadOverWifiOnly
+    ? `Active (${wifiStatus.connectionTypeLabel}) — pauses new downloads when cellular data is detected`
+    : `Prevent new downloads over mobile data (${wifiStatus.connectionTypeLabel} detected)`;
+
+  const queueItems = downloadQueue.filter((t) => t.status !== 'cancelled');
+  const activeCount = queueItems.filter((t) => t.status === 'downloading' || t.status === 'queued').length;
+  const pausedCount = queueItems.filter((t) => t.status === 'paused').length;
+  const failedCount = queueItems.filter((t) => t.status === 'failed').length;
+  const hasFinishedOrFailed = downloadQueue.some(
+    (t) => t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled'
+  );
 
   return (
     <SettingsPageShell title="Downloads" onBack={onBack}>
       <div>
-        <SettingsSectionTitle>Offline library</SettingsSectionTitle>
         <SettingsGroup>
           <SettingsRow
             icon={<Download className="w-5 h-5" />}
+            title="Download quality"
+            subtitle={qualitySubtitle}
+            value={qualityLabel}
+            onClick={() => setSettingsSubView('downloadQuality')}
+            showChevron
+          />
+          <SettingsToggleRow
+            title="Download over Wi-Fi only"
+            subtitle={wifiSubtitle}
+            checked={Boolean(preferences.downloadOverWifiOnly)}
+            onChange={(val) => updatePreferences({ downloadOverWifiOnly: val })}
+          />
+          <SettingsToggleRow
+            title="Export compatible downloads"
+            subtitle="Also save a tagged audio file (.mp3 / .flac / .m4a) with embedded ID3/Vorbis metadata & cover art to browser Downloads"
+            checked={preferences.exportCompatibleDownloads !== false}
+            onChange={(val) => updatePreferences({ exportCompatibleDownloads: val })}
+          />
+          <SettingsToggleRow
+            title="Keep playlists updated"
+            subtitle={`Checks subscribed offline playlists (${offlineSubscribedPlaylistIds.length}) for new eligible tracks on startup and while WaveChord is open. Never auto-deletes removed songs.`}
+            checked={preferences.keepPlaylistsUpdated !== false}
+            onChange={(val) => updatePreferences({ keepPlaylistsUpdated: val })}
+          />
+          <SettingsToggleRow
+            title="Download liked songs"
+            subtitle="Automatically queues eligible liked songs that permit offline downloading"
+            checked={preferences.downloadLikedSongs !== false}
+            onChange={(val) => updatePreferences({ downloadLikedSongs: val })}
+          />
+        </SettingsGroup>
+      </div>
+
+      {queueItems.length > 0 && (
+        <div>
+          <div className="flex items-center justify-between pr-2">
+            <SettingsSectionTitle>
+              Download queue ({activeCount} active{pausedCount > 0 ? ` · ${pausedCount} paused` : ''}
+              {failedCount > 0 ? ` · ${failedCount} failed` : ''})
+            </SettingsSectionTitle>
+            {hasFinishedOrFailed && (
+              <button
+                type="button"
+                onClick={clearCompletedAndFailedDownloads}
+                className="text-[12px] font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white transition-colors"
+              >
+                Clear finished
+              </button>
+            )}
+          </div>
+          <SettingsGroup>
+            {queueItems.map((task) => {
+              const speedLabel = formatDownloadSpeed(task.speedBytesPerSec);
+              const etaLabel = formatEta(task.etaSeconds);
+              const bytesLabel =
+                task.totalBytes && task.totalBytes > 0
+                  ? `${formatBytes(task.receivedBytes)} / ${formatBytes(task.totalBytes)}`
+                  : task.receivedBytes > 0
+                  ? formatBytes(task.receivedBytes)
+                  : '';
+
+              return (
+                <div key={task.trackId} className="px-4 py-3 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[14px] font-medium text-zinc-950 dark:text-white truncate">
+                        {task.track.title}
+                      </p>
+                      <p className="text-[12px] text-zinc-600 dark:text-zinc-400 truncate">
+                        {task.track.artist}
+                        {task.actualQualityLabel ? ` · ${task.actualQualityLabel}` : ''}
+                        {bytesLabel ? ` · ${bytesLabel}` : ''}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {task.status === 'downloading' && (
+                        <button
+                          type="button"
+                          onClick={() => pauseDownload(task.trackId)}
+                          title="Pause download"
+                          aria-label={`Pause download for ${task.track.title}`}
+                          className="p-2 rounded-lg text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white hover:bg-black/[0.05] dark:hover:bg-white/[0.05]"
+                        >
+                          <Pause className="w-4 h-4" />
+                        </button>
+                      )}
+                      {task.status === 'paused' && (
+                        <button
+                          type="button"
+                          onClick={() => resumeDownload(task.trackId)}
+                          title="Resume download"
+                          aria-label={`Resume download for ${task.track.title}`}
+                          className="p-2 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05]"
+                        >
+                          <Play className="w-4 h-4" />
+                        </button>
+                      )}
+                      {task.status === 'failed' && (
+                        <button
+                          type="button"
+                          onClick={() => retryDownload(task.trackId)}
+                          title="Retry download"
+                          aria-label={`Retry download for ${task.track.title}`}
+                          className="p-2 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05]"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                        </button>
+                      )}
+                      {task.status !== 'completed' && (
+                        <button
+                          type="button"
+                          onClick={() => cancelDownload(task.trackId)}
+                          title="Cancel download"
+                          aria-label={`Cancel download for ${task.track.title}`}
+                          className="p-2 rounded-lg text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05]"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {(task.status === 'downloading' || task.status === 'paused' || task.status === 'queued') && (
+                    <div className="space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-black/[0.08] dark:bg-white/[0.08] overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-200 ${
+                            task.status === 'paused' ? 'bg-amber-500' : 'bg-[#1ed760]'
+                          }`}
+                          style={{ width: `${Math.max(2, task.progressPct || 0)}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
+                        <span>
+                          {task.status === 'queued'
+                            ? 'Queued (max 2 simultaneous downloads)'
+                            : task.status === 'paused'
+                            ? `Paused at ${task.progressPct}%`
+                            : `Downloading · ${task.progressPct}%`}
+                        </span>
+                        <span>
+                          {[speedLabel, etaLabel].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {task.status === 'failed' && task.errorMessage && (
+                    <p className="text-[11.5px] text-rose-600 dark:text-rose-400">
+                      Failed: {task.errorMessage}
+                    </p>
+                  )}
+
+                  {task.status === 'completed' && (
+                    <p className="text-[11.5px] text-emerald-600 dark:text-emerald-400">
+                      Completed · Saved to offline library
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </SettingsGroup>
+        </div>
+      )}
+
+      <div>
+        <SettingsSectionTitle>Offline library</SettingsSectionTitle>
+        <SettingsGroup>
+          <SettingsRow
+            icon={<HardDrive className="w-5 h-5" />}
             title="Storage location"
-            subtitle="Device browser IndexedDB offline vault"
+            subtitle="Account-isolated IndexedDB offline vault (audio, artwork & synced lyrics)"
             value={formatBytes(offlineBytes || storageStats.totalBytes)}
           />
-          {offlineFiles.length > 0 && (
+          <SettingsRow
+            icon={<ShieldAlert className="w-5 h-5" />}
+            title="Storage durability"
+            subtitle={
+              storageStats.isPersisted
+                ? 'Browser persistent storage granted — protected against automatic eviction'
+                : 'Best-effort browser storage — tap to request persistent storage protection'
+            }
+            value={storageStats.isPersisted ? 'Granted' : 'Best-effort'}
+            onClick={storageStats.isPersisted ? undefined : () => void requestStoragePersistence()}
+          />
+          {offlineFiles.length > 0 && !confirmClearDownloads && (
             <SettingsRow
               icon={<Trash2 className="w-5 h-5" />}
               title="Remove all downloads"
               subtitle={`${offlineFiles.length} saved ${offlineFiles.length === 1 ? 'track' : 'tracks'}`}
-              onClick={clearOfflineDownloads}
+              onClick={() => setConfirmClearDownloads(true)}
               destructive
             />
+          )}
+          {offlineFiles.length > 0 && confirmClearDownloads && (
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3 bg-rose-500/5">
+              <div className="min-w-0 flex-1">
+                <p className="text-[14px] font-semibold text-rose-600 dark:text-rose-400">
+                  Confirm removing all {offlineFiles.length} downloaded tracks?
+                </p>
+                <p className="text-[12px] text-zinc-600 dark:text-zinc-400">
+                  This deletes cached offline audio, artwork, and offline lyrics for the current account.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearDownloads(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setConfirmClearDownloads(false);
+                    await clearOfflineDownloads();
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-500"
+                >
+                  Delete All
+                </button>
+              </div>
+            </div>
           )}
         </SettingsGroup>
       </div>
@@ -288,47 +560,115 @@ export const DownloadsSubpage: React.FC<SubpageProps> = ({ onBack }) => {
           {offlineFiles.length === 0 ? (
             <SettingsRow
               title="No downloaded tracks"
-              subtitle="Download licensed tracks from song options for offline playback"
+              subtitle="Download licensed tracks from song, album, or playlist options for offline playback"
             />
           ) : (
-            offlineFiles.map((item) => (
-              <div key={item.id} className="px-4 py-3 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => playTrack(item.track)}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
-                >
-                  {item.track.artwork ? (
-                    <img
-                      src={item.track.artwork}
-                      alt={item.track.title}
-                      className="w-10 h-10 rounded-lg object-cover bg-zinc-200 dark:bg-zinc-800 shrink-0"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-lg bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center shrink-0">
-                      <Play className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
+            offlineFiles.map((item) => {
+              const artSrc = item.artworkDataUrl || item.track.artwork;
+              const qualityInfo = item.actualQualityLabel || item.actualCodec || '';
+              return (
+                <div key={item.id} className="px-4 py-3 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => playTrack(item.track)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                  >
+                    {artSrc ? (
+                      <img
+                        src={artSrc}
+                        alt={item.track.title}
+                        className="w-10 h-10 rounded-lg object-cover bg-zinc-200 dark:bg-zinc-800 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-lg bg-zinc-200 dark:bg-zinc-800 flex items-center justify-center shrink-0">
+                        <Play className="w-4 h-4 text-zinc-500 dark:text-zinc-400" />
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[14px] font-medium text-zinc-950 dark:text-white truncate">
+                        {item.track.title}
+                      </p>
+                      <p className="text-[12px] text-zinc-600 dark:text-zinc-400 truncate">
+                        {item.track.artist} · {formatBytes(item.sizeBytes)}
+                        {qualityInfo ? ` · ${qualityInfo}` : ''}
+                        {item.lyricsPayload ? ' · Lyrics saved' : ''}
+                      </p>
                     </div>
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[14px] font-medium text-zinc-950 dark:text-white truncate">{item.track.title}</p>
-                    <p className="text-[12px] text-zinc-600 dark:text-zinc-400 truncate">
-                      {item.track.artist} · {formatBytes(item.sizeBytes)}
-                    </p>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Remove ${item.track.title}`}
-                  onClick={() => removeStoredAudio(item.id)}
-                  className="p-2 rounded-lg text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05]"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.track.title}`}
+                    onClick={() => removeStoredAudio(item.id)}
+                    className="p-2 rounded-lg text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05]"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              );
+            })
           )}
         </SettingsGroup>
       </div>
+    </SettingsPageShell>
+  );
+};
+
+/* Download Quality Subpage */
+export const DownloadQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
+  const { preferences, updatePreferences } = useWaveChord();
+  const currentQuality = preferences.downloadQuality || 'lossless';
+
+  const options: Array<{ id: 'lossless' | 'high' | 'standard'; title: string; subtitle: string }> = [
+    {
+      id: 'lossless',
+      title: 'Lossless (when provided by source)',
+      subtitle:
+        'Downloads genuine FLAC/WAV where the music source provides lossless audio; uses the source’s highest 192–320 kbps stream when lossless is unavailable',
+    },
+    {
+      id: 'high',
+      title: 'High (192–320 kbps)',
+      subtitle:
+        'Selects 320 kbps AAC (JioSaavn), 320 kbps MP3 (Audius), or 192 kbps MP3 (Jamendo) · ~8 MB per track',
+    },
+    {
+      id: 'standard',
+      title: 'Standard (96–160 kbps)',
+      subtitle:
+        'Selects 160 kbps AAC (JioSaavn) or 96 kbps MP3 (Jamendo) to save device storage · ~4 MB per track',
+    },
+  ];
+
+  return (
+    <SettingsPageShell title="Download quality" onBack={onBack}>
+      <SettingsGroup>
+        {options.map((opt) => {
+          const selected = currentQuality === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => updatePreferences({ downloadQuality: opt.id })}
+              className="w-full flex items-center justify-between gap-4 px-4 py-4 text-left hover:bg-black/[0.035] dark:hover:bg-white/[0.035] transition-colors"
+            >
+              <div className="min-w-0 flex-1">
+                <p className="text-[15.5px] font-medium text-zinc-950 dark:text-white leading-snug">
+                  {opt.title}
+                </p>
+                <p className="mt-0.5 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug">
+                  {opt.subtitle}
+                </p>
+              </div>
+              {selected && <Check className="w-5 h-5 text-zinc-950 dark:text-white shrink-0" />}
+            </button>
+          );
+        })}
+      </SettingsGroup>
+      <p className="px-4 text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-relaxed">
+        WaveChord never artificially upscales compressed streams or labels lossy audio as lossless.
+        Each downloaded track records its genuine source codec and bitrate. Stream-only catalogs
+        (such as YouTube Music and Spotify) do not permit offline file downloads.
+      </p>
     </SettingsPageShell>
   );
 };
@@ -774,18 +1114,31 @@ export const StorageSubpage: React.FC<SubpageProps> = ({ onBack }) => {
   const {
     storageStats,
     offlineFiles,
+    downloadQueue,
     history,
     recentSearches,
+    playTrack,
+    removeStoredAudio,
     clearOfflineDownloads,
     clearHistory,
     clearRecentSearches,
     resetListeningStats,
+    requestStoragePersistence,
   } = useWaveChord();
+
+  const [confirmClearOffline, setConfirmClearOffline] = useState(false);
 
   const quotaRatio =
     storageStats.quotaBytes && storageStats.usageBytes
       ? Math.min(100, Math.round((storageStats.usageBytes / storageStats.quotaBytes) * 100))
       : 0;
+
+  const activeDownloadsCount = downloadQueue.filter(
+    (t) => t.status === 'downloading' || t.status === 'queued' || t.status === 'paused'
+  ).length;
+  const failedDownloadsCount = downloadQueue.filter((t) => t.status === 'failed').length;
+  const artworkAndLyricsBytes =
+    (storageStats.artworkBytes || 0) + (storageStats.lyricsBytes || 0);
 
   return (
     <SettingsPageShell title="Storage" onBack={onBack}>
@@ -794,7 +1147,9 @@ export const StorageSubpage: React.FC<SubpageProps> = ({ onBack }) => {
         <SettingsGroup>
           <div className="px-4 py-4 space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[14px] font-medium text-zinc-950 dark:text-white">Audio storage</span>
+              <span className="text-[14px] font-medium text-zinc-950 dark:text-white">
+                Total local download size
+              </span>
               <span className="text-[13px] font-mono text-zinc-600 dark:text-zinc-400">
                 {formatBytes(storageStats.totalBytes)}
               </span>
@@ -816,26 +1171,130 @@ export const StorageSubpage: React.FC<SubpageProps> = ({ onBack }) => {
           </div>
           <SettingsRow
             icon={<HardDrive className="w-5 h-5" />}
-            title="Offline downloads"
-            value={`${storageStats.offlineCount} tracks`}
+            title="Downloaded tracks"
+            subtitle="Offline catalog tracks stored for this account"
+            value={`${storageStats.offlineCount} ${storageStats.offlineCount === 1 ? 'track' : 'tracks'}`}
           />
           <SettingsRow
             icon={<FileAudio className="w-5 h-5" />}
-            title="Local music files"
-            value={`${storageStats.localCount} files`}
+            title="Audio storage usage"
+            subtitle={
+              storageStats.localCount > 0
+                ? `${formatBytes(storageStats.offlineAudioBytes || 0)} downloads · ${formatBytes(storageStats.localAudioBytes || 0)} imported (${storageStats.localCount} files)`
+                : 'Downloaded audio blobs in IndexedDB'
+            }
+            value={formatBytes(storageStats.audioBytes ?? storageStats.totalBytes)}
+          />
+          <SettingsRow
+            icon={<Sparkles className="w-5 h-5" />}
+            title="Artwork & lyrics storage"
+            subtitle={`${formatBytes(storageStats.artworkBytes || 0)} cover art · ${formatBytes(storageStats.lyricsBytes || 0)} cached lyrics`}
+            value={formatBytes(artworkAndLyricsBytes)}
+          />
+          <SettingsRow
+            icon={<Gauge className="w-5 h-5" />}
+            title="Available browser storage"
+            subtitle="Remaining origin storage estimated by browser"
+            value={
+              typeof storageStats.availableBytes === 'number'
+                ? formatBytes(storageStats.availableBytes)
+                : 'Managed by browser'
+            }
+          />
+          <SettingsRow
+            icon={<ShieldAlert className="w-5 h-5" />}
+            title="Persistent storage status"
+            subtitle={
+              storageStats.isPersisted
+                ? 'Protected against automatic browser storage eviction'
+                : 'Best-effort storage — tap to request browser persistence'
+            }
+            value={storageStats.isPersisted ? 'Granted' : 'Best-effort'}
+            onClick={storageStats.isPersisted ? undefined : () => void requestStoragePersistence()}
+          />
+          <SettingsRow
+            icon={<Download className="w-5 h-5" />}
+            title="Active & failed downloads"
+            subtitle="Current session download queue status"
+            value={`${activeDownloadsCount} active · ${failedDownloadsCount} failed`}
           />
         </SettingsGroup>
       </div>
 
+      {offlineFiles.length > 0 && (
+        <div>
+          <SettingsSectionTitle>Downloaded tracks ({offlineFiles.length})</SettingsSectionTitle>
+          <SettingsGroup>
+            {offlineFiles.map((item) => (
+              <div key={item.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => playTrack(item.track)}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <p className="text-[13.5px] font-medium text-zinc-950 dark:text-white truncate">
+                    {item.track.title}
+                  </p>
+                  <p className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">
+                    {item.track.artist} · {formatBytes(item.sizeBytes)}
+                    {item.actualQualityLabel ? ` · ${item.actualQualityLabel}` : ''}
+                  </p>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Delete ${item.track.title}`}
+                  onClick={() => removeStoredAudio(item.id)}
+                  className="p-2 rounded-lg text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05] shrink-0"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            ))}
+          </SettingsGroup>
+        </div>
+      )}
+
       <div>
         <SettingsSectionTitle>Clear data</SettingsSectionTitle>
         <SettingsGroup>
-          <SettingsRow
-            title="Clear offline downloads"
-            value={`${offlineFiles.length}`}
-            onClick={clearOfflineDownloads}
-            disabled={offlineFiles.length === 0}
-          />
+          {!confirmClearOffline ? (
+            <SettingsRow
+              title="Clear offline downloads"
+              value={`${offlineFiles.length}`}
+              onClick={() => setConfirmClearOffline(true)}
+              disabled={offlineFiles.length === 0}
+            />
+          ) : (
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3 bg-rose-500/5">
+              <div className="min-w-0 flex-1">
+                <p className="text-[14px] font-semibold text-rose-600 dark:text-rose-400">
+                  Delete all {offlineFiles.length} offline downloads?
+                </p>
+                <p className="text-[12px] text-zinc-600 dark:text-zinc-400">
+                  Removes downloaded audio, artwork, and offline lyrics for this account.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearOffline(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setConfirmClearOffline(false);
+                    await clearOfflineDownloads();
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-500"
+                >
+                  Confirm
+                </button>
+              </div>
+            </div>
+          )}
           <SettingsRow
             title="Clear listening history"
             value={`${history.length}`}
@@ -869,11 +1328,32 @@ export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
     recentSearches,
     preferences,
     restoreBackupData,
+    exportPlaylistsJson,
+    importPlaylistsJson,
+    legacyRecovery,
+    recoverLegacyDeviceData,
     pushToast,
   } = useWaveChord();
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const playlistFileInputRef = useRef<HTMLInputElement>(null);
   const [restoring, setRestoring] = useState(false);
+  const [confirmLegacyImport, setConfirmLegacyImport] = useState(false);
+  const [importingLegacy, setImportingLegacy] = useState(false);
+
+  const handleLegacyImport = async () => {
+    if (!confirmLegacyImport) {
+      setConfirmLegacyImport(true);
+      return;
+    }
+    setImportingLegacy(true);
+    try {
+      await recoverLegacyDeviceData();
+      setConfirmLegacyImport(false);
+    } finally {
+      setImportingLegacy(false);
+    }
+  };
 
   const handleExport = () => {
     const payload = {
@@ -897,6 +1377,24 @@ export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
     pushToast('Library backup exported.', 'success');
   };
 
+  const handlePlaylistFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoring(true);
+    try {
+      const count = await importPlaylistsJson(file);
+      pushToast(`Imported ${count} playlist${count === 1 ? '' : 's'} from JSON.`, 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error ? err.message : 'Unable to import playlists JSON.',
+        'error'
+      );
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -905,6 +1403,11 @@ export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (Array.isArray(parsed)) {
+        const count = await importPlaylistsJson(file);
+        pushToast(`Imported ${count} playlist${count === 1 ? '' : 's'} from JSON.`, 'success');
+        return;
+      }
       if (!parsed || typeof parsed !== 'object' || parsed.app !== 'WaveChord') {
         throw new Error('Invalid WaveChord backup file.');
       }
@@ -943,20 +1446,48 @@ export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
         className="hidden"
         onChange={handleFileChange}
       />
+      <input
+        ref={playlistFileInputRef}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        onChange={handlePlaylistFileChange}
+      />
 
       <div>
-        <SettingsSectionTitle>Actions</SettingsSectionTitle>
+        <SettingsSectionTitle>Playlists JSON Backup</SettingsSectionTitle>
         <SettingsGroup>
           <SettingsRow
             icon={<Download className="w-5 h-5" />}
-            title="Export backup"
+            title="Export playlists (JSON)"
+            subtitle="Download your on-device playlists as a JSON backup file"
+            onClick={exportPlaylistsJson}
+            showChevron
+          />
+          <SettingsRow
+            icon={<Upload className="w-5 h-5" />}
+            title={restoring ? 'Importing playlists...' : 'Import playlists (JSON)'}
+            subtitle="Restore or merge playlists from a JSON backup file"
+            onClick={() => playlistFileInputRef.current?.click()}
+            showChevron
+            disabled={restoring}
+          />
+        </SettingsGroup>
+      </div>
+
+      <div>
+        <SettingsSectionTitle>Full Library Actions</SettingsSectionTitle>
+        <SettingsGroup>
+          <SettingsRow
+            icon={<Download className="w-5 h-5" />}
+            title="Export full backup"
             subtitle="Save playlists, favorites, albums, artists, and settings as JSON"
             onClick={handleExport}
             showChevron
           />
           <SettingsRow
             icon={<Upload className="w-5 h-5" />}
-            title={restoring ? 'Restoring backup...' : 'Restore from backup'}
+            title={restoring ? 'Restoring backup...' : 'Restore from full backup'}
             subtitle="Merge playlists, favorites, and preferences from a backup file"
             onClick={() => fileInputRef.current?.click()}
             showChevron
@@ -964,6 +1495,30 @@ export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
           />
         </SettingsGroup>
       </div>
+
+      {legacyRecovery?.hasLegacyData && (
+        <div>
+          <SettingsSectionTitle>Legacy Device Data</SettingsSectionTitle>
+          <SettingsGroup>
+            <SettingsRow
+              icon={<Upload className="w-5 h-5" />}
+              title={
+                importingLegacy
+                  ? 'Importing preserved device data...'
+                  : confirmLegacyImport
+                    ? 'Tap again to confirm import into this account'
+                    : legacyRecovery.importedForCurrentAccount
+                      ? 'Re-import preserved legacy device data'
+                      : 'Import preserved legacy device data'
+              }
+              subtitle={`${legacyRecovery.counts.playlists} playlists, ${legacyRecovery.counts.likedTracks} likes, ${legacyRecovery.counts.history} history, ${legacyRecovery.counts.audioFiles} audio files preserved on this device`}
+              onClick={handleLegacyImport}
+              showChevron={!importingLegacy}
+              disabled={importingLegacy}
+            />
+          </SettingsGroup>
+        </div>
+      )}
 
       <div>
         <SettingsSectionTitle>Included in export</SettingsSectionTitle>

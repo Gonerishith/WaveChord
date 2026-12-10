@@ -261,21 +261,8 @@ async function resolveArtworkCandidatesForCategory(seed: {
 }): Promise<string[]> {
   const candidates: string[] = [];
 
-  if (seed.preferSaavn) {
-    const [saavnPls, ytmPls] = await Promise.all([
-      searchSaavnPlaylists(seed.playlistQuery, 4),
-      searchInnertubePlaylists(seed.playlistQuery, 3),
-    ]);
-    for (const p of saavnPls) candidates.push(p.artwork);
-    for (const p of ytmPls) candidates.push(p.artwork);
-  } else {
-    const [ytmPls, saavnPls] = await Promise.all([
-      searchInnertubePlaylists(seed.playlistQuery, 4),
-      searchSaavnPlaylists(seed.playlistQuery, 3),
-    ]);
-    for (const p of ytmPls) candidates.push(p.artwork);
-    for (const p of saavnPls) candidates.push(p.artwork);
-  }
+  const saavnPls = await searchSaavnPlaylists(seed.playlistQuery, 4);
+  for (const p of saavnPls) candidates.push(p.artwork);
 
   // Fallback to iTunes album artwork if playlists returned empty
   if (candidates.length === 0) {

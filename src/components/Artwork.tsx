@@ -23,6 +23,9 @@ export const Artwork: React.FC<ArtworkProps> = React.memo(({
   }, [src]);
 
   const showFallback = !src || failed;
+  const cropYtLetterbox = Boolean(
+    src && /i\.ytimg\.com\/vi(?:_webp)?\/[^/]+\/(?:hqdefault|sddefault|default)\.(?:jpg|webp)/i.test(src)
+  );
 
   return (
     <div
@@ -36,7 +39,9 @@ export const Artwork: React.FC<ArtworkProps> = React.memo(({
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setFailed(true)}
-          className="w-full h-full object-cover transition-transform duration-500"
+          className={`w-full h-full object-cover transition-transform duration-500 ${
+            cropYtLetterbox ? 'scale-[1.36]' : ''
+          }`}
         />
       ) : (
         <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-zinc-200/90 via-zinc-100/90 to-zinc-300/80 dark:from-white/[0.08] dark:via-white/[0.03] dark:to-black/40 text-zinc-500 dark:text-white/45">

@@ -1,7 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ChevronRight, CircleUserRound, Cloud, History, Sparkles, User } from 'lucide-react';
+// Unofficial API, personal learning use only. May break if YouTube changes.
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  ChevronRight,
+  CircleUserRound,
+  Cloud,
+  Copy,
+  ExternalLink,
+  History,
+  Loader2,
+  Sparkles,
+  User,
+} from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { triggerHaptic } from '../lib/haptics';
+import { getYtmStatus, startYtmDeviceLogin } from '../services/ytmClient';
 import { AppIcon } from './AppIcon';
 import {
   DiscordBrandIcon,
@@ -47,6 +61,8 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
     discordStatus,
     listenBrainzStatus,
     lastFmStatus,
+    refreshYtMusicStatus,
+    syncYtMusicLibrary,
     pushToast,
   } = useWaveChord();
 
@@ -54,6 +70,93 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
   const [scrolled, setScrolled] = useState(false);
   const [lbDialogOpen, setLbDialogOpen] = useState(false);
   const [lastFmDialogOpen, setLastFmDialogOpen] = useState(false);
+
+  // TV Device-Code "Connect YouTube Music" Modal & Polling State
+  const [ytmDeviceModalOpen, setYtmDeviceModalOpen] = useState(false);
+  const [ytmDeviceLoading, setYtmDeviceLoading] = useState(false);
+  const [ytmDeviceCode, setYtmDeviceCode] = useState<string>('');
+  const [ytmVerificationUrl, setYtmVerificationUrl] = useState<string>('https://www.google.com/device');
+  const [ytmPollIntervalSec, setYtmPollIntervalSec] = useState<number>(5);
+  const [ytmDeviceError, setYtmDeviceError] = useState<string | null>(null);
+  const [ytmCodeCopied, setYtmCodeCopied] = useState(false);
+  const [ytmTvConnected, setYtmTvConnected] = useState(false);
+
+  const startTvDeviceCodeFlow = useCallback(async () => {
+    triggerHaptic('selection');
+    setYtmDeviceModalOpen(true);
+    setYtmDeviceLoading(true);
+    setYtmDeviceError(null);
+    setYtmCodeCopied(false);
+
+    try {
+      const data = await startYtmDeviceLogin();
+
+      if (data.connected) {
+        setYtmTvConnected(true);
+        setYtmDeviceLoading(false);
+        await refreshYtMusicStatus();
+        await syncYtMusicLibrary();
+        pushToast('YouTube Music is connected!', 'success');
+        setYtmDeviceModalOpen(false);
+        return;
+      }
+
+      if (!data.ok || !data.user_code) {
+        setYtmDeviceError(
+          data.error || 'Could not obtain a YouTube TV device code right now. Please try again.'
+        );
+        setYtmDeviceLoading(false);
+        return;
+      }
+
+      setYtmDeviceCode(data.user_code);
+      setYtmVerificationUrl(data.verification_url || 'https://www.google.com/device');
+      setYtmPollIntervalSec(Math.max(3, Math.min(15, Number(data.interval) || 5)));
+      setYtmDeviceLoading(false);
+    } catch (err: any) {
+      setYtmDeviceError(err?.message || 'Unable to start YouTube Music device-code login.');
+      setYtmDeviceLoading(false);
+    }
+  }, [refreshYtMusicStatus, syncYtMusicLibrary, pushToast]);
+
+  // Poll YTM status while the device code modal is open
+  useEffect(() => {
+    if (!ytmDeviceModalOpen || !ytmDeviceCode) return;
+    let cancelled = false;
+
+    const timer = window.setInterval(async () => {
+      try {
+        const status = await getYtmStatus();
+        if (cancelled) return;
+
+        if (status.connected) {
+          setYtmTvConnected(true);
+          window.clearInterval(timer);
+          await refreshYtMusicStatus();
+          await syncYtMusicLibrary();
+          pushToast('Connected to YouTube Music on this device!', 'success');
+          setYtmDeviceModalOpen(false);
+        } else if (status.error && !status.authPending) {
+          setYtmDeviceError(status.error);
+        }
+      } catch {
+        // Ignore transient poll error
+      }
+    }, ytmPollIntervalSec * 1000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    ytmDeviceModalOpen,
+    ytmDeviceCode,
+    ytmPollIntervalSec,
+    user?.uid,
+    refreshYtMusicStatus,
+    syncYtMusicLibrary,
+    pushToast,
+  ]);
 
   const savedOverviewScrollRef = useRef(0);
   const prevSubPageRef = useRef<AccountSubPage>('overview');
@@ -112,20 +215,20 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
   const fallbackHandle = user?.email ? `@${user.email.split('@')[0]}` : undefined;
 
   const profileAvatar =
-    ytProfile?.avatarUrl ||
     user?.photoURL ||
+    ytProfile?.avatarUrl ||
     spotifyStatus?.profile?.avatarUrl ||
     '';
 
   const profileName =
-    ytProfile?.name ||
     user?.displayName ||
+    ytProfile?.name ||
     user?.email?.split('@')[0] ||
     'Not signed in';
 
   const profileHandle =
+    user?.email ||
     ytProfile?.handle ||
-    (user?.email ? user.email : '') ||
     fallbackHandle ||
     'Sign in to sync your library';
 
@@ -181,11 +284,10 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
 
   const handleSignOutAll = async () => {
     triggerHaptic('medium');
-    if (ytConnected) {
-      await disconnectYtMusic();
-    }
     if (user) {
       await logout();
+    } else if (ytConnected) {
+      await disconnectYtMusic();
     }
   };
 
@@ -286,13 +388,13 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
 
             <div className="h-[1px] bg-black/[0.055] dark:bg-white/[0.06] ml-[58px]" />
 
-            {/* Connect YouTube Music quick row when signed into WaveChord but not yet linked to YouTube Music */}
-            {!ytConnected && (
+            {/* Connect YouTube Music row (TV Device-Code flow + Google OAuth support) */}
+            {!ytConnected && !ytmTvConnected && (
               <>
                 <button
                   type="button"
-                  disabled={ytMusicConnecting}
-                  onClick={startYtMusicSignIn}
+                  disabled={ytMusicConnecting || ytmDeviceLoading}
+                  onClick={startTvDeviceCodeFlow}
                   className="w-full min-h-[54px] flex items-center gap-3.5 px-4 py-3.5 text-left hover:bg-black/[0.035] active:bg-black/[0.06] dark:hover:bg-white/[0.035] dark:active:bg-white/[0.06] transition-colors disabled:opacity-55"
                 >
                   <span className="w-7 flex items-center justify-center shrink-0 text-zinc-950 dark:text-zinc-100">
@@ -300,10 +402,12 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="text-[15.5px] font-medium text-zinc-950 dark:text-zinc-100 leading-snug">
-                      {ytMusicConnecting ? 'Connecting YouTube Music...' : 'Connect YouTube Music'}
+                      {ytMusicConnecting || ytmDeviceLoading
+                        ? 'Connecting YouTube Music...'
+                        : 'Connect YouTube Music'}
                     </p>
                     <p className="mt-0.5 text-[13px] text-zinc-500 dark:text-zinc-400 truncate leading-snug">
-                      Sync Personal &amp; Brand channel playlists and likes
+                      Sign in with Google device code (google.com/device)
                     </p>
                   </div>
                   <ChevronRight className="w-[18px] h-[18px] text-zinc-400 dark:text-zinc-500 shrink-0 -mr-0.5" />
@@ -342,6 +446,23 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
                 label="YouTube Premium audio"
               />
             </div>
+
+            {(ytConnected || ytmTvConnected) && (
+              <>
+                <div className="h-[1px] bg-black/[0.055] dark:bg-white/[0.06]" />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setYtmTvConnected(false);
+                    setYtmDeviceCode('');
+                    await disconnectYtMusic();
+                  }}
+                  className="w-full py-3.5 text-[15.5px] font-medium text-zinc-950 dark:text-white hover:bg-black/[0.035] active:bg-black/[0.06] dark:hover:bg-white/[0.035] dark:active:bg-white/[0.06] transition-colors text-center"
+                >
+                  Disconnect YouTube Music
+                </button>
+              </>
+            )}
 
             <div className="h-[1px] bg-black/[0.055] dark:bg-white/[0.06]" />
 
@@ -525,6 +646,120 @@ export const SettingsAccountIntegrations: React.FC<SettingsAccountIntegrationsPr
       {/* Centered Scrobbling Dialogs */}
       <ListenBrainzTokenDialog open={lbDialogOpen} onClose={() => setLbDialogOpen(false)} />
       <LastFmAuthDialog open={lastFmDialogOpen} onClose={() => setLastFmDialogOpen(false)} />
+
+      {/* Connect YouTube Music — TV Device-Code Sign-In Dialog */}
+      {ytmDeviceModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[150] flex items-center justify-center px-5 bg-black/45 backdrop-blur-md animate-fadeIn select-none"
+            onClick={() => setYtmDeviceModalOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-[350px] rounded-[28px] bg-white/95 dark:bg-[#1C1C1E]/95 backdrop-blur-2xl border border-black/[0.06] dark:border-white/[0.09] shadow-2xl overflow-hidden text-zinc-950 dark:text-white"
+            >
+              <div className="px-6 pt-6 pb-5 text-center">
+                <div className="w-11 h-11 rounded-full bg-black/[0.05] dark:bg-white/[0.08] flex items-center justify-center mx-auto mb-3">
+                  <YouTubeMusicBrandIcon className="w-6 h-6" />
+                </div>
+                <h2 className="text-[19px] font-bold tracking-tight leading-snug">
+                  Connect YouTube Music
+                </h2>
+                <p className="mt-1.5 text-[13px] text-zinc-600 dark:text-zinc-300 leading-[1.38]">
+                  Open{' '}
+                  <a
+                    href={ytmVerificationUrl || 'https://www.google.com/device'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold underline text-zinc-950 dark:text-white"
+                  >
+                    google.com/device
+                  </a>{' '}
+                  and enter the code below to connect your YouTube Music account.
+                </p>
+
+                {ytmDeviceLoading ? (
+                  <div className="mt-5 py-6 rounded-[18px] bg-black/[0.04] dark:bg-white/[0.06] flex flex-col items-center justify-center gap-2">
+                    <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                    <span className="text-[13px] text-zinc-500 dark:text-zinc-400">
+                      Requesting device code...
+                    </span>
+                  </div>
+                ) : ytmDeviceCode ? (
+                  <div className="mt-4">
+                    <div className="rounded-[18px] bg-black/[0.045] dark:bg-white/[0.07] px-4 py-3.5 flex items-center justify-between gap-2">
+                      <span className="font-mono text-[22px] font-bold tracking-[0.14em] text-zinc-950 dark:text-white select-all">
+                        {ytmDeviceCode}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(ytmDeviceCode);
+                            setYtmCodeCopied(true);
+                            pushToast('Device code copied to clipboard.', 'success');
+                            setTimeout(() => setYtmCodeCopied(false), 2000);
+                          } catch {
+                            pushToast(`Code: ${ytmDeviceCode}`, 'info');
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-full bg-black/[0.07] dark:bg-white/[0.11] text-[12.5px] font-semibold flex items-center gap-1.5 hover:opacity-85 transition-opacity"
+                      >
+                        {ytmCodeCopied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-center gap-2 text-[12px] text-zinc-500 dark:text-zinc-400">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Waiting for verification on google.com/device...</span>
+                    </div>
+                  </div>
+                ) : null}
+
+                {ytmDeviceError && (
+                  <p className="mt-3 text-[12.5px] font-medium text-[#D93829] dark:text-[#FF6961] leading-snug">
+                    {ytmDeviceError}
+                  </p>
+                )}
+              </div>
+
+              <div className="border-t border-black/[0.07] dark:border-white/[0.08]">
+                <a
+                  href={ytmVerificationUrl || 'https://www.google.com/device'}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full h-[48px] text-[15.5px] font-semibold text-zinc-950 dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <span>Open google.com/device</span>
+                  <ExternalLink className="w-4 h-4 opacity-70" />
+                </a>
+              </div>
+
+              <div className="border-t border-black/[0.07] dark:border-white/[0.08]">
+                <button
+                  type="button"
+                  onClick={() => setYtmDeviceModalOpen(false)}
+                  className="w-full h-[48px] text-[16px] font-semibold text-zinc-950 dark:text-white hover:bg-black/[0.04] dark:hover:bg-white/[0.05] transition-colors flex items-center justify-center"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
+

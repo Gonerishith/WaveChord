@@ -89,11 +89,13 @@ html {
   scroll-behavior: smooth;
   background-color: var(--wc-bg);
   color: var(--wc-text);
+  overflow-x: clip;
 }
 
 body {
   background-color: var(--wc-bg);
   color: var(--wc-text);
+  overflow-x: clip;
 }
 
 h1, h2, h3, h4, .font-display {

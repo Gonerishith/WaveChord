@@ -11,6 +11,7 @@ import type {
   OfficialVideoCandidate,
   ResolvedPlaybackPayload,
   ResolvedStreamCandidate,
+  SmbSourceConfig,
   SourceHealthState,
   SourceResolutionAttempt,
   Track,
@@ -25,6 +26,8 @@ import {
   validateSafeExternalUrl,
 } from './netSecurity.ts';
 import {
+  analyzeTrackRecordingVersion,
+  buildVersionAwareSearchQueries,
   evaluateTrackMatch,
   extractCoreTrackTitle,
   extractRecordingVersions,
@@ -38,14 +41,9 @@ import {
   searchSaavn,
   searchYouTubeMusic,
 } from './providers.ts';
-import { checkInnertubeHealth, resolveInnertubeAudioStream } from './innertube.ts';
-import {
-  isSpotifyConfigured,
-  searchSpotifyTracks,
-  type SpotifySessionRecord,
-} from './spotify.ts';
+import { checkInnertubeHealth } from './innertube.ts';
 
-export const DEFAULT_BUILTIN_SOURCE_ORDER = ['local', 'spotify', 'audius', 'jamendo', 'saavn', 'youtube_music'];
+export const DEFAULT_BUILTIN_SOURCE_ORDER = ['local', 'audius', 'jamendo', 'saavn', 'youtube_music'];
 
 export interface SourceHealthCheckResult {
   state: SourceHealthState;
@@ -56,7 +54,7 @@ export interface SourceHealthCheckResult {
 export interface AudioSourceResolveOptions {
   preferredQuality: AudioQualityPreference;
   sourceConfig?: Record<string, string | boolean>;
-  spotifySession?: SpotifySessionRecord | null;
+  maxDurationToleranceSec?: number;
 }
 
 export interface AudioSourceResolveResult {
@@ -167,7 +165,7 @@ class SaavnAudioSource implements AudioSource {
     supportsSearch: true,
     supportsFullPlayback: true,
     supportsLossless: false,
-    supportsDownloads: false,
+    supportsDownloads: true,
     supportsRangeRequests: true,
     supportedFormats: ['AAC'],
     maxQualityLabel: '320 kbps AAC',
@@ -197,41 +195,35 @@ class SaavnAudioSource implements AudioSource {
   ): Promise<AudioSourceResolveResult> {
     const start = Date.now();
     try {
-      const cleanTitle = extractCoreTrackTitle(target.title) || target.title;
-      const artistParts = target.artist.split(/[,&]/).map((a) => a.trim()).filter(Boolean);
-      const primaryArtist = artistParts[0] || target.artist;
-      const secondArtist = artistParts[1] || '';
-      const fromMatch = target.title.match(/\(from\s+["'“”]?([^"'“”)]+)["'“”]?\)/i);
-      const soundtrackHint = fromMatch?.[1]?.trim() || target.album?.trim() || '';
-
-      const queryVariants = Array.from(
-        new Set(
-          [
-            `${cleanTitle} ${primaryArtist}`.trim(),
-            secondArtist ? `${cleanTitle} ${secondArtist}`.trim() : '',
-            soundtrackHint ? `${cleanTitle} ${soundtrackHint}`.trim() : '',
-            cleanTitle.trim(),
-          ].filter((q) => q.length >= 2)
-        )
-      );
+      const queryVariants = buildVersionAwareSearchQueries(target);
 
       let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
       let totalFound = 0;
+      let lastRejectedReason = '';
 
       for (const q of queryVariants) {
         const { tracks } = await searchSaavn(q, 10, { languageHint: target.language });
         totalFound += tracks.length;
         for (const cand of tracks) {
           if (cand.capabilities.isPreviewOnly || !cand.playbackRef) continue;
-          const evalRes = evaluateTrackMatch(target, {
-            title: cand.title,
-            artist: cand.artist,
-            album: cand.album,
-            duration: cand.duration,
-            releaseYear: cand.releaseYear,
-            isrc: cand.isrc,
-          });
-          if (!evalRes.accepted) continue;
+          const evalRes = evaluateTrackMatch(
+            target,
+            {
+              title: cand.title,
+              artist: cand.artist,
+              album: cand.album,
+              duration: cand.duration,
+              releaseYear: cand.releaseYear,
+              isrc: cand.isrc,
+            },
+            { maxDurationToleranceSec: options.maxDurationToleranceSec }
+          );
+          if (!evalRes.accepted) {
+            if (evalRes.rejectedReason && !lastRejectedReason) {
+              lastRejectedReason = evalRes.rejectedReason;
+            }
+            continue;
+          }
           if (!best || evalRes.score > best.evalRes.score) {
             best = { track: cand, evalRes };
           }
@@ -248,7 +240,7 @@ class SaavnAudioSource implements AudioSource {
       if (!best) {
         return {
           status: 'no_matching_track',
-          message: 'No verified original recording match',
+          message: lastRejectedReason || 'No verified original recording match',
           latencyMs,
         };
       }
@@ -279,6 +271,7 @@ class SaavnAudioSource implements AudioSource {
       const resolvedTrack: Track = {
         ...best.track,
         playbackRef,
+        downloadUrl: best.track.downloadUrl ? playbackRef : undefined,
         sourceId: this.id,
         sourceName: this.name,
         audioInfo,
@@ -353,37 +346,35 @@ class AudiusAudioSource implements AudioSource {
   ): Promise<AudioSourceResolveResult> {
     const start = Date.now();
     try {
-      const cleanTitle = extractCoreTrackTitle(target.title) || target.title;
-      const artistParts = target.artist.split(/[,&]/).map((a) => a.trim()).filter(Boolean);
-      const primaryArtist = artistParts[0] || '';
-      const secondArtist = artistParts[1] || '';
-      const queryVariants = Array.from(
-        new Set(
-          [
-            `${cleanTitle} ${primaryArtist}`.trim(),
-            secondArtist ? `${cleanTitle} ${secondArtist}`.trim() : '',
-            cleanTitle.trim(),
-          ].filter((q) => q.length >= 2)
-        )
-      );
+      const queryVariants = buildVersionAwareSearchQueries(target);
 
       let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
       let totalFound = 0;
+      let lastRejectedReason = '';
 
       for (const q of queryVariants) {
         const tracks = await searchAudius(q, 8);
         totalFound += tracks.length;
         for (const cand of tracks) {
           if (!cand.playbackRef) continue;
-          const evalRes = evaluateTrackMatch(target, {
-            title: cand.title,
-            artist: cand.artist,
-            album: cand.album,
-            duration: cand.duration,
-            releaseYear: cand.releaseYear,
-            isrc: cand.isrc,
-          });
-          if (!evalRes.accepted) continue;
+          const evalRes = evaluateTrackMatch(
+            target,
+            {
+              title: cand.title,
+              artist: cand.artist,
+              album: cand.album,
+              duration: cand.duration,
+              releaseYear: cand.releaseYear,
+              isrc: cand.isrc,
+            },
+            { maxDurationToleranceSec: options.maxDurationToleranceSec }
+          );
+          if (!evalRes.accepted) {
+            if (evalRes.rejectedReason && !lastRejectedReason) {
+              lastRejectedReason = evalRes.rejectedReason;
+            }
+            continue;
+          }
           if (!best || evalRes.score > best.evalRes.score) {
             best = { track: cand, evalRes };
           }
@@ -400,7 +391,7 @@ class AudiusAudioSource implements AudioSource {
       if (!best) {
         return {
           status: 'no_matching_track',
-          message: 'No matching recording on Audius',
+          message: lastRejectedReason || 'No matching recording on Audius',
           latencyMs,
         };
       }
@@ -508,33 +499,51 @@ class JamendoAudioSource implements AudioSource {
   ): Promise<AudioSourceResolveResult> {
     const start = Date.now();
     try {
-      const cleanTitle = extractCoreTrackTitle(target.title) || target.title;
-      const primaryArtist = target.artist.split(/[,&]/)[0]?.trim() || '';
-      const query = `${cleanTitle} ${primaryArtist}`.trim();
-      const tracks = await searchJamendo(query, 8);
+      const queryVariants = buildVersionAwareSearchQueries(target).slice(0, 3);
+      let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
+      let totalFound = 0;
+      let lastRejectedReason = '';
+
+      for (const query of queryVariants) {
+        const tracks = await searchJamendo(query, 8);
+        totalFound += tracks.length;
+        for (const cand of tracks) {
+          const evalRes = evaluateTrackMatch(
+            target,
+            {
+              title: cand.title,
+              artist: cand.artist,
+              album: cand.album,
+              duration: cand.duration,
+              releaseYear: cand.releaseYear,
+            },
+            { maxDurationToleranceSec: options.maxDurationToleranceSec }
+          );
+          if (!evalRes.accepted) {
+            if (evalRes.rejectedReason && !lastRejectedReason) {
+              lastRejectedReason = evalRes.rejectedReason;
+            }
+            continue;
+          }
+          if (!best || evalRes.score > best.evalRes.score) {
+            best = { track: cand, evalRes };
+          }
+        }
+        if (best && best.evalRes.confidence >= 0.85) break;
+      }
+
       const latencyMs = Date.now() - start;
 
-      if (!tracks.length) {
+      if (!totalFound) {
         return { status: 'no_matching_track', message: 'No matching track found', latencyMs };
       }
 
-      let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
-      for (const cand of tracks) {
-        const evalRes = evaluateTrackMatch(target, {
-          title: cand.title,
-          artist: cand.artist,
-          album: cand.album,
-          duration: cand.duration,
-          releaseYear: cand.releaseYear,
-        });
-        if (!evalRes.accepted) continue;
-        if (!best || evalRes.score > best.evalRes.score) {
-          best = { track: cand, evalRes };
-        }
-      }
-
       if (!best) {
-        return { status: 'no_matching_track', message: 'No matching Creative Commons track', latencyMs };
+        return {
+          status: 'no_matching_track',
+          message: lastRejectedReason || 'No matching Creative Commons track',
+          latencyMs,
+        };
       }
 
       const audioInfo: AudioStreamInfo = {
@@ -619,23 +628,33 @@ class YouTubeMusicAudioSource implements AudioSource {
   ): Promise<AudioSourceResolveResult> {
     const start = Date.now();
     try {
-      const cleanTitle = extractCoreTrackTitle(target.title) || target.title;
-      const primaryArtist = target.artist.split(/[,&]/)[0]?.trim() || target.artist;
-      const query = `${cleanTitle} ${primaryArtist}`.trim();
+      const query =
+        buildVersionAwareSearchQueries(target)[0] ||
+        `${target.title} ${target.artist.split(/[,&]/)[0]?.trim() || target.artist}`.trim();
 
       // Search YouTube Music for verified song recordings
       const songMatches = await searchYouTubeMusic(query, 6, { mode: 'songs' });
       let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
+      let lastRejectedReason = '';
 
       for (const cand of songMatches) {
-        const evalRes = evaluateTrackMatch(target, {
-          title: cand.title,
-          artist: cand.artist,
-          album: cand.album,
-          duration: cand.duration,
-          releaseYear: cand.releaseYear,
-        });
-        if (!evalRes.accepted) continue;
+        const evalRes = evaluateTrackMatch(
+          target,
+          {
+            title: cand.title,
+            artist: cand.artist,
+            album: cand.album,
+            duration: cand.duration,
+            releaseYear: cand.releaseYear,
+          },
+          { maxDurationToleranceSec: options.maxDurationToleranceSec }
+        );
+        if (!evalRes.accepted) {
+          if (evalRes.rejectedReason && !lastRejectedReason) {
+            lastRejectedReason = evalRes.rejectedReason;
+          }
+          continue;
+        }
         if (!best || evalRes.score > best.evalRes.score) {
           best = { track: cand, evalRes };
         }
@@ -645,14 +664,23 @@ class YouTubeMusicAudioSource implements AudioSource {
       if (!best) {
         const videoMatches = await searchYouTubeMusic(query, 5, { mode: 'videos' });
         for (const cand of videoMatches) {
-          const evalRes = evaluateTrackMatch(target, {
-            title: cand.title,
-            artist: cand.artist,
-            album: cand.album,
-            duration: cand.duration,
-            releaseYear: cand.releaseYear,
-          });
-          if (!evalRes.accepted) continue;
+          const evalRes = evaluateTrackMatch(
+            target,
+            {
+              title: cand.title,
+              artist: cand.artist,
+              album: cand.album,
+              duration: cand.duration,
+              releaseYear: cand.releaseYear,
+            },
+            { maxDurationToleranceSec: options.maxDurationToleranceSec }
+          );
+          if (!evalRes.accepted) {
+            if (evalRes.rejectedReason && !lastRejectedReason) {
+              lastRejectedReason = evalRes.rejectedReason;
+            }
+            continue;
+          }
           if (!best || evalRes.score > best.evalRes.score) {
             best = { track: cand, evalRes };
           }
@@ -663,72 +691,12 @@ class YouTubeMusicAudioSource implements AudioSource {
       if (!best) {
         return {
           status: 'no_matching_track',
-          message: 'No verified official recording found on YouTube Music',
+          message: lastRejectedReason || 'No verified official recording found on YouTube Music',
           latencyMs,
         };
       }
 
       const videoId = best.track.videoId || best.track.playbackRef;
-
-      // Attempt authenticated Innertube adaptive audio stream extraction when signed in to YouTube Music
-      const directStream = await resolveInnertubeAudioStream(videoId);
-      if (directStream) {
-        const directAudioInfo: AudioStreamInfo = {
-          codec: directStream.codec,
-          container: directStream.container,
-          bitrateKbps: directStream.bitrateKbps,
-          sampleRateHz: directStream.sampleRateHz,
-          channels: directStream.channels,
-          isLossless: false,
-          sourceId: this.id,
-          sourceName: this.name,
-          matchConfidence: best.evalRes.confidence,
-          matchReason: best.evalRes.matchedBy.join(', '),
-        };
-
-        const ticket = registerStreamTicket({
-          targetUrl: directStream.url,
-          allowDownload: false,
-          sourceId: this.id,
-        });
-        const proxiedStreamUrl = `/api/sources/stream-proxy?ticket=${encodeURIComponent(ticket)}`;
-
-        const directTrack: Track = {
-          ...best.track,
-          videoId,
-          playbackRef: proxiedStreamUrl,
-          sourceId: this.id,
-          sourceName: this.name,
-          audioInfo: directAudioInfo,
-          playbackStatus: 'full-audio',
-          capabilities: {
-            ...best.track.capabilities,
-            audioOnly: true,
-            requiresVisibleVideo: false,
-            supportsEqualizer: true,
-            supportsVisualizer: true,
-            supportsCrossfade: true,
-            supportsPlaybackSpeed: true,
-            isPreviewOnly: false,
-            qualityLabel: `${directStream.bitrateKbps} kbps · ${directStream.codec}`,
-          },
-        };
-
-        return {
-          status: 'connected',
-          message: `Matched direct stream (${directStream.bitrateKbps} kbps ${directStream.codec})`,
-          latencyMs: Date.now() - start,
-          candidate: {
-            sourceId: this.id,
-            sourceName: this.name,
-            provider: 'youtube',
-            track: directTrack,
-            audioInfo: directAudioInfo,
-            confidence: best.evalRes.confidence,
-            qualityScore: computeQualityScore(directAudioInfo, options.preferredQuality),
-          },
-        };
-      }
 
       const audioInfo: AudioStreamInfo = {
         codec: 'AAC',
@@ -782,142 +750,8 @@ class YouTubeMusicAudioSource implements AudioSource {
   }
 }
 
-class SpotifyAudioSource implements AudioSource {
-  readonly id = 'spotify';
-  readonly name = 'Spotify';
-  readonly type: AudioSourceType = 'builtin';
-  readonly description = 'Optional official Spotify OAuth catalog, playlists, and Premium Web Playback SDK.';
-  readonly iconKey = 'spotify';
-  readonly configurable = false;
-  readonly capabilities: AudioSourceCapabilities = {
-    supportsSearch: true,
-    supportsFullPlayback: true,
-    supportsLossless: false,
-    supportsDownloads: false,
-    supportsRangeRequests: false,
-    supportedFormats: ['AAC', 'OGG'],
-    maxQualityLabel: 'Spotify Connect SDK (Premium)',
-    requiresAuth: true,
-  };
-
-  async checkHealth(): Promise<SourceHealthCheckResult> {
-    if (!isSpotifyConfigured()) {
-      return {
-        state: 'auth_required',
-        message: 'Optional · Requires Spotify developer credentials (SPOTIFY_CLIENT_ID)',
-      };
-    }
-    return {
-      state: 'auth_required',
-      message: 'Connect your Spotify account in Audio Sources',
-    };
-  }
-
-  async resolveTrack(
-    target: MatchTarget,
-    options: AudioSourceResolveOptions
-  ): Promise<AudioSourceResolveResult> {
-    const start = Date.now();
-    const session = options.spotifySession;
-    if (!isSpotifyConfigured()) {
-      return {
-        status: 'auth_required',
-        message: 'Spotify developer credentials not configured (optional)',
-        latencyMs: Date.now() - start,
-      };
-    }
-    if (!session) {
-      return {
-        status: 'auth_required',
-        message: 'Spotify account not connected',
-        latencyMs: Date.now() - start,
-      };
-    }
-    if (!session.profile.isPremium) {
-      return {
-        status: 'auth_required',
-        message: 'Spotify Premium required for official Spotify playback; using audio fallback',
-        latencyMs: Date.now() - start,
-      };
-    }
-
-    try {
-      const cleanTitle = extractCoreTrackTitle(target.title) || target.title;
-      const primaryArtist = target.artist.split(/[,&]/)[0]?.trim() || target.artist;
-      const query = `${cleanTitle} ${primaryArtist}`.trim();
-      const tracks = await searchSpotifyTracks(query, session.accessToken, true, 8);
-      const latencyMs = Date.now() - start;
-
-      if (!tracks.length) {
-        return { status: 'no_matching_track', message: 'No matching track on Spotify', latencyMs };
-      }
-
-      let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
-      for (const cand of tracks) {
-        const evalRes = evaluateTrackMatch(target, {
-          title: cand.title,
-          artist: cand.artist,
-          album: cand.album,
-          duration: cand.duration,
-          releaseYear: cand.releaseYear,
-          isrc: cand.isrc,
-        });
-        if (!evalRes.accepted) continue;
-        if (!best || evalRes.score > best.evalRes.score) {
-          best = { track: cand, evalRes };
-        }
-      }
-
-      if (!best) {
-        return { status: 'no_matching_track', message: 'No matching original recording on Spotify', latencyMs };
-      }
-
-      const audioInfo: AudioStreamInfo = {
-        codec: 'AAC',
-        container: 'Spotify Web Playback SDK',
-        bitrateKbps: 256,
-        sampleRateHz: 44100,
-        channels: 2,
-        isLossless: false,
-        sourceId: this.id,
-        sourceName: this.name,
-        matchConfidence: best.evalRes.confidence,
-        matchReason: best.evalRes.matchedBy.join(', '),
-      };
-
-      const resolvedTrack: Track = {
-        ...best.track,
-        sourceId: this.id,
-        sourceName: this.name,
-        audioInfo,
-      };
-
-      return {
-        status: 'connected',
-        message: `Matched on Spotify (${Math.round(best.evalRes.confidence * 100)}% confidence)`,
-        latencyMs,
-        candidate: {
-          sourceId: this.id,
-          sourceName: this.name,
-          provider: 'spotify',
-          track: resolvedTrack,
-          audioInfo,
-          confidence: best.evalRes.confidence,
-          qualityScore: computeQualityScore(audioInfo, options.preferredQuality),
-        },
-      };
-    } catch {
-      return {
-        status: 'unavailable',
-        message: 'Spotify API temporarily unreachable',
-        latencyMs: Date.now() - start,
-      };
-    }
-  }
-}
-
 // ============================================================================
-// Custom BitChord-Compatible Audio Addon Validation & Adapter
+// Custom Compatible Audio Addon Validation & Adapter
 // ============================================================================
 
 export interface AddonValidationResponse {
@@ -1066,14 +900,21 @@ export async function validateAddonManifest(params: {
       return {
         ok: false,
         health: 'auth_required',
-        message: 'Addon requires authentication. Provide a valid token or header.',
+        message: 'Auth required · Provide a valid token',
+      };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        health: 'invalid_manifest',
+        message: 'No manifest at that URL',
       };
     }
     if (!res.ok) {
       return {
         ok: false,
         health: 'unavailable',
-        message: `Addon manifest endpoint returned HTTP ${res.status}.`,
+        message: `Can't reach it right now · HTTP ${res.status}`,
       };
     }
 
@@ -1278,7 +1119,7 @@ class CustomAddonAudioSource implements AudioSource {
     this.id = config.id;
     this.name = config.name;
     this.description =
-      config.description || `Custom BitChord-compatible audio addon (${new URL(config.baseUrl).hostname})`;
+      config.description || `Custom audio addon (${new URL(config.baseUrl).hostname})`;
     this.iconUrl = config.icon;
     this.baseUrl = config.baseUrl;
     this.version = config.version;
@@ -1321,7 +1162,9 @@ class CustomAddonAudioSource implements AudioSource {
         ...buildAuthHeaders(this.config.authToken, this.config.authHeaderName),
       };
 
-      const query = `${target.title} ${target.artist.split(/[,&]/)[0] || ''}`.trim();
+      const query =
+        buildVersionAwareSearchQueries(target)[0] ||
+        `${target.title} ${target.artist.split(/[,&]/)[0] || ''}`.trim();
       const searchUrl = new URL(`${this.config.baseUrl}${this.config.searchPath || '/search'}`);
       searchUrl.searchParams.set('q', query);
       searchUrl.searchParams.set('limit', '10');
@@ -1407,14 +1250,18 @@ class CustomAddonAudioSource implements AudioSource {
             ? Math.round(item.duration > 3600 ? item.duration / 1000 : item.duration)
             : 0;
 
-        const evalRes = evaluateTrackMatch(target, {
-          title,
-          artist,
-          album: typeof item.album === 'string' ? item.album : item.album?.name,
-          duration: durationSec,
-          releaseYear: item.releaseYear ? String(item.releaseYear).slice(0, 4) : undefined,
-          isrc: typeof item.isrc === 'string' ? item.isrc : undefined,
-        });
+        const evalRes = evaluateTrackMatch(
+          target,
+          {
+            title,
+            artist,
+            album: typeof item.album === 'string' ? item.album : item.album?.name,
+            duration: durationSec,
+            releaseYear: item.releaseYear ? String(item.releaseYear).slice(0, 4) : undefined,
+            isrc: typeof item.isrc === 'string' ? item.isrc : undefined,
+          },
+          { maxDurationToleranceSec: options.maxDurationToleranceSec }
+        );
         if (!evalRes.accepted) continue;
         if (!best || evalRes.score > best.evalRes.score) {
           best = { item, evalRes };
@@ -1902,11 +1749,15 @@ class WebDavAudioSource implements AudioSource {
 
       for (const entry of files) {
         const meta = parseMetadataFromWebDavEntry(entry);
-        const evalRes = evaluateTrackMatch(target, {
-          title: meta.title,
-          artist: meta.artist,
-          album: meta.album,
-        });
+        const evalRes = evaluateTrackMatch(
+          target,
+          {
+            title: meta.title,
+            artist: meta.artist,
+            album: meta.album,
+          },
+          { maxDurationToleranceSec: options.maxDurationToleranceSec }
+        );
         if (!evalRes.accepted) continue;
         if (!best || evalRes.score > best.evalRes.score) {
           best = { entry, meta, evalRes };
@@ -1998,11 +1849,366 @@ class WebDavAudioSource implements AudioSource {
 }
 
 // ============================================================================
+// Personal SMB Share Source (via User-Controlled HTTPS Gateway)
+// ============================================================================
+
+function resolveSmbGatewayEndpoint(config: SmbSourceConfig): string {
+  const custom = (config.gatewayUrl || '').trim().replace(/\/+$/, '');
+  if (custom) return custom;
+  return (process.env.SMB_GATEWAY_URL || '').trim().replace(/\/+$/, '');
+}
+
+function buildSmbGatewayPayload(config: SmbSourceConfig) {
+  return {
+    host: config.host.trim(),
+    port: typeof config.port === 'number' && Number.isFinite(config.port) ? config.port : 445,
+    shareName: config.shareName.trim(),
+    folderPath: (config.folderPath || '').trim(),
+    username: config.username?.trim() || undefined,
+    password: config.password || undefined,
+  };
+}
+
+export async function testSmbGatewayConnection(config: SmbSourceConfig): Promise<{
+  ok: boolean;
+  health: SourceHealthState;
+  message: string;
+  unsupported?: boolean;
+  trackCount?: number;
+}> {
+  if (!config.host?.trim() || !config.shareName?.trim()) {
+    return {
+      ok: false,
+      health: 'invalid_manifest',
+      message: 'Hostname and share name are required.',
+    };
+  }
+
+  const gatewayUrl = resolveSmbGatewayEndpoint(config);
+  if (!gatewayUrl) {
+    return {
+      ok: false,
+      health: 'unavailable',
+      unsupported: true,
+      message: 'Browsers cannot connect directly to SMB. Configure an HTTPS SMB gateway URL.',
+    };
+  }
+
+  let parsedGateway: URL;
+  try {
+    parsedGateway = new URL(gatewayUrl);
+  } catch {
+    return {
+      ok: false,
+      health: 'invalid_manifest',
+      message: 'Invalid HTTPS SMB gateway URL format.',
+    };
+  }
+
+  if (parsedGateway.protocol !== 'https:') {
+    return {
+      ok: false,
+      health: 'invalid_manifest',
+      message: 'SMB gateway URL must use HTTPS.',
+    };
+  }
+
+  const safety = await validateSafeExternalUrl(`${gatewayUrl}/test`);
+  if (!safety.ok) {
+    return {
+      ok: false,
+      health: 'invalid_manifest',
+      message: safety.reason || 'Blocked unsafe SMB gateway URL.',
+    };
+  }
+
+  try {
+    const res = await safeFetch(`${gatewayUrl}/test`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(buildSmbGatewayPayload(config)),
+      timeoutMs: 7000,
+    });
+
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        health: 'auth_required',
+        message: 'SMB authentication failed. Check username and password.',
+      };
+    }
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        health: 'unavailable',
+        message: `SMB gateway returned HTTP ${res.status}`,
+      };
+    }
+
+    const json = await readBoundedJson<Record<string, unknown>>(res, 65_536).catch(
+      (): Record<string, unknown> => ({})
+    );
+    if (json && json.ok === false) {
+      return {
+        ok: false,
+        health: 'unavailable',
+        message: typeof json.message === 'string' ? json.message : 'SMB share check failed.',
+      };
+    }
+
+    const trackCount = typeof json?.trackCount === 'number' ? json.trackCount : undefined;
+    return {
+      ok: true,
+      health: 'connected',
+      trackCount,
+      message:
+        typeof json?.message === 'string' && json.message
+          ? json.message
+          : typeof trackCount === 'number'
+          ? `Connected · ${trackCount} audio file(s)`
+          : 'Connected via HTTPS SMB gateway',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      health: 'unavailable',
+      message: err instanceof Error ? err.message : 'Unable to reach SMB gateway.',
+    };
+  }
+}
+
+class SmbGatewayAudioSource implements AudioSource {
+  readonly id: string;
+  readonly name: string;
+  readonly type: AudioSourceType = 'smb';
+  readonly description: string;
+  readonly iconKey = 'hard-drive';
+  readonly removable = true;
+  readonly configurable = true;
+  readonly baseUrl: string;
+  readonly capabilities: AudioSourceCapabilities;
+  private readonly config: SmbSourceConfig;
+
+  constructor(config: SmbSourceConfig) {
+    this.config = config;
+    this.id = config.id;
+    this.name = config.name || `${config.host}/${config.shareName}`;
+    this.baseUrl = `${config.host}${config.port && config.port !== 445 ? `:${config.port}` : ''}/${config.shareName}`;
+    this.description = `SMB share (${this.baseUrl})`;
+    this.capabilities = {
+      supportsSearch: true,
+      supportsFullPlayback: true,
+      supportsLossless: true,
+      supportsDownloads: Boolean(config.allowDownloads),
+      supportsRangeRequests: true,
+      supportedFormats: ['FLAC', 'ALAC', 'WAV', 'AAC', 'MP3', 'OPUS', 'OGG'],
+      maxQualityLabel: 'Lossless (FLAC / WAV / ALAC)',
+      requiresAuth: Boolean(config.username),
+    };
+  }
+
+  async checkHealth(): Promise<SourceHealthCheckResult> {
+    const start = Date.now();
+    const res = await testSmbGatewayConnection(this.config);
+    return {
+      state: res.health,
+      message: res.message,
+      latencyMs: Date.now() - start,
+    };
+  }
+
+  async resolveTrack(
+    target: MatchTarget,
+    options: AudioSourceResolveOptions
+  ): Promise<AudioSourceResolveResult> {
+    const start = Date.now();
+    const gatewayUrl = resolveSmbGatewayEndpoint(this.config);
+    if (!gatewayUrl) {
+      return {
+        status: 'unavailable',
+        message: 'Requires HTTPS SMB gateway URL',
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    try {
+      const parsed = new URL(gatewayUrl);
+      if (parsed.protocol !== 'https:') {
+        return {
+          status: 'invalid_manifest',
+          message: 'SMB gateway URL must use HTTPS',
+          latencyMs: Date.now() - start,
+        };
+      }
+      const safety = await validateSafeExternalUrl(`${gatewayUrl}/search`);
+      if (!safety.ok) {
+        return {
+          status: 'unavailable',
+          message: safety.reason || 'Blocked unsafe SMB gateway URL',
+          latencyMs: Date.now() - start,
+        };
+      }
+
+      const query = `${target.title} ${target.artist.split(/[,&]/)[0] || ''}`.trim();
+      const res = await safeFetch(`${gatewayUrl}/search`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          ...buildSmbGatewayPayload(this.config),
+          query,
+          title: target.title,
+          artist: target.artist,
+        }),
+        timeoutMs: 7500,
+      });
+      const latencyMs = Date.now() - start;
+
+      if (res.status === 401 || res.status === 403) {
+        return { status: 'auth_required', message: 'SMB authentication required', latencyMs };
+      }
+      if (!res.ok) {
+        return { status: 'unavailable', message: `SMB gateway returned HTTP ${res.status}`, latencyMs };
+      }
+
+      const json = await readBoundedJson<any>(res, 262_144);
+      const rawItems: any[] = Array.isArray(json)
+        ? json
+        : Array.isArray(json?.tracks)
+        ? json.tracks
+        : Array.isArray(json?.results)
+        ? json.results
+        : Array.isArray(json?.items)
+        ? json.items
+        : [];
+
+      if (!rawItems.length) {
+        return { status: 'no_matching_track', message: 'Track not found in SMB share', latencyMs };
+      }
+
+      let best: { item: any; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
+      for (const item of rawItems) {
+        if (!item || typeof item !== 'object') continue;
+        const itemTitle = String(item.title || item.name || '').trim();
+        const itemArtist = String(item.artist || item.artistName || target.artist).trim();
+        if (!itemTitle) continue;
+        const durationSec = typeof item.duration === 'number' ? Math.round(item.duration) : undefined;
+        const evalRes = evaluateTrackMatch(
+          target,
+          {
+            title: itemTitle,
+            artist: itemArtist,
+            album: typeof item.album === 'string' ? item.album : undefined,
+            duration: durationSec,
+          },
+          { maxDurationToleranceSec: options.maxDurationToleranceSec }
+        );
+        if (!evalRes.accepted) continue;
+        if (!best || evalRes.score > best.evalRes.score) {
+          best = { item, evalRes };
+        }
+      }
+
+      if (!best) {
+        return { status: 'no_matching_track', message: 'No matching track in SMB share', latencyMs };
+      }
+
+      const rawStreamUrl = String(best.item.streamURL || best.item.streamUrl || best.item.url || '').trim();
+      if (!rawStreamUrl) {
+        return { status: 'unavailable', message: 'SMB gateway returned no stream URL', latencyMs };
+      }
+      const absStream = new URL(rawStreamUrl, `${gatewayUrl}/`).toString();
+      const streamSafety = await validateSafeExternalUrl(absStream);
+      if (!streamSafety.ok) {
+        return {
+          status: 'unavailable',
+          message: streamSafety.reason || 'Blocked unsafe SMB stream URL',
+          latencyMs,
+        };
+      }
+
+      const codec = normalizeCodec(String(best.item.codec || best.item.format || ''), absStream);
+      const lossless = isLosslessCodec(codec);
+      const audioInfo: AudioStreamInfo = {
+        codec,
+        isLossless: lossless,
+        channels: 2,
+        sourceId: this.id,
+        sourceName: this.name,
+        matchConfidence: best.evalRes.confidence,
+        matchReason: best.evalRes.matchedBy.join(', '),
+      };
+
+      const ticket = registerStreamTicket({
+        targetUrl: absStream,
+        allowDownload: this.config.allowDownloads,
+        sourceId: this.id,
+      });
+      const proxiedUrl = `/api/sources/stream-proxy?ticket=${encodeURIComponent(ticket)}`;
+
+      const resolvedTrack: Track = {
+        id: `${this.id}_${String(best.item.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}`,
+        provider: 'smb',
+        title: String(best.item.title || best.item.name || target.title),
+        artist: String(best.item.artist || target.artist),
+        album: String(best.item.album || target.album || this.config.shareName),
+        artwork: '',
+        duration: typeof best.item.duration === 'number' ? Math.round(best.item.duration) : target.duration || 0,
+        playbackRef: proxiedUrl,
+        downloadUrl: this.config.allowDownloads ? proxiedUrl : undefined,
+        sourceId: this.id,
+        sourceName: this.name,
+        audioInfo,
+        isDownloadable: this.config.allowDownloads,
+        playbackStatus: 'full-audio',
+        capabilities: {
+          audioOnly: true,
+          requiresVisibleVideo: false,
+          supportsEqualizer: true,
+          supportsVisualizer: true,
+          supportsCrossfade: true,
+          supportsPlaybackSpeed: true,
+          supportsOfflineDownload: this.config.allowDownloads,
+          isPreviewOnly: false,
+          qualityLabel: formatQualityBadge(audioInfo),
+        },
+      };
+
+      return {
+        status: 'connected',
+        message: `Matched (${Math.round(best.evalRes.confidence * 100)}% confidence)`,
+        latencyMs,
+        candidate: {
+          sourceId: this.id,
+          sourceName: this.name,
+          provider: 'smb',
+          track: resolvedTrack,
+          audioInfo,
+          confidence: best.evalRes.confidence,
+          qualityScore: computeQualityScore(audioInfo, options.preferredQuality),
+        },
+      };
+    } catch {
+      return {
+        status: 'unavailable',
+        message: 'SMB gateway unavailable',
+        latencyMs: Date.now() - start,
+      };
+    }
+  }
+}
+
+// ============================================================================
 // SourceRegistry & SourceResolver
 // ============================================================================
 
 const BUILTIN_BACKEND_SOURCES: AudioSource[] = [
-  new SpotifyAudioSource(),
   new SaavnAudioSource(),
   new AudiusAudioSource(),
   new JamendoAudioSource(),
@@ -2014,9 +2220,9 @@ export interface RegistryRequestOptions {
   disabledSources?: string[];
   customAddons?: CustomAddonConfig[];
   webdavSources?: WebDavSourceConfig[];
+  smbSources?: SmbSourceConfig[];
   refresh?: boolean;
   localTrackCount?: number;
-  spotifySession?: SpotifySessionRecord | null;
 }
 
 function buildOrderedSourceIds(
@@ -2027,6 +2233,7 @@ function buildOrderedSourceIds(
   const ordered: string[] = [];
   if (Array.isArray(customOrder)) {
     for (const id of customOrder) {
+      if (id === 'youtube_music') continue;
       if (allIds.includes(id) && !seen.has(id)) {
         seen.add(id);
         ordered.push(id);
@@ -2034,10 +2241,14 @@ function buildOrderedSourceIds(
     }
   }
   for (const id of allIds) {
+    if (id === 'youtube_music') continue;
     if (!seen.has(id)) {
       seen.add(id);
       ordered.push(id);
     }
+  }
+  if (allIds.includes('youtube_music')) {
+    ordered.push('youtube_music');
   }
   return ordered;
 }
@@ -2052,9 +2263,12 @@ export async function getSourceRegistryDescriptors(
   const webdavSources = (options.webdavSources || [])
     .slice(0, 6)
     .map((cfg) => new WebDavAudioSource(cfg));
+  const smbSources = (options.smbSources || [])
+    .slice(0, 6)
+    .map((cfg) => new SmbGatewayAudioSource(cfg));
 
   const backendMap = new Map<string, AudioSource>();
-  for (const s of [...BUILTIN_BACKEND_SOURCES, ...customSources, ...webdavSources]) {
+  for (const s of [...BUILTIN_BACKEND_SOURCES, ...customSources, ...webdavSources, ...smbSources]) {
     backendMap.set(s.id, s);
   }
 
@@ -2062,7 +2276,7 @@ export async function getSourceRegistryDescriptors(
     'local',
     ...customSources.map((s) => s.id),
     ...webdavSources.map((s) => s.id),
-    'spotify',
+    ...smbSources.map((s) => s.id),
     'audius',
     'jamendo',
     'saavn',
@@ -2102,49 +2316,6 @@ export async function getSourceRegistryDescriptors(
         };
       }
 
-      if (id === 'spotify') {
-        const configured = isSpotifyConfigured();
-        const session = options.spotifySession;
-        const isConnected = Boolean(session);
-        const isPremium = Boolean(session?.profile.isPremium);
-        const health: SourceHealthState = isConnected ? 'connected' : 'auth_required';
-        const healthMessage = !configured
-          ? 'Optional · Developer credentials (SPOTIFY_CLIENT_ID) not set'
-          : !session
-          ? 'Optional · Click Connect Spotify to link your account'
-          : isPremium
-          ? `Connected as ${session.profile.displayName} (Premium)`
-          : `Connected as ${session.profile.displayName} (Free · Playlists/Metadata; Premium needed for Spotify playback)`;
-
-        return {
-          id: 'spotify',
-          name: 'Spotify',
-          type: 'builtin',
-          description:
-            'Optional official Spotify OAuth for playlists, track ID, and Premium Web Playback SDK.',
-          iconKey: 'spotify',
-          enabled: enabled && isConnected,
-          priority: index,
-          health,
-          healthMessage,
-          lastCheckedAt: Date.now(),
-          capabilities: {
-            supportsSearch: true,
-            supportsFullPlayback: isPremium,
-            supportsLossless: false,
-            supportsDownloads: false,
-            supportsRangeRequests: false,
-            supportedFormats: ['AAC', 'OGG'],
-            maxQualityLabel: isPremium
-              ? 'Spotify Connect SDK · 256 kbps AAC'
-              : 'Catalog & Playlists (Premium for Playback)',
-            requiresAuth: true,
-          },
-          removable: false,
-          configurable: false,
-        };
-      }
-
       if (id === 'youtube_music') {
         return {
           id: 'youtube_music',
@@ -2155,7 +2326,7 @@ export async function getSourceRegistryDescriptors(
           enabled: true,
           priority: index,
           health: 'connected',
-          healthMessage: 'Lossy · Full catalogue · Radio (YouTube.js Innertube)',
+          healthMessage: 'Lossy · Full catalogue · Radio',
           lastCheckedAt: Date.now(),
           capabilities: {
             supportsSearch: true,
@@ -2173,7 +2344,7 @@ export async function getSourceRegistryDescriptors(
       }
 
       const src = backendMap.get(id)!;
-      const healthCacheKey = `source_health_v1:${src.id}:${src.baseUrl || 'builtin'}`;
+      const healthCacheKey = `source_health_v2:${src.id}:${src.baseUrl || 'builtin'}`;
       let healthResult = options.refresh
         ? undefined
         : apiCache.get<SourceHealthCheckResult>(healthCacheKey);
@@ -2217,14 +2388,16 @@ export interface MultiSourceResolveRequest {
   isrc?: string;
   language?: string;
   videoId?: string;
+  mode?: 'playback' | 'download';
   preferredQuality?: AudioQualityPreference;
+  trackLengthToleranceSec?: number;
   sourceOrder?: string[];
   disabledSources?: string[];
   excludeSourceIds?: string[];
   customAddons?: CustomAddonConfig[];
   webdavSources?: WebDavSourceConfig[];
+  smbSources?: SmbSourceConfig[];
   sourceConfigs?: Record<string, Record<string, string | boolean>>;
-  spotifySession?: SpotifySessionRecord | null;
 }
 
 async function enrichTargetWithCatalog(title: string, artist: string): Promise<{
@@ -2253,9 +2426,9 @@ async function enrichTargetWithCatalog(title: string, artist: string): Promise<{
         const rArtistNorm = normalizeMatchText(String(r.artistName || ''));
         const rTags = extractRecordingVersions(String(r.trackName || ''));
 
-        // Avoid picking a slowed or remix version when original was requested
-        for (const badTag of ['slowed', 'remix', 'mashup', 'sped_up', 'live', 'acoustic', 'lofi'] as const) {
-          if (!targetTags.has(badTag) && rTags.has(badTag)) {
+        // Require exact version tag parity so a studio recording's duration never overwrites a slowed/remix/live version
+        for (const vTag of ['slowed', 'reverb', 'remix', 'mashup', 'sped_up', 'live', 'acoustic', 'lofi', 'instrumental'] as const) {
+          if (targetTags.has(vTag) !== rTags.has(vTag)) {
             return false;
           }
         }
@@ -2317,6 +2490,7 @@ export async function resolvePlaybackAcrossSources(
     language: req.language,
   };
 
+  const targetVersionInfo = analyzeTrackRecordingVersion(title, artist, req.album);
   if (!target.duration || target.duration <= 35) {
     const cat = await enrichTargetWithCatalog(title, artist).catch(() => null);
     if (cat?.duration) {
@@ -2326,7 +2500,7 @@ export async function resolvePlaybackAcrossSources(
         album: target.album || cat.album,
         releaseYear: target.releaseYear || cat.releaseYear,
       };
-    } else {
+    } else if (targetVersionInfo.isOriginalStudio) {
       const mb = await verifyRecordingWithMusicBrainz(title, artist).catch(() => null);
       if (mb?.duration) {
         target = {
@@ -2346,24 +2520,31 @@ export async function resolvePlaybackAcrossSources(
   const webdavSources = (req.webdavSources || [])
     .slice(0, 6)
     .map((cfg) => new WebDavAudioSource(cfg));
+  const smbSources = (req.smbSources || [])
+    .slice(0, 6)
+    .map((cfg) => new SmbGatewayAudioSource(cfg));
 
   const backendMap = new Map<string, AudioSource>();
-  for (const s of [...BUILTIN_BACKEND_SOURCES, ...customSources, ...webdavSources]) {
+  for (const s of [...BUILTIN_BACKEND_SOURCES, ...customSources, ...webdavSources, ...smbSources]) {
     backendMap.set(s.id, s);
   }
 
   const allBackendIds = [
     ...customSources.map((s) => s.id),
     ...webdavSources.map((s) => s.id),
-    ...(req.spotifySession ? ['spotify'] : []),
+    ...smbSources.map((s) => s.id),
     'saavn',
     'audius',
     'jamendo',
     'youtube_music',
   ];
   const orderedIds = buildOrderedSourceIds(allBackendIds, req.sourceOrder).filter(
-    (id) => backendMap.has(id) && !disabledSet.has(id)
+    (id) => backendMap.has(id) && (id === 'youtube_music' || !disabledSet.has(id))
   );
+
+  const rawTol = Number(req.trackLengthToleranceSec);
+  const maxDurationToleranceSec =
+    Number.isFinite(rawTol) && rawTol >= 1 && rawTol <= 15 ? Math.round(rawTol) : 5;
 
   // Resolve in parallel across enabled sources while strictly preserving user priority order
   const results = await Promise.all(
@@ -2372,7 +2553,7 @@ export async function resolvePlaybackAcrossSources(
       const res = await source.resolveTrack(target, {
         preferredQuality,
         sourceConfig: req.sourceConfigs?.[id],
-        spotifySession: req.spotifySession,
+        maxDurationToleranceSec,
       });
       return { source, priorityIndex, res };
     })
@@ -2416,15 +2597,22 @@ export async function resolvePlaybackAcrossSources(
     }
   }
 
+  const cleanReqVideoId = (req.videoId || '').replace(/^ytm_/, '').trim();
+  const hasValidReqVideoId = /^[a-zA-Z0-9_-]{11}$/.test(cleanReqVideoId);
+  const isDownloadMode = req.mode === 'download';
+
   // Determine official video candidate (for unified playback or fallback)
   let officialVideoCandidate: OfficialVideoCandidate | null = null;
-  if (req.videoId) {
+  if (hasValidReqVideoId) {
+    const matchedVid = videoCandidates.find(
+      (v) => (v.track.videoId || v.track.playbackRef || '').replace(/^ytm_/, '') === cleanReqVideoId
+    );
     officialVideoCandidate = {
-      videoId: req.videoId,
-      title,
-      artist,
-      duration: target.duration || 0,
-      artwork: '',
+      videoId: cleanReqVideoId,
+      title: matchedVid?.track.title || title,
+      artist: matchedVid?.track.artist || artist,
+      duration: matchedVid?.track.duration || target.duration || 0,
+      artwork: matchedVid?.track.artwork || '',
     };
   } else if (videoCandidates.length > 0) {
     const topVid = videoCandidates[0];
@@ -2435,74 +2623,39 @@ export async function resolvePlaybackAcrossSources(
       duration: topVid.track.duration,
       artwork: topVid.track.artwork,
     };
-  } else {
+  } else if (!disabledSet.has('youtube_music')) {
     try {
-      const cleanTitle = extractCoreTrackTitle(title) || title;
-      const primaryArtist = artist.split(/[,&]/)[0]?.trim() || artist;
+      const fallbackQuery =
+        buildVersionAwareSearchQueries(target)[0] ||
+        `${extractCoreTrackTitle(title) || title} ${artist.split(/[,&]/)[0]?.trim() || artist}`.trim();
       const [songMatches, videoMatches] = await Promise.all([
-        searchYouTubeMusic(`${cleanTitle} ${primaryArtist}`, 6, { mode: 'songs', gl: 'US' }).catch(() => []),
-        searchYouTubeMusic(`${cleanTitle} ${primaryArtist}`, 6, { mode: 'videos', gl: 'US' }).catch(() => []),
+        searchYouTubeMusic(fallbackQuery, 6, { mode: 'songs', gl: 'US' }).catch(() => []),
+        searchYouTubeMusic(fallbackQuery, 6, { mode: 'videos', gl: 'US' }).catch(() => []),
       ]);
 
       const allMatches = [...songMatches, ...videoMatches];
-      const targetTags = extractRecordingVersions(`${target.title} ${target.album || ''}`);
-      const targetCoreTitle = extractCoreTrackTitle(target.title);
-      const targetArtistNorm = normalizeMatchText(target.artist);
+      let bestVerifiedVideo: { cand: Track; score: number } | null = null;
+      for (const cand of allMatches) {
+        if (!cand.playbackRef) continue;
+        const evalRes = evaluateTrackMatch(
+          target,
+          {
+            title: cand.title,
+            artist: cand.artist,
+            album: cand.album,
+            duration: cand.duration,
+            releaseYear: cand.releaseYear,
+          },
+          { maxDurationToleranceSec }
+        );
+        if (!evalRes.accepted) continue;
+        if (!bestVerifiedVideo || evalRes.score > bestVerifiedVideo.score) {
+          bestVerifiedVideo = { cand, score: evalRes.score };
+        }
+      }
 
-      // Score candidates to reject bad variants (extended, slowed, sped_up, etc.) and match duration
-      const scoredCandidates = allMatches
-        .map((cand) => {
-          if (!cand.playbackRef) return { cand, score: -999 };
-          const candTags = extractRecordingVersions(`${cand.title} ${cand.album || ''} ${cand.artist}`);
-          const candTitleLower = cand.title.toLowerCase();
-
-          // Reject unrequested variants
-          const badVariants = ['slowed', 'sped_up', 'remix', 'mashup', 'lofi', 'karaoke', 'cover', 'instrumental'] as const;
-          for (const b of badVariants) {
-            if (!targetTags.has(b) && candTags.has(b)) {
-              return { cand, score: -500 };
-            }
-          }
-          if (
-            !target.title.toLowerCase().includes('extended') &&
-            (candTitleLower.includes('extended') ||
-              candTitleLower.includes('1 hour') ||
-              candTitleLower.includes('1h') ||
-              candTitleLower.includes('loop') ||
-              candTitleLower.includes('bass boosted'))
-          ) {
-            return { cand, score: -500 };
-          }
-
-          let score = 0;
-          const candCoreTitle = extractCoreTrackTitle(cand.title);
-          if (candCoreTitle && candCoreTitle === targetCoreTitle) {
-            score += 55;
-          } else if (targetCoreTitle && (candCoreTitle.includes(targetCoreTitle) || targetCoreTitle.includes(candCoreTitle))) {
-            score += 35;
-          }
-
-          const candArtistNorm = normalizeMatchText(cand.artist);
-          const candTitleNorm = normalizeMatchText(cand.title);
-          if (targetArtistNorm && (candArtistNorm.includes(targetArtistNorm) || candTitleNorm.includes(targetArtistNorm))) {
-            score += 30;
-          }
-
-          if (target.duration && target.duration > 35 && cand.duration && cand.duration > 35) {
-            const diff = Math.abs(cand.duration - target.duration);
-            if (diff <= 3) score += 40;
-            else if (diff <= 8) score += 25;
-            else if (diff <= 16) score += 10;
-            else if (diff > 45) score -= 60;
-          }
-
-          return { cand, score };
-        })
-        .filter((item) => item.score > 0)
-        .sort((a, b) => b.score - a.score);
-
-      const topMatch = scoredCandidates[0]?.cand || allMatches[0];
-      if (topMatch?.playbackRef) {
+      if (bestVerifiedVideo?.cand.playbackRef) {
+        const topMatch = bestVerifiedVideo.cand;
         officialVideoCandidate = {
           videoId: topMatch.playbackRef,
           title: topMatch.title,
@@ -2514,6 +2667,71 @@ export async function resolvePlaybackAcrossSources(
     } catch {
       // Ignore
     }
+  }
+
+  // 0. When resolving for normal playback (not download) and the selected track has a valid YouTube Music videoId,
+  // prioritize that exact YouTube Music recording so third-party search results never replace the selected song.
+  if (!isDownloadMode && hasValidReqVideoId && !disabledSet.has('youtube_music')) {
+    const exactVideoCand = videoCandidates.find(
+      (v) => (v.track.videoId || v.track.playbackRef || '').replace(/^ytm_/, '') === cleanReqVideoId
+    );
+    const exactYtAudioInfo: AudioStreamInfo = exactVideoCand?.audioInfo || {
+      codec: 'AAC',
+      container: 'MP4',
+      bitrateKbps: 256,
+      sampleRateHz: 44100,
+      channels: 2,
+      isLossless: false,
+      sourceId: 'youtube_music',
+      sourceName: 'YouTube Music',
+      matchConfidence: 1,
+      matchReason: 'exact_video_id',
+    };
+    const exactYtTrack: Track = exactVideoCand?.track
+      ? {
+          ...exactVideoCand.track,
+          videoId: cleanReqVideoId,
+          playbackRef: cleanReqVideoId,
+        }
+      : {
+          id: `ytm_${cleanReqVideoId}`,
+          title,
+          artist,
+          album: target.album || '',
+          artwork: officialVideoCandidate?.artwork || '',
+          duration: target.duration || officialVideoCandidate?.duration || 0,
+          provider: 'youtube',
+          playbackRef: cleanReqVideoId,
+          videoId: cleanReqVideoId,
+          sourceId: 'youtube_music',
+          sourceName: 'YouTube Music',
+          audioInfo: exactYtAudioInfo,
+          playbackStatus: 'official-video',
+          capabilities: {
+            audioOnly: false,
+            requiresVisibleVideo: true,
+            supportsEqualizer: false,
+            supportsVisualizer: false,
+            supportsCrossfade: false,
+            supportsPlaybackSpeed: true,
+            supportsOfflineDownload: false,
+            isPreviewOnly: false,
+            qualityLabel: 'YouTube Official · High',
+          },
+        };
+
+    return {
+      resolved: true,
+      sourceType: 'official-video',
+      track: exactYtTrack,
+      audioInfo: exactYtAudioInfo,
+      sourceId: 'youtube_music',
+      sourceName: 'YouTube Music',
+      candidates: [...audioCandidates, ...videoCandidates],
+      attempts,
+      officialVideoCandidate,
+      qualityUpgradeAvailable: audioCandidates.length > 0,
+    };
   }
 
   // 1. Direct audio stream is available on enabled providers (Saavn, Audius, Jamendo, Addons, WebDAV)

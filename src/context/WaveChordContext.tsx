@@ -10,6 +10,11 @@ import {
 } from '../lib/colorExtract';
 import { applyLiquidGlassTokens, clampGlassLevel, getPresetDefaultLevel } from '../lib/liquidGlass';
 import {
+  buildKnownMusicTrackIds,
+  filterMusicOnlyTracks,
+  sanitizeYtMusicLibrarySync,
+} from '../lib/musicFilter';
+import {
   checkPersistentStorage,
   clearHistoryLocal,
   clearYtmLibraryCachesForAccount,
@@ -388,6 +393,7 @@ interface WaveChordContextValue {
   setSleepTimerEndOfTrack: (enabled: boolean) => void;
   extendSleepTimer: (extraMinutes: number) => void;
   addToQueue: (track: Track, playNext?: boolean) => void;
+  addTracksToQueue: (tracks: Track[], playNext?: boolean, label?: string) => void;
   removeFromQueue: (index: number) => void;
   removeQueueIndices: (indices: number[]) => void;
   reorderQueue: (fromIdx: number, toIdx: number) => void;
@@ -435,6 +441,7 @@ interface WaveChordContextValue {
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<void>;
   removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
   reorderPlaylistTracks: (playlistId: string, fromIdx: number, toIdx: number) => Promise<void>;
+  replacePlaylistTracks: (playlistId: string, orderedTracks: Track[]) => Promise<void>;
   history: HistoryEntry[];
   combinedHistory: HistoryEntry[];
   listeningStats: ListeningStats;
@@ -4412,6 +4419,36 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [pushToast]
   );
 
+  const addTracksToQueue = useCallback(
+    (tracksToAdd: Track[], playNext = false, label?: string) => {
+      if (!tracksToAdd || tracksToAdd.length === 0) return;
+      const incomingIds = new Set(tracksToAdd.map((t) => t.id));
+      setQueue((prev) => {
+        const currentTrackId =
+          indexRef.current >= 0 && indexRef.current < prev.length
+            ? prev[indexRef.current]?.id
+            : null;
+        // Keep currently playing track in place if it overlaps with incoming tracks
+        const dedupIncoming = tracksToAdd.filter((t) => t.id !== currentTrackId);
+        const filtered = prev.filter((t) => t.id === currentTrackId || !incomingIds.has(t.id));
+        if (playNext && indexRef.current >= 0) {
+          const curPos = currentTrackId
+            ? filtered.findIndex((t) => t.id === currentTrackId)
+            : Math.min(indexRef.current, filtered.length - 1);
+          const copy = [...filtered];
+          copy.splice(Math.max(0, curPos) + 1, 0, ...dedupIncoming);
+          return copy;
+        }
+        return [...filtered, ...dedupIncoming];
+      });
+      const countLabel = label
+        ? `"${label}"`
+        : `${tracksToAdd.length} ${tracksToAdd.length === 1 ? 'track' : 'tracks'}`;
+      pushToast(playNext ? `Playing ${countLabel} next.` : `Added ${countLabel} to queue.`, 'success');
+    },
+    [pushToast]
+  );
+
   const removeFromQueue = useCallback((idx: number) => {
     setQueue((prev) => {
       const next = prev.filter((_, i) => i !== idx);
@@ -4477,7 +4514,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   // Combine device-local likes/albums/artists with read-only synced YouTube Music library
-  // scoped strictly to (verifiedUid, activeProfileId) so YTM data never pollutes local storage.
+  // scoped strictly to (verifiedUid, activeProfileId) and sanitized to music-only history/recs
+  // so general YouTube watch history (even from legacy v3 caches) never pollutes WaveChord.
   const activeYtmLibraryForProfile = useMemo<YouTubeMusicLibrarySync | null>(() => {
     const verifiedUid = normalizeVerifiedUid(user?.uid);
     if (!verifiedUid || ytMusicStatus?.connected === false || !ytMusicLibrary) {
@@ -4488,8 +4526,20 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     if (statusProfileId && libProfileId && statusProfileId !== libProfileId) {
       return null;
     }
-    return ytMusicLibrary;
-  }, [user?.uid, ytMusicStatus?.connected, ytMusicStatus?.activeProfile?.id, ytMusicLibrary]);
+    const knownMusicIds = buildKnownMusicTrackIds({
+      likedTracks,
+      playlists,
+      ytLikedTracks: ytMusicLibrary.likedTracks,
+    });
+    return sanitizeYtMusicLibrarySync(ytMusicLibrary, knownMusicIds);
+  }, [
+    user?.uid,
+    ytMusicStatus?.connected,
+    ytMusicStatus?.activeProfile?.id,
+    ytMusicLibrary,
+    likedTracks,
+    playlists,
+  ]);
 
   const combinedLikedTracks = useMemo<Track[]>(() => {
     if (!preferences.showYtmLikedSongs) {
@@ -4787,6 +4837,32 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
     },
     [getAccountOwnerKey, isActiveAccountSession, playlists]
+  );
+
+  const replacePlaylistTracks = useCallback(
+    async (playlistId: string, orderedTracks: Track[]) => {
+      const ownerUid = getAccountOwnerKey();
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return;
+      const target = playlists.find((p) => p.id === playlistId);
+      if (!target || target.readOnly) {
+        if (playlistId.startsWith('ytm_lib_pl_') || target?.readOnly) {
+          pushToast('Imported playlists are read-only.', 'info');
+        }
+        return;
+      }
+      const updated: Playlist = {
+        ...target,
+        tracks: [...orderedTracks],
+        updatedAt: Date.now(),
+        ownerUid,
+      };
+      await savePlaylist(updated, ownerUid);
+      if (!isActiveAccountSession(ownerUid, gen)) return;
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      pushToast('Playlist order saved.', 'success');
+    },
+    [getAccountOwnerKey, isActiveAccountSession, playlists, pushToast]
   );
 
   const clearHistory = useCallback(async () => {
@@ -7377,10 +7453,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ) {
         return;
       }
-      const mergedHist = mergeUniqueTracks(currentLib.historyTracks || [], page.tracks);
+      const knownMusicIds = buildKnownMusicTrackIds({
+        likedTracks,
+        playlists,
+        ytLikedTracks: currentLib.likedTracks,
+      });
+      const musicOnlyPageTracks = filterMusicOnlyTracks(page.tracks, 'history', {
+        knownMusicIds,
+      });
+      const mergedHist = mergeUniqueTracks(currentLib.historyTracks || [], musicOnlyPageTracks);
       const addedCount = mergedHist.length - (currentLib.historyTracks?.length || 0);
       const nextHasMore =
-        addedCount > 0 &&
         Boolean(page.hasMore && page.nextContinuation) &&
         page.nextContinuation !== continuation;
       const updatedLib: YouTubeMusicLibrarySync = {
@@ -7390,8 +7473,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           hasMore: nextHasMore,
           nextContinuation: nextHasMore ? page.nextContinuation : null,
           incompleteReason:
-            addedCount === 0 && page.hasMore
-              ? 'No additional unique listening history items were returned by YouTube Music.'
+            addedCount === 0 && nextHasMore
+              ? 'Filtered out non-music videos on this page. Load more to check older music history.'
               : page.incompleteReason,
         },
       };
@@ -7419,6 +7502,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     activeYtmLibraryForProfile,
     getAccountOwnerKey,
     isActiveAccountSession,
+    likedTracks,
+    playlists,
     pushToast,
     ytMusicStatus?.activeProfile?.id,
   ]);
@@ -7652,7 +7737,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ytMusicLibrary?.activeProfile?.id &&
         ytMusicStatus.activeProfile.id !== ytMusicLibrary.activeProfile.id
     );
-    const needsSchemaRefresh = Boolean(ytMusicLibrary && ytMusicLibrary.schemaVersion !== 3);
+    const needsSchemaRefresh = Boolean(ytMusicLibrary && ytMusicLibrary.schemaVersion !== 4);
     const stale =
       !ytMusicLibrary ||
       needsSchemaRefresh ||
@@ -8937,7 +9022,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ytMusicStatus,
       ytMusicConnecting,
       ytMusicSyncing,
-      ytMusicLibrary,
+      ytMusicLibrary: activeYtmLibraryForProfile,
       startYtMusicSignIn,
       refreshYtMusicStatus,
       selectYtMusicProfile,
@@ -8981,6 +9066,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSleepTimerEndOfTrack,
       extendSleepTimer,
       addToQueue,
+      addTracksToQueue,
       removeFromQueue,
       removeQueueIndices,
       reorderQueue,
@@ -9024,6 +9110,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       addTrackToPlaylist,
       removeTrackFromPlaylist,
       reorderPlaylistTracks,
+      replacePlaylistTracks,
       history,
       combinedHistory,
       listeningStats,
@@ -9152,7 +9239,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ytMusicStatus,
       ytMusicConnecting,
       ytMusicSyncing,
-      ytMusicLibrary,
+      activeYtmLibraryForProfile,
       startYtMusicSignIn,
       refreshYtMusicStatus,
       selectYtMusicProfile,
@@ -9195,6 +9282,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSleepTimerEndOfTrack,
       extendSleepTimer,
       addToQueue,
+      addTracksToQueue,
       removeFromQueue,
       removeQueueIndices,
       reorderQueue,
@@ -9237,6 +9325,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       addTrackToPlaylist,
       removeTrackFromPlaylist,
       reorderPlaylistTracks,
+      replacePlaylistTracks,
       history,
       combinedHistory,
       listeningStats,

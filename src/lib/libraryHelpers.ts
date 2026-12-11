@@ -1,4 +1,5 @@
 import type { ArtistSummary, HistoryEntry, Track } from '../types/music';
+import { isMusicOnlyTrack } from './musicFilter';
 
 export function getCanonicalTrackKey(track: Pick<Track, 'id' | 'videoId' | 'playbackRef'>): string {
   const videoId = String(track.videoId || '').trim();
@@ -53,7 +54,7 @@ export function mergeListeningHistory(
   ytProfileId?: string | null
 ): HistoryEntry[] {
   const sortedLocal = [...localEntries]
-    .filter((entry) => Boolean(entry?.track?.id))
+    .filter((entry) => Boolean(entry?.track?.id) && isMusicOnlyTrack(entry.track, 'history'))
     .sort((a, b) => (b.playedAt ?? 0) - (a.playedAt ?? 0));
 
   if (!remoteTracks || remoteTracks.length === 0) {
@@ -76,7 +77,7 @@ export function mergeListeningHistory(
 
   for (let idx = 0; idx < remoteTracks.length; idx++) {
     const track = remoteTracks[idx];
-    if (!track?.id) continue;
+    if (!track?.id || !isMusicOnlyTrack(track, 'history')) continue;
     const canon = getCanonicalTrackKey(track);
     if (seenRemoteKeys.has(canon) || seenRemoteKeys.has(track.id)) continue;
     if (recentLocalKeys.has(canon) || recentLocalKeys.has(track.id)) continue;
@@ -113,7 +114,7 @@ export function buildRecentlyPlayedTracks(
 
   for (const entry of localEntries) {
     const track = entry?.track;
-    if (!track?.id) continue;
+    if (!track?.id || !isMusicOnlyTrack(track, 'history')) continue;
     const canon = getCanonicalTrackKey(track);
     if (seenLocalKeys.has(canon) || seenLocalKeys.has(track.id)) continue;
     seenLocalKeys.add(canon);
@@ -124,7 +125,7 @@ export function buildRecentlyPlayedTracks(
   const remoteUnique: Track[] = [];
   const seenRemoteKeys = new Set<string>(seenLocalKeys);
   for (const track of remoteTracks || []) {
-    if (!track?.id) continue;
+    if (!track?.id || !isMusicOnlyTrack(track, 'history')) continue;
     const canon = getCanonicalTrackKey(track);
     if (seenRemoteKeys.has(canon) || seenRemoteKeys.has(track.id)) continue;
     seenRemoteKeys.add(canon);
@@ -194,7 +195,9 @@ export function buildLibraryArtistsList(
   const seenTrackIds = new Set<string>();
   const allTracks: Track[] = [
     ...(likedTracks || []),
-    ...(historyEntries || []).map((h) => h.track),
+    ...(historyEntries || [])
+      .map((h) => h.track)
+      .filter((t) => isMusicOnlyTrack(t, 'history')),
     ...(localTracks || []),
   ];
 

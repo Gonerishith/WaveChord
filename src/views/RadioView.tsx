@@ -4,6 +4,7 @@ import { AppIcon } from '../components/AppIcon';
 import { useWaveChord } from '../context/WaveChordContext';
 import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
+import { isMusicOnlyTrack } from '../lib/musicFilter';
 import type { Track } from '../types/music';
 
 interface MoodSectionDef {
@@ -193,7 +194,7 @@ export const RadioView: React.FC = () => {
     ];
     const seen = new Set<string>();
     return merged.filter((t) => {
-      if (seen.has(t.id)) return false;
+      if (seen.has(t.id) || !isMusicOnlyTrack(t, 'recommendation')) return false;
       seen.add(t.id);
       return true;
     });

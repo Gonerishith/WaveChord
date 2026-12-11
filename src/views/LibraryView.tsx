@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
   Download,
-  Edit3,
   FileAudio,
   Folder,
   FolderOpen,
+  Pin,
   Plus,
   ThumbsUp,
   Upload,
@@ -15,8 +15,10 @@ import { Artwork } from '../components/Artwork';
 import { TrackRow } from '../components/TrackRow';
 import { AppIcon } from '../components/AppIcon';
 import { SpotifyBrandIcon } from '../components/BrandIcons';
+import { PlaylistDetailView } from '../components/playlist/PlaylistDetailView';
+import { PlaylistInteractiveCard } from '../components/playlist/PlaylistInteractiveCard';
 import { buildLibraryArtistsList } from '../lib/libraryHelpers';
-import { canTrackAttemptOfflineDownload } from '../lib/audioMetadataExport';
+import { loadPinnedPlaylistIds, subscribePinnedPlaylists } from '../lib/playlistPins';
 import type { Track } from '../types/music';
 
 type LibraryTab = 'overview' | 'playlists' | 'liked' | 'recent' | 'local' | 'offline' | 'albums' | 'artists';
@@ -83,17 +85,11 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     favoriteArtists,
     playlists,
     loadingRemotePlaylistId,
-    loadingMorePlaylistId,
     remotePlaylistErrors,
     loadRemotePlaylistTracks,
-    loadMoreRemotePlaylistTracks,
     selectedPlaylistId,
     setSelectedPlaylistId,
     createPlaylist,
-    renamePlaylist,
-    deletePlaylist,
-    removeTrackFromPlaylist,
-    reorderPlaylistTracks,
     history,
     combinedHistory,
     listeningStats,
@@ -119,9 +115,6 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     toggleFavoriteArtist,
     exportPlaylistsJson,
     importPlaylistsJson,
-    downloadPlaylistForOffline,
-    togglePlaylistOfflineSubscription,
-    isPlaylistSubscribedForOffline,
     downloadQueue,
     pauseDownload,
     resumeDownload,
@@ -135,12 +128,12 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   const [newPlName, setNewPlName] = useState('');
   const [newPlDesc, setNewPlDesc] = useState('');
   const [creating, setCreating] = useState(false);
-  const [editingPl, setEditingPl] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editDesc, setEditDesc] = useState('');
   const [lrcTargetId, setLrcTargetId] = useState<string | null>(null);
   const [isScrolled, setIsScrolled] = useState(false);
   const [visibleArtistCount, setVisibleArtistCount] = useState(24);
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
+    loadPinnedPlaylistIds(user?.uid || 'default')
+  );
 
   const audioInputRef = useRef<HTMLInputElement | null>(null);
   const lrcInputRef = useRef<HTMLInputElement | null>(null);
@@ -149,6 +142,12 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   React.useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    if (selectedPlaylistId) {
+      setTab('playlists');
+    }
+  }, [selectedPlaylistId]);
 
   useEffect(() => {
     setVisibleArtistCount(24);
@@ -173,11 +172,27 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     };
   }, []);
 
+  const accountKey = user?.uid || 'default';
+
+  useEffect(() => {
+    setPinnedIds(loadPinnedPlaylistIds(accountKey));
+    return subscribePinnedPlaylists(() => {
+      setPinnedIds(loadPinnedPlaylistIds(accountKey));
+    });
+  }, [accountKey]);
+
+  const sortedPlaylists = useMemo(() => {
+    if (pinnedIds.length === 0) return playlists;
+    const pinRank = new Map<string, number>();
+    pinnedIds.forEach((id, idx) => pinRank.set(id, idx));
+    return [...playlists].sort((a, b) => {
+      const ra = pinRank.has(a.id) ? pinRank.get(a.id)! : Number.MAX_SAFE_INTEGER;
+      const rb = pinRank.has(b.id) ? pinRank.get(b.id)! : Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+  }, [playlists, pinnedIds]);
+
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId) || null;
-  const activePlaylistLoading = Boolean(
-    activePlaylist && loadingRemotePlaylistId === activePlaylist.id
-  );
-  const activePlaylistError = activePlaylist ? remotePlaylistErrors[activePlaylist.id] || null : null;
 
   useEffect(() => {
     if (
@@ -319,6 +334,15 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     { id: 'albums', label: 'Albums', count: savedAlbums.length },
     { id: 'artists', label: 'Artists', count: libraryArtists.length },
   ];
+
+  if (tab === 'playlists' && activePlaylist) {
+    return (
+      <PlaylistDetailView
+        playlist={activePlaylist}
+        onBack={() => setSelectedPlaylistId(null)}
+      />
+    );
+  }
 
   return (
     <div className="wc-canvas-bg text-zinc-950 dark:text-white min-h-screen overflow-x-clip">
@@ -803,21 +827,22 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 </div>
               </div>
               <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
-                {playlists.map((pl) => {
+                {sortedPlaylists.map((pl) => {
                   const displayCount =
                     pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
                   const ownerLabel = pl.ownerName || user?.displayName || 'Personal';
+                  const isPinned = pinnedIds.includes(pl.id);
                   return (
-                    <button
+                    <PlaylistInteractiveCard
                       key={pl.id}
-                      type="button"
-                      onClick={() => {
+                      playlist={pl}
+                      onOpen={() => {
                         setSelectedPlaylistId(pl.id);
                         setTab('playlists');
                       }}
                       className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                     >
-                      <div className="aspect-square w-full rounded-[16px] overflow-hidden wc-card-surface group-hover:scale-[1.02] transition-transform">
+                      <div className="relative aspect-square w-full rounded-[16px] overflow-hidden wc-card-surface group-hover:scale-[1.02] transition-transform">
                         <CollageArtwork
                           tracks={pl.tracks}
                           fallbackSrc={pl.artwork}
@@ -825,14 +850,22 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         />
                       </div>
                       <div>
-                        <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
-                          {pl.name}
-                        </p>
+                        <div className="flex items-center gap-1 min-w-0">
+                          {isPinned && (
+                            <Pin
+                              aria-label="Pinned playlist"
+                              className="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400 rotate-45"
+                            />
+                          )}
+                          <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
+                            {pl.name}
+                          </p>
+                        </div>
                         <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
                           {ownerLabel} · {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
                         </p>
                       </div>
-                    </button>
+                    </PlaylistInteractiveCard>
                   );
                 })}
 
@@ -1053,260 +1086,41 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   </form>
                 )}
 
-                {activePlaylist ? (
-                  <div className="space-y-5 min-w-0 max-w-full">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPlaylistId(null)}
-                      className="text-xs font-medium text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white"
-                    >
-                      &larr; All playlists
-                    </button>
-
-                    <div className="flex flex-col sm:flex-row items-start sm:items-end gap-5 rounded-[22px] wc-glass-group p-5 overflow-hidden max-w-full">
-                      <div className="w-28 h-28 shrink-0">
-                        <CollageArtwork
-                          tracks={activePlaylist.tracks}
-                          fallbackSrc={activePlaylist.artwork}
-                          alt={activePlaylist.name}
-                        />
-                      </div>
-                      <div className="w-full max-w-full flex-1 min-w-0 space-y-2">
-                        {editingPl === activePlaylist.id ? (
-                          <div className="space-y-2">
-                            <input
-                              type="text"
-                              value={editName}
-                              onChange={(e) => setEditName(e.target.value)}
-                              className="w-full rounded-xl wc-glass-input px-3 py-1.5 text-sm font-semibold text-zinc-950 dark:text-white focus:outline-none"
-                            />
-                            <input
-                              type="text"
-                              value={editDesc}
-                              onChange={(e) => setEditDesc(e.target.value)}
-                              placeholder="Playlist description"
-                              className="w-full rounded-xl wc-glass-input px-3 py-1.5 text-xs text-zinc-700 dark:text-zinc-300 focus:outline-none"
-                            />
-                            <div className="flex gap-2">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await renamePlaylist(activePlaylist.id, editName, editDesc);
-                                  setEditingPl(null);
-                                }}
-                                className="rounded-lg bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-3 py-1.5 text-xs font-bold"
-                              >
-                                Save
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingPl(null)}
-                                className="rounded-lg wc-glass-control px-3 py-1.5 text-xs text-zinc-700 dark:text-zinc-300"
-                              >
-                                Cancel
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <h2 className="w-full font-display text-2xl font-bold text-zinc-950 dark:text-white truncate">
-                              {activePlaylist.name}
-                            </h2>
-                            <p className="w-full text-sm text-zinc-600 dark:text-zinc-400 break-words [overflow-wrap:anywhere]">
-                              {activePlaylist.source === 'youtube_music'
-                                ? [activePlaylist.ownerName || 'YouTube Music', activePlaylist.description]
-                                    .filter(Boolean)
-                                    .join(' · ')
-                                : activePlaylist.description || 'Custom WaveChord playlist'}{' '}
-                              ·{' '}
-                              <span className="tabular-nums">
-                                {(activePlaylist.tracks.length > 0
-                                  ? activePlaylist.tracks.length
-                                  : activePlaylist.trackCount ?? 0)}{' '}
-                                {(activePlaylist.tracks.length > 0
-                                  ? activePlaylist.tracks.length
-                                  : activePlaylist.trackCount ?? 0) === 1
-                                  ? 'track'
-                                  : 'tracks'}
-                              </span>
-                            </p>
-                            <div className="flex flex-wrap items-center gap-2 pt-2">
-                              {activePlaylist.tracks[0] && (
-                                <button
-                                  type="button"
-                                  onClick={() => playTrack(activePlaylist.tracks[0], activePlaylist.tracks)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
-                                >
-                                  <AppIcon name="play" className="w-3.5 h-3.5" />
-                                  Play All
-                                </button>
-                              )}
-                              {activePlaylist.tracks.length > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => void downloadPlaylistForOffline(activePlaylist)}
-                                  className="inline-flex items-center gap-1.5 rounded-xl wc-glass-control px-3 py-2 text-xs font-medium text-zinc-900 dark:text-white transition-all active:scale-[0.97]"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                  Download Playlist
-                                </button>
-                              )}
-                              {activePlaylist.tracks.some((t) => canTrackAttemptOfflineDownload(t)) && (
-                                <button
-                                  type="button"
-                                  onClick={() => void togglePlaylistOfflineSubscription(activePlaylist.id)}
-                                  className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium transition-all active:scale-[0.97] ${
-                                    isPlaylistSubscribedForOffline(activePlaylist.id)
-                                      ? 'border border-emerald-500/40 bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                                      : 'wc-glass-control text-zinc-900 dark:text-white'
-                                  }`}
-                                >
-                                  <AppIcon
-                                    name={isPlaylistSubscribedForOffline(activePlaylist.id) ? 'downloaded' : 'download'}
-                                    className="w-3.5 h-3.5"
-                                  />
-                                  {isPlaylistSubscribedForOffline(activePlaylist.id)
-                                    ? 'Auto-Update Offline: On'
-                                    : 'Auto-Update Offline'}
-                                </button>
-                              )}
-                              {!activePlaylist.readOnly && (
-                                <>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setEditingPl(activePlaylist.id);
-                                      setEditName(activePlaylist.name);
-                                      setEditDesc(activePlaylist.description);
-                                    }}
-                                    className="inline-flex items-center gap-1.5 rounded-xl wc-glass-control px-3 py-2 text-xs font-medium text-zinc-900 dark:text-white transition-all active:scale-[0.97]"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                    Rename
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => deletePlaylist(activePlaylist.id)}
-                                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/30 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors"
-                                  >
-                                    <AppIcon name="remove" className="w-3.5 h-3.5" />
-                                    Delete
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    {activePlaylistLoading && activePlaylist.tracks.length === 0 ? (
-                      <div className="rounded-[22px] wc-glass-group p-10 text-center space-y-2">
-                        <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto animate-pulse" />
-                        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                          Loading playlist tracks from YouTube Music...
-                        </p>
-                      </div>
-                    ) : activePlaylistError && activePlaylist.tracks.length === 0 ? (
-                      <div className="rounded-[22px] wc-glass-group p-10 text-center space-y-3">
-                        <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
-                        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                          {activePlaylistError}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => void loadRemotePlaylistTracks(activePlaylist.id, true)}
-                          className="inline-flex items-center gap-1.5 rounded-xl wc-glass-control px-3.5 py-1.5 text-xs font-semibold text-zinc-800 dark:text-zinc-100 transition-all active:scale-[0.97]"
-                        >
-                          Try again
-                        </button>
-                      </div>
-                    ) : activePlaylist.tracks.length === 0 ? (
-                      <div className="rounded-[22px] wc-glass-group p-10 text-center space-y-2">
-                        <AppIcon name="playlist" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
-                        <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
-                          This playlist has no tracks yet
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-3">
-                        <div className="w-full min-w-0 overflow-hidden rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
-                          {activePlaylist.tracks.map((track, idx) => (
-                            <TrackRow
-                              key={track.id}
-                              track={track}
-                              index={idx}
-                              contextQueue={activePlaylist.tracks}
-                              onMoveUp={
-                                !activePlaylist.readOnly && idx > 0
-                                  ? () => reorderPlaylistTracks(activePlaylist.id, idx, idx - 1)
-                                  : undefined
-                              }
-                              onMoveDown={
-                                !activePlaylist.readOnly && idx < activePlaylist.tracks.length - 1
-                                  ? () => reorderPlaylistTracks(activePlaylist.id, idx, idx + 1)
-                                  : undefined
-                              }
-                              onRemove={
-                                !activePlaylist.readOnly
-                                  ? () => removeTrackFromPlaylist(activePlaylist.id, track.id)
-                                  : undefined
-                              }
-                            />
-                          ))}
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                  {sortedPlaylists.map((pl) => {
+                    const displayCount =
+                      pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
+                    const isPinned = pinnedIds.includes(pl.id);
+                    return (
+                      <PlaylistInteractiveCard
+                        key={pl.id}
+                        playlist={pl}
+                        onOpen={() => setSelectedPlaylistId(pl.id)}
+                        className="group min-w-0 overflow-hidden text-left rounded-[22px] wc-card-surface p-3.5 space-y-3 transition-transform active:scale-[0.985]"
+                      >
+                        <div className="relative aspect-square w-full overflow-hidden rounded-xl">
+                          <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
                         </div>
-                        {activePlaylist.source === 'youtube_music' &&
-                          activePlaylist.hasMore &&
-                          activePlaylist.nextContinuation && (
-                            <div className="flex justify-center pt-1">
-                              <button
-                                type="button"
-                                disabled={loadingMorePlaylistId === activePlaylist.id}
-                                onClick={() => void loadMoreRemotePlaylistTracks(activePlaylist.id)}
-                                className="rounded-xl wc-glass-control px-4 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100 transition-all active:scale-[0.97] disabled:opacity-50"
-                              >
-                                {loadingMorePlaylistId === activePlaylist.id
-                                  ? 'Loading more tracks...'
-                                  : 'Load more tracks'}
-                              </button>
-                            </div>
-                          )}
-                        {activePlaylist.incompleteReason && (
-                          <p className="text-xs text-zinc-500 dark:text-zinc-400 text-center">
-                            {activePlaylist.incompleteReason}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                    {playlists.map((pl) => {
-                      const displayCount =
-                        pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
-                      return (
-                        <button
-                          key={pl.id}
-                          type="button"
-                          onClick={() => setSelectedPlaylistId(pl.id)}
-                          className="group min-w-0 overflow-hidden text-left rounded-[22px] wc-card-surface p-3.5 space-y-3 transition-transform active:scale-[0.985]"
-                        >
-                          <div className="aspect-square w-full overflow-hidden rounded-xl">
-                            <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
-                          </div>
-                          <div className="min-w-0">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1 min-w-0">
+                            {isPinned && (
+                              <Pin
+                                aria-label="Pinned playlist"
+                                className="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400 rotate-45"
+                              />
+                            )}
                             <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
                               {pl.name}
                             </p>
-                            <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
-                              {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
-                            </p>
                           </div>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
+                            {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
+                          </p>
+                        </div>
+                      </PlaylistInteractiveCard>
+                    );
+                  })}
+                </div>
               </div>
             )}
 

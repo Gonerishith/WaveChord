@@ -11,7 +11,9 @@ import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { OfficialVideoModal } from './components/OfficialVideoModal';
 import { PlayerBar } from './components/PlayerBar';
 import { OfflineIndicator } from './components/PWAInstallButton';
+import { PlaylistContextMenuOverlay } from './components/playlist/PlaylistContextMenuOverlay';
 import { Sidebar } from './components/Sidebar';
+import { PlaylistMenuProvider } from './context/PlaylistMenuContext';
 import { useWaveChord, WaveChordProvider } from './context/WaveChordContext';
 import { useKeyboardOpen } from './hooks/useKeyboardOpen';
 import { useScrollDirection } from './hooks/useScrollDirection';
@@ -239,6 +241,7 @@ const WaveChordShell: React.FC = () => {
       <AuthModal />
       <AccountMenuModal />
       <AddToPlaylistModal />
+      <PlaylistContextMenuOverlay />
       <OfflineIndicator />
 
       {/* Liquid Glass Toast Feedback Stack */}
@@ -283,8 +286,10 @@ export default function App() {
   return (
     <ErrorBoundary>
       <WaveChordProvider>
-        <LiquidGlassOpticalDefs />
-        <WaveChordShell />
+        <PlaylistMenuProvider>
+          <LiquidGlassOpticalDefs />
+          <WaveChordShell />
+        </PlaylistMenuProvider>
       </WaveChordProvider>
     </ErrorBoundary>
   );

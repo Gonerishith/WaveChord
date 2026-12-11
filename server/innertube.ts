@@ -17,6 +17,12 @@ import {
   createCredentialVault,
   isValidAccountUid,
 } from './credentialVault.ts';
+import {
+  classifyYtmNextResponse,
+  normalizeMusicVideoType,
+  parseRawTvTileMusicSignals,
+  type YtmNextClassificationResult,
+} from '../src/lib/musicFilter.ts';
 
 const DEFAULT_QUALITY_LABEL = 'High (256 kbps AAC / 160 kbps Opus)';
 const SERVER_SCOPE_NOTICE =
@@ -328,6 +334,17 @@ function mapInnertubeMusicItem(
       b?.musicInlineBadgeRenderer?.icon?.iconType === 'MUSIC_EXPLICIT_BADGE'
   );
 
+  const rawMvType =
+    item?.item_type === 'podcast_episode'
+      ? 'PODCAST_EPISODE'
+      : item?.endpoint?.payload?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig
+          ?.musicVideoType ||
+        item?.overlay?.content?.endpoint?.payload?.watchEndpointMusicSupportedConfigs
+          ?.watchEndpointMusicConfig?.musicVideoType ||
+        '';
+  const normalizedMvType = normalizeMusicVideoType(rawMvType);
+  if (normalizedMvType === 'PODCAST_EPISODE') return null;
+
   return {
     id: sanitizeId(`ytm_${videoId}`),
     provider: 'youtube',
@@ -344,6 +361,9 @@ function mapInnertubeMusicItem(
     isExplicit,
     isDownloadable: false,
     playbackStatus: 'official-video',
+    musicVideoType: normalizedMvType || (options?.isVideo ? 'OMV' : 'ATV'),
+    musicVerified: true,
+    musicFilterReason: 'ytm_catalog_item',
     capabilities: {
       audioOnly: false,
       requiresVisibleVideo: true,
@@ -906,6 +926,8 @@ export async function getInnertubeUpNextTracks(
         isExplicit: false,
         isDownloadable: false,
         playbackStatus: 'preview-only',
+        musicVerified: true,
+        musicFilterReason: 'ytm_up_next_radio',
         capabilities: {
           audioOnly: true,
           requiresVisibleVideo: false,
@@ -1878,6 +1900,9 @@ function mapTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track | n
   const contentType = String(tile?.content_type || '').toUpperCase();
   if (contentType && contentType !== 'TILE_CONTENT_TYPE_VIDEO') return null;
 
+  const tileSignals = parseRawTvTileMusicSignals(tile);
+  if (tileSignals.isShort || tileSignals.isPodcast) return null;
+
   const videoId = String(
     tile?.content_id ||
       tile?.endpoint?.payload?.videoId ||
@@ -1944,6 +1969,9 @@ function mapTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track | n
     isExplicit: false,
     isDownloadable: true,
     playbackStatus: 'full-audio',
+    musicVideoType: tileSignals.musicVideoType,
+    musicVerified: true,
+    musicFilterReason: 'ytm_topics_music_shelf',
     capabilities: {
       audioOnly: true,
       requiresVisibleVideo: false,
@@ -2188,9 +2216,24 @@ function extractNextContinuations(rawData: any): string[] {
   return tokens;
 }
 
-function mapRawTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track | null {
+function mapRawTvTileToTrack(
+  tile: any,
+  fallbackAlbum = 'YouTube Music',
+  options?: { markVerified?: boolean; verifyReason?: string }
+): Track | null {
   const contentType = String(tile?.contentType || '').toUpperCase();
   if (contentType && contentType !== 'TILE_CONTENT_TYPE_VIDEO') return null;
+
+  const tileSignals = parseRawTvTileMusicSignals(tile);
+  if (tileSignals.isShort || tileSignals.isPodcast) return null;
+  if (
+    tileSignals.isNonMusicLive &&
+    !options?.markVerified &&
+    !tileSignals.hasMusicBadge &&
+    !tileSignals.hasMusicBrowseTarget
+  ) {
+    return null;
+  }
 
   const nav = tile?.onSelectCommand || tile?.navigationEndpoint || {};
   const videoId = String(
@@ -2229,6 +2272,14 @@ function mapRawTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track 
   }
   const duration = parseDurationSeconds({ text: durationText });
 
+  const hasIntrinsicMusicVerification =
+    Boolean(options?.markVerified) ||
+    tileSignals.musicVideoType === 'ATV' ||
+    tileSignals.musicVideoType === 'OMV' ||
+    tileSignals.musicVideoType === 'PRIVATELY_OWNED' ||
+    tileSignals.hasMusicBadge ||
+    tileSignals.hasMusicBrowseTarget;
+
   return {
     id: sanitizeId(`ytm_${videoId}`),
     provider: 'youtube',
@@ -2243,6 +2294,17 @@ function mapRawTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track 
     isExplicit: false,
     isDownloadable: true,
     playbackStatus: 'full-audio',
+    ...(tileSignals.musicVideoType ? { musicVideoType: tileSignals.musicVideoType } : {}),
+    ...(hasIntrinsicMusicVerification
+      ? {
+          musicVerified: true,
+          musicFilterReason:
+            options?.verifyReason ||
+            (tileSignals.musicVideoType
+              ? `tv_tile_${tileSignals.musicVideoType.toLowerCase()}`
+              : 'tv_tile_music_metadata'),
+        }
+      : {}),
     capabilities: {
       audioOnly: true,
       requiresVisibleVideo: false,
@@ -2257,7 +2319,108 @@ function mapRawTvTileToTrack(tile: any, fallbackAlbum = 'YouTube Music'): Track 
   };
 }
 
-function extractRawTvTracks(rawData: any, fallbackAlbum: string): Track[] {
+function mapRawMusicListItemToTrack(
+  renderer: any,
+  fallbackAlbum = 'YouTube Music',
+  verifyReason = 'ytm_music_list_item'
+): Track | null {
+  const watchEndpoint =
+    renderer?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+      ?.playNavigationEndpoint?.watchEndpoint ||
+    renderer?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs?.[0]
+      ?.navigationEndpoint?.watchEndpoint ||
+    renderer?.playlistItemData;
+
+  const videoId = String(
+    watchEndpoint?.videoId || renderer?.playlistItemData?.videoId || ''
+  ).trim();
+  if (!videoId || !/^[a-zA-Z0-9_-]{8,16}$/.test(videoId)) return null;
+
+  const rawMvType =
+    watchEndpoint?.watchEndpointMusicSupportedConfigs?.watchEndpointMusicConfig
+      ?.musicVideoType || '';
+  const musicVideoType = normalizeMusicVideoType(rawMvType);
+  if (musicVideoType === 'PODCAST_EPISODE') return null;
+
+  const flexColumns = Array.isArray(renderer?.flexColumns) ? renderer.flexColumns : [];
+  const title = extractRawText(
+    flexColumns[0]?.musicResponsiveListItemFlexColumnRenderer?.text
+  );
+  if (!title) return null;
+
+  const secondaryRuns =
+    flexColumns[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
+  const artists: string[] = [];
+  let albumName = '';
+  for (const run of secondaryRuns) {
+    const t = String(run?.text || '').trim();
+    if (!t || t === '•' || t === '·' || t === '&' || t === ',') continue;
+    const pageType = String(
+      run?.navigationEndpoint?.browseEndpoint?.browseEndpointContextSupportedConfigs
+        ?.browseEndpointContextMusicConfig?.pageType || ''
+    ).toUpperCase();
+    if (pageType.includes('PODCAST')) return null;
+    if (pageType === 'MUSIC_PAGE_TYPE_ALBUM') {
+      albumName = t;
+    } else if (pageType === 'MUSIC_PAGE_TYPE_ARTIST') {
+      artists.push(t);
+    }
+  }
+  const fallbackSubtitle = extractRawText(
+    flexColumns[1]?.musicResponsiveListItemFlexColumnRenderer?.text
+  );
+  const artist =
+    artists.length > 0
+      ? artists.join(', ')
+      : fallbackSubtitle.split(/·|•/)[0]?.trim() || 'YouTube Music';
+
+  const fixedColumns = Array.isArray(renderer?.fixedColumns) ? renderer.fixedColumns : [];
+  const durationText = extractRawText(
+    fixedColumns[0]?.musicResponsiveListItemFixedColumnRenderer?.text
+  );
+  const duration = parseDurationSeconds({ text: durationText });
+
+  const thumbs =
+    renderer?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+  const artwork =
+    upgradeGoogleThumb(thumbs) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+
+  return {
+    id: sanitizeId(`ytm_${videoId}`),
+    provider: 'youtube',
+    title,
+    artist,
+    album: albumName || fallbackAlbum,
+    artwork,
+    duration,
+    playbackRef: videoId,
+    videoId,
+    externalUrl: `https://music.youtube.com/watch?v=${videoId}`,
+    isExplicit: false,
+    isDownloadable: true,
+    playbackStatus: 'full-audio',
+    musicVideoType: musicVideoType || 'ATV',
+    musicVerified: true,
+    musicFilterReason: verifyReason,
+    capabilities: {
+      audioOnly: true,
+      requiresVisibleVideo: false,
+      supportsEqualizer: true,
+      supportsVisualizer: true,
+      supportsCrossfade: true,
+      supportsPlaybackSpeed: true,
+      supportsOfflineDownload: true,
+      isPreviewOnly: false,
+      qualityLabel: DEFAULT_QUALITY_LABEL,
+    },
+  };
+}
+
+function extractRawTvTracks(
+  rawData: any,
+  fallbackAlbum: string,
+  options?: { markVerified?: boolean; verifyReason?: string }
+): Track[] {
   const tracks: Track[] = [];
   const seen = new Set<string>();
   const walk = (node: any, depth = 0) => {
@@ -2266,8 +2429,20 @@ function extractRawTvTracks(rawData: any, fallbackAlbum: string): Track[] {
       for (const item of node) walk(item, depth + 1);
       return;
     }
+    if (node.musicResponsiveListItemRenderer) {
+      const mapped = mapRawMusicListItemToTrack(
+        node.musicResponsiveListItemRenderer,
+        fallbackAlbum,
+        options?.verifyReason || 'ytm_music_list_item'
+      );
+      if (mapped && !seen.has(mapped.id)) {
+        seen.add(mapped.id);
+        tracks.push(mapped);
+      }
+      return;
+    }
     if (node.tileRenderer) {
-      const mapped = mapRawTvTileToTrack(node.tileRenderer, fallbackAlbum);
+      const mapped = mapRawTvTileToTrack(node.tileRenderer, fallbackAlbum, options);
       if (mapped && !seen.has(mapped.id)) {
         seen.add(mapped.id);
         tracks.push(mapped);
@@ -2280,6 +2455,141 @@ function extractRawTvTracks(rawData: any, fallbackAlbum: string): Track[] {
   };
   walk(rawData);
   return tracks;
+}
+
+const MUSIC_VERIFY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MUSIC_VERIFY_CONCURRENCY = 6;
+const MUSIC_VERIFY_ITEM_TIMEOUT_MS = 4000;
+
+async function classifyVideoViaYtmNext(
+  yt: Innertube,
+  videoId: string
+): Promise<YtmNextClassificationResult> {
+  const cacheKey = `ytjs:music_verify:v1:${videoId}`;
+  const cached = apiCache.get<YtmNextClassificationResult>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const res: any = await Promise.race([
+      yt.actions.execute('/next', {
+        videoId,
+        client: 'YTMUSIC',
+        parse: false,
+      }),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('ytm_next_timeout')), MUSIC_VERIFY_ITEM_TIMEOUT_MS)
+      ),
+    ]);
+
+    const result = classifyYtmNextResponse(res?.data ?? res, videoId);
+    // Cache definitive classifications (do not cache missing-panel transient failures)
+    if (result.reason !== 'ytm_next_missing_panel') {
+      apiCache.set(cacheKey, result, MUSIC_VERIFY_CACHE_TTL_MS);
+    }
+    return result;
+  } catch {
+    return {
+      isMusic: false,
+      musicVideoType: 'UNKNOWN',
+      reason: 'ytm_next_lookup_failed',
+    };
+  }
+}
+
+/**
+ * Verifies general YouTube `FEhistory` / `FElibrary` tracks against YouTube Music's
+ * authoritative `/next` catalog metadata (`musicVideoType`, artist/album browse entities,
+ * and music-entity `Related`/`Lyrics` tab indexing).
+ *
+ * Fail-closed policy: videos that YouTube Music does not index as music (motorcycles,
+ * promos, vlogs, tutorials, gaming, news, podcasts, general Shorts) are excluded.
+ */
+async function verifyYoutubeHistoryTracksAreMusic(
+  tracks: Track[],
+  knownMusicVideoIds?: Set<string>,
+  maxResultCount = 60
+): Promise<Track[]> {
+  if (!tracks.length) return [];
+
+  let anonYt: Innertube | null = null;
+  try {
+    anonYt = await getInnertubeClient();
+  } catch {
+    anonYt = null;
+  }
+
+  const results = new Array<Track | null>(tracks.length).fill(null);
+  let cursor = 0;
+
+  const worker = async () => {
+    while (cursor < tracks.length) {
+      const idx = cursor++;
+      const track = tracks[idx];
+      if (!track || !track.videoId) continue;
+
+      if (track.isShort || track.musicVideoType === 'PODCAST_EPISODE') {
+        continue;
+      }
+
+      // Fast-pass tracks already verified from music-native endpoints or user's Liked Music (VLLM)
+      if (
+        track.musicVerified === true ||
+        track.musicVideoType === 'ATV' ||
+        track.musicVideoType === 'OMV' ||
+        track.musicVideoType === 'PRIVATELY_OWNED' ||
+        knownMusicVideoIds?.has(track.videoId) ||
+        knownMusicVideoIds?.has(track.id)
+      ) {
+        results[idx] = {
+          ...track,
+          musicVerified: true,
+          musicFilterReason:
+            track.musicFilterReason ||
+            (knownMusicVideoIds?.has(track.videoId) || knownMusicVideoIds?.has(track.id)
+              ? 'known_vllm_liked_music'
+              : 'verified_music_metadata'),
+        };
+        continue;
+      }
+
+      if (!anonYt) {
+        // Without metadata lookup capability, fail closed on unverified FEhistory items
+        continue;
+      }
+
+      const verdict = await classifyVideoViaYtmNext(anonYt, track.videoId);
+      if (!verdict.isMusic) {
+        continue;
+      }
+
+      const isGenericAlbum =
+        !track.album ||
+        track.album === 'Recently Played' ||
+        track.album === 'YouTube Library' ||
+        track.album === 'YouTube Music';
+
+      results[idx] = {
+        ...track,
+        artist: verdict.verifiedArtist || track.artist,
+        album: (isGenericAlbum && verdict.verifiedAlbum) ? verdict.verifiedAlbum : track.album,
+        musicVideoType: verdict.musicVideoType,
+        musicVerified: true,
+        musicFilterReason: verdict.reason,
+      };
+    }
+  };
+
+  const workerCount = Math.min(MUSIC_VERIFY_CONCURRENCY, tracks.length);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const verified: Track[] = [];
+  for (const item of results) {
+    if (item) {
+      verified.push(item);
+      if (verified.length >= maxResultCount) break;
+    }
+  }
+  return verified;
 }
 
 export function extractPlaylistsFromAnyResponse(
@@ -2946,10 +3256,15 @@ export async function syncInnertubeLibrary(
 
   // 1. Fetch Liked Music (VLLM) via controlled TV continuation pagination
   // Initial sync fetches up to 4 pages / 150 items and returns `nextContinuation` for progressive "Load more".
+  const knownMusicVideoIds = new Set<string>();
   try {
     const likedPage = await paginateTvBrowseCollection<Track>({
       fetchPage: tvFetchPage,
-      extractItems: (page) => extractRawTvTracks(page, 'Liked Music'),
+      extractItems: (page) =>
+        extractRawTvTracks(page, 'Liked Music', {
+          markVerified: true,
+          verifyReason: 'ytm_vllm_liked_music',
+        }),
       getItemKey: (t) => t.id,
       initialBrowseId: 'VLLM',
       maxPages: 4,
@@ -2959,6 +3274,7 @@ export async function syncInnertubeLibrary(
       if (!seenLikedIds.has(t.id)) {
         seenLikedIds.add(t.id);
         likedTracks.push(t);
+        if (t.videoId) knownMusicVideoIds.add(t.videoId);
       }
     }
     likedPagination = {
@@ -3020,10 +3336,17 @@ export async function syncInnertubeLibrary(
       for (const pl of suppPage.items) mergePlaylistCandidate(pl);
 
       if (browseId === 'FElibrary' && feLibraryFirstData && likedTracks.length < 40) {
-        for (const track of extractRawTvTracks(feLibraryFirstData, 'YouTube Library')) {
+        const rawLibTracks = extractRawTvTracks(feLibraryFirstData, 'YouTube Library').slice(0, 40);
+        const verifiedLibTracks = await verifyYoutubeHistoryTracksAreMusic(
+          rawLibTracks,
+          knownMusicVideoIds,
+          40
+        );
+        for (const track of verifiedLibTracks) {
           if (!seenLikedIds.has(track.id)) {
             seenLikedIds.add(track.id);
             likedTracks.push(track);
+            if (track.videoId) knownMusicVideoIds.add(track.videoId);
           }
           if (likedTracks.length >= 40) break;
         }
@@ -3072,25 +3395,63 @@ export async function syncInnertubeLibrary(
     }
   }
 
-  // 3. Fetch Watch / Listening History (FEhistory) via controlled TV continuation pagination
-  // Initial sync fetches up to 3 pages / 60 tracks (previously capped at 24 / 1 page) and returns `nextContinuation`.
+  // 3. Fetch Music-Only Listening History:
+  // First attempt YouTube Music's dedicated `FEmusic_history` endpoint.
+  // If the TV surface returns empty/unsupported for `FEmusic_history`, fall back to `FEhistory`
+  // and strictly verify every candidate via YouTube Music `/next` catalog metadata so non-music
+  // YouTube watch history (motorcycles, promos, Shorts, vlogs, tutorials, gaming, news, podcasts)
+  // is excluded.
+  let usedDedicatedMusicHistory = false;
   try {
-    const histPage = await paginateTvBrowseCollection<Track>({
+    const musicHistPage = await paginateTvBrowseCollection<Track>({
       fetchPage: tvFetchPage,
-      extractItems: (page) => extractRawTvTracks(page, 'Recently Played'),
+      extractItems: (page) =>
+        extractRawTvTracks(page, 'Recently Played', {
+          markVerified: true,
+          verifyReason: 'ytm_femusic_history',
+        }),
       getItemKey: (t) => t.id,
-      initialBrowseId: 'FEhistory',
+      initialBrowseId: 'FEmusic_history',
       maxPages: 3,
       maxItems: 60,
     });
-    historyTracks.push(...histPage.items);
-    historyPagination = {
-      hasMore: histPage.hasMore,
-      nextContinuation: histPage.nextContinuation,
-      incompleteReason: histPage.incompleteReason,
-    };
+    if (musicHistPage.items.length > 0) {
+      usedDedicatedMusicHistory = true;
+      historyTracks.push(...musicHistPage.items);
+      historyPagination = {
+        hasMore: musicHistPage.hasMore,
+        nextContinuation: musicHistPage.nextContinuation,
+        incompleteReason: musicHistPage.incompleteReason,
+      };
+    }
   } catch {
-    // Non-fatal history error
+    // TV surface may not expose FEmusic_history; fall back to verified FEhistory below
+  }
+
+  if (!usedDedicatedMusicHistory) {
+    try {
+      const histPage = await paginateTvBrowseCollection<Track>({
+        fetchPage: tvFetchPage,
+        extractItems: (page) => extractRawTvTracks(page, 'Recently Played'),
+        getItemKey: (t) => t.id,
+        initialBrowseId: 'FEhistory',
+        maxPages: 4,
+        maxItems: 96,
+      });
+      const verifiedHistory = await verifyYoutubeHistoryTracksAreMusic(
+        histPage.items,
+        knownMusicVideoIds,
+        60
+      );
+      historyTracks.push(...verifiedHistory);
+      historyPagination = {
+        hasMore: histPage.hasMore,
+        nextContinuation: histPage.nextContinuation,
+        incompleteReason: histPage.incompleteReason,
+      };
+    } catch {
+      // Non-fatal history error
+    }
   }
 
   // 4. Fetch Personalized Home Feed & Mixes (profile-scoped)
@@ -3121,7 +3482,7 @@ export async function syncInnertubeLibrary(
   }
 
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     syncedAt: Date.now(),
     activeProfile,
     likedTracks,
@@ -3203,7 +3564,7 @@ export async function getInnertubeLibraryPage(
   const limit = Math.max(10, Math.min(200, Math.floor(options.limit ?? (section === 'liked' ? 150 : 60))));
   const maxPages = section === 'liked' ? 4 : 3;
   const fallbackAlbum = section === 'liked' ? 'Liked Music' : 'Recently Played';
-  const cacheKey = `ytjs:lib_page:v1:${uid}:${activeProfileId}:${section}:${limit}:${validContinuation.slice(0, 24)}_${validContinuation.length}`;
+  const cacheKey = `ytjs:lib_page:v2:${uid}:${activeProfileId}:${section}:${limit}:${validContinuation.slice(0, 24)}_${validContinuation.length}`;
   const cached = apiCache.get<InnertubeLibraryPageResult>(cacheKey);
   if (cached) return cached;
 
@@ -3216,22 +3577,34 @@ export async function getInnertubeLibraryPage(
           client: 'TV',
           parse: false,
         }),
-      extractItems: (raw) => extractRawTvTracks(raw, fallbackAlbum),
+      extractItems: (raw) =>
+        extractRawTvTracks(
+          raw,
+          fallbackAlbum,
+          section === 'liked'
+            ? { markVerified: true, verifyReason: 'ytm_vllm_liked_music' }
+            : undefined
+        ),
       getItemKey: (t) => t.id,
       initialContinuation: validContinuation,
       maxPages,
-      maxItems: limit,
+      maxItems: section === 'history' ? Math.min(120, limit * 2) : limit,
     });
+
+    const filteredTracks =
+      section === 'history'
+        ? await verifyYoutubeHistoryTracksAreMusic(page.items, undefined, limit)
+        : page.items;
 
     const result: InnertubeLibraryPageResult = {
       ok: true,
       section,
-      tracks: page.items,
+      tracks: filteredTracks,
       hasMore: page.hasMore,
       nextContinuation: page.nextContinuation,
       incompleteReason: page.incompleteReason,
     };
-    if (state.profileGeneration === reqProfileGen && page.items.length > 0) {
+    if (state.profileGeneration === reqProfileGen && filteredTracks.length > 0) {
       apiCache.set(cacheKey, result, 3 * 60 * 1000);
     }
     return result;

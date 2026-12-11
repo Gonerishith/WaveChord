@@ -14,6 +14,7 @@ import {
   buildRecentlyPlayedTracks,
   formatRealTrackPlayMetric,
 } from '../lib/libraryHelpers';
+import { filterMusicOnlyTracks, isMusicOnlyTrack } from '../lib/musicFilter';
 import type { Track } from '../types/music';
 
 const EMPTY_EXPANSION: DiscoveryExpansionPayload = {
@@ -137,7 +138,7 @@ export const HomeView: React.FC = () => {
   }, [accountScopeKey]);
 
   // Silently fetch related artists, new releases, and albums matching user's live taste profile
-  const seedSignature = `${accountScopeKey}::${tasteProfile.seedQueries.join('|')}::${
+  const seedSignature = `music_v4::${accountScopeKey}::${tasteProfile.seedQueries.join('|')}::${
     preferences.explicitFilter ? '1' : '0'
   }`;
   useEffect(() => {
@@ -177,8 +178,9 @@ export const HomeView: React.FC = () => {
           if (Array.isArray(res.value.artists)) artists.push(...res.value.artists);
         }
 
+        const musicExpansionTracks = filterMusicOnlyTracks(tracks, 'recommendation');
         const nextData: DiscoveryExpansionPayload = {
-          tracks: tracks.slice(0, 24),
+          tracks: musicExpansionTracks.slice(0, 24),
           albums: albums.slice(0, 12),
           artists: artists.slice(0, 12),
         };
@@ -212,13 +214,17 @@ export const HomeView: React.FC = () => {
 
   const recentTracks = useMemo<Track[]>(() => {
     const remoteHistory = ytMusicStatus?.connected
-      ? ytMusicLibrary?.historyTracks || []
+      ? filterMusicOnlyTracks(ytMusicLibrary?.historyTracks || [], 'history')
       : [];
     return buildRecentlyPlayedTracks(history, remoteHistory, personalizedTrending, 12);
   }, [history, ytMusicStatus?.connected, ytMusicLibrary?.historyTracks, personalizedTrending]);
 
   const hasHistory =
-    history.length > 0 || Boolean(ytMusicStatus?.connected && ytMusicLibrary?.historyTracks?.length);
+    history.some((h) => isMusicOnlyTrack(h.track, 'history')) ||
+    Boolean(
+      ytMusicStatus?.connected &&
+        filterMusicOnlyTracks(ytMusicLibrary?.historyTracks || [], 'history').length > 0
+    );
 
   // Build Hero Feature Cards for "Top Picks for You"
   const heroCards = useMemo<HeroPickCard[]>(() => {
@@ -409,13 +415,14 @@ export const HomeView: React.FC = () => {
 
     if (ytMusicStatus?.connected && ytMusicLibrary?.mixes?.length) {
       for (const m of ytMusicLibrary.mixes.slice(0, 2)) {
-        if (!m.tracks?.length) continue;
+        const cleanMixTracks = filterMusicOnlyTracks(m.tracks || [], 'recommendation');
+        if (!cleanMixTracks.length) continue;
         cards.push({
           id: `ytm-${m.id}`,
           title: m.title,
-          artwork: m.artwork || m.tracks[0]?.artwork,
+          artwork: m.artwork || cleanMixTracks[0]?.artwork,
           tintClass: 'from-emerald-900/75 via-zinc-950/40 to-transparent',
-          tracks: m.tracks,
+          tracks: cleanMixTracks,
         });
       }
     }
@@ -436,7 +443,7 @@ export const HomeView: React.FC = () => {
     const seen = new Set<string>();
     const list: Track[] = [];
     const pushTrack = (t?: Track) => {
-      if (!t?.id || !t.artwork || seen.has(t.id)) return;
+      if (!t?.id || !t.artwork || seen.has(t.id) || !isMusicOnlyTrack(t, 'history')) return;
       seen.add(t.id);
       list.push(t);
     };

@@ -13,6 +13,8 @@ import { searchYtmSongsOnDevice } from '../services/ytmClient';
 import type { SearchPlaylistSummary, SearchResponsePayload, Track } from '../types/music';
 import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
+import { PlaylistArtworkCollage } from '../components/playlist/PlaylistArtworkCollage';
+import { PlaylistInteractiveCard } from '../components/playlist/PlaylistInteractiveCard';
 import { TrackRow } from '../components/TrackRow';
 
 type SearchScope = 'catalog' | 'library' | 'sources';
@@ -786,26 +788,31 @@ export const SearchView: React.FC = () => {
                 Playlists
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                {libraryMatches.playlists.map((pl) => (
-                  <button
-                    key={pl.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedPlaylistId(pl.id);
-                      setActiveSection('playlists');
-                    }}
-                    className="rounded-[22px] wc-card-surface p-3 text-left space-y-2 transition-all"
-                  >
-                    <Artwork
-                      src={pl.artwork || pl.tracks[0]?.artwork}
-                      alt={pl.name}
-                      className="w-full aspect-square"
-                      rounded="rounded-xl"
-                    />
-                    <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{pl.name}</p>
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">{pl.tracks.length} tracks</p>
-                  </button>
-                ))}
+                {libraryMatches.playlists.map((pl) => {
+                  const displayCount =
+                    pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
+                  return (
+                    <PlaylistInteractiveCard
+                      key={pl.id}
+                      playlist={pl}
+                      onOpen={() => {
+                        setSelectedPlaylistId(pl.id);
+                        setActiveSection('playlists');
+                      }}
+                      className="rounded-[22px] wc-card-surface p-3 text-left space-y-2 transition-all"
+                    >
+                      <PlaylistArtworkCollage
+                        playlist={pl}
+                        className="w-full aspect-square shadow-none"
+                        roundedClass="rounded-xl"
+                      />
+                      <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{pl.name}</p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
+                        {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
+                      </p>
+                    </PlaylistInteractiveCard>
+                  );
+                })}
               </div>
             </section>
           )}

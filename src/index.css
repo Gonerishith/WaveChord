@@ -2161,3 +2161,23 @@ html.amoled .wc-dock-scrim {
     padding-bottom: 1rem !important;
   }
 }
+
+/* Playing track 3-bar equalizer overlay keyframes */
+@keyframes wc-eq-1 {
+  0%, 100% { height: 4px; }
+  45% { height: 15px; }
+  75% { height: 8px; }
+}
+
+@keyframes wc-eq-2 {
+  0%, 100% { height: 14px; }
+  40% { height: 5px; }
+  70% { height: 16px; }
+}
+
+@keyframes wc-eq-3 {
+  0%, 100% { height: 7px; }
+  50% { height: 15px; }
+  80% { height: 4px; }
+}
+

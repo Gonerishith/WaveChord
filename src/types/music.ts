@@ -396,6 +396,11 @@ export interface Track {
   isDownloadable?: boolean;
   isOfflineCached?: boolean;
   playbackStatus?: PlaybackSourceStatus;
+  musicVideoType?: 'ATV' | 'OMV' | 'UGC' | 'PRIVATELY_OWNED' | 'PODCAST_EPISODE' | 'UNKNOWN';
+  musicVerified?: boolean;
+  musicFilterReason?: string;
+  youtubeCategory?: string;
+  isShort?: boolean;
   capabilities: TrackCapabilities;
 }
 

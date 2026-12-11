@@ -8,6 +8,11 @@ import type {
   Track,
   YouTubeMusicLibrarySync,
 } from '../types/music';
+import {
+  buildKnownMusicTrackIds,
+  filterMusicOnlyTracks,
+  isMusicOnlyTrack,
+} from './musicFilter';
 
 export interface TasteSignalInput {
   history: { track: Track; playedAt: number | null }[];
@@ -112,6 +117,15 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
 
   const now = Date.now();
   const trackStats = input.listeningStats?.trackStats || {};
+  const knownMusicIds = buildKnownMusicTrackIds({
+    likedTracks: input.likedTracks,
+    playlists: input.playlists,
+    ytLikedTracks:
+      input.ytMusicConnected && input.ytMusicLibrary
+        ? input.ytMusicLibrary.likedTracks
+        : undefined,
+  });
+  const filterOpts = { knownMusicIds };
 
   // 1. Explicit language preferences
   for (let i = 0; i < input.preferredLanguages.length; i++) {
@@ -205,14 +219,23 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
     if (tr.language) addWeight(languageWeights, norm(tr.language), 2.5);
   }
 
-  // 6. Connected YouTube Music history & recommendations (only when accessible)
+  // 6. Connected YouTube Music history & recommendations (music-only verified)
   if (input.ytMusicConnected && input.ytMusicLibrary) {
-    for (const tr of input.ytMusicLibrary.recommendations || []) {
+    const ytRecs = filterMusicOnlyTracks(
+      input.ytMusicLibrary.recommendations || [],
+      'recommendation',
+      filterOpts
+    );
+    for (const tr of ytRecs) {
       ytRecommendedIds.add(tr.id);
       for (const a of splitArtists(tr.artist)) addWeight(artistWeights, a, 3);
       for (const g of splitGenres(tr.genre)) addWeight(genreWeights, g, 2);
     }
-    const ytHist = input.ytMusicLibrary.historyTracks || [];
+    const ytHist = filterMusicOnlyTracks(
+      input.ytMusicLibrary.historyTracks || [],
+      'recommendation',
+      filterOpts
+    );
     for (let i = 0; i < ytHist.length; i++) {
       const tr = ytHist[i];
       if (i < 10) recentIds.add(tr.id);
@@ -228,9 +251,12 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
     }
   }
 
-  // 7. WaveChord Listening History + Skip Detection (negative signal)
-  for (let i = 0; i < input.history.length; i++) {
-    const entry = input.history[i];
+  // 7. WaveChord Listening History + Skip Detection (negative signal; music-only)
+  const musicHistory = (input.history || []).filter((entry) =>
+    isMusicOnlyTrack(entry?.track, 'recommendation', filterOpts)
+  );
+  for (let i = 0; i < musicHistory.length; i++) {
+    const entry = musicHistory[i];
     const tr = entry.track;
     if (!tr) continue;
     if (i < 12) recentIds.add(tr.id);
@@ -273,9 +299,9 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
     if (tr.language) addWeight(languageWeights, norm(tr.language), 3 * decay);
   }
 
-  // 8. Listening frequency & repeat plays from persistent listeningStats
+  // 8. Listening frequency & repeat plays from persistent listeningStats (music-only)
   for (const stat of Object.values(trackStats)) {
-    if (!stat?.track) continue;
+    if (!stat?.track || !isMusicOnlyTrack(stat.track, 'recommendation', filterOpts)) continue;
     const tr = stat.track;
     const repeatWeight = Math.min(18, stat.plays * 3.2 + Math.min(stat.activeSeconds / 75, 10));
     if (repeatWeight <= 0) continue;
@@ -313,7 +339,7 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
     topArtists.length > 0 ||
     topGenres.length > 0 ||
     likedIds.size > 0 ||
-    input.history.length > 0 ||
+    musicHistory.length > 0 ||
     ytRecommendedIds.size > 0;
 
   return {
@@ -456,7 +482,7 @@ export function rankTrendingTracks(
     ...rawRec,
     ...rawLangTracks,
     ...expansionTracks,
-  ]).filter((t) => !profile.skippedIds.has(t.id));
+  ]).filter((t) => !profile.skippedIds.has(t.id) && isMusicOnlyTrack(t, 'recommendation'));
 
   const scored = pool.map((track) => {
     const popBonus = popularityMap.get(track.id) ?? 5;
@@ -496,14 +522,22 @@ export function buildPersonalizedTopPicks(
   const seenKeys = new Set<string>();
 
   // 1. Score & select candidate tracks (YTM recs + expansion tracks + global discover + home trending)
-  const ytRecs = ytMusicConnected && ytMusicLibrary ? ytMusicLibrary.recommendations || [] : [];
+  const ytRecs =
+    ytMusicConnected && ytMusicLibrary
+      ? filterMusicOnlyTracks(ytMusicLibrary.recommendations || [], 'recommendation')
+      : [];
   const trackPool = deduplicateTracks([
     ...ytRecs,
     ...expansion.tracks,
     ...(homeFeed?.recommended || []),
     ...(homeFeed?.discoverNew || []),
     ...(homeFeed?.trending || []),
-  ]).filter((t) => Boolean(t.artwork) && !profile.skippedIds.has(t.id));
+  ]).filter(
+    (t) =>
+      Boolean(t.artwork) &&
+      !profile.skippedIds.has(t.id) &&
+      isMusicOnlyTrack(t, 'recommendation')
+  );
 
   const scoredTracks = trackPool
     .map((track, idx) => {
@@ -575,9 +609,15 @@ export function buildPersonalizedTopPicks(
   const mixes: { mix: HomeFeedPayload['dailyMixes'][number]; eyebrow: string }[] = [];
   if (ytMusicConnected && ytMusicLibrary?.mixes?.length) {
     for (const m of ytMusicLibrary.mixes.slice(0, 2)) {
+      const cleanMixTracks = filterMusicOnlyTracks(m.tracks || [], 'recommendation');
+      if (cleanMixTracks.length === 0) continue;
       mixes.push({
-        mix: m,
-        eyebrow: `YouTube Music Mix · ${m.tracks.length} tracks`,
+        mix: {
+          ...m,
+          artwork: m.artwork || cleanMixTracks[0]?.artwork || '',
+          tracks: cleanMixTracks,
+        },
+        eyebrow: `YouTube Music Mix · ${cleanMixTracks.length} tracks`,
       });
     }
   }

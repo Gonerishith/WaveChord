@@ -5,8 +5,42 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function resolveWaveChordAppVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {version?: string};
+      const pkgVersion = typeof pkg.version === 'string' ? pkg.version.trim() : '';
+      if (pkgVersion && pkgVersion !== '0.0.0') {
+        return pkgVersion;
+      }
+    }
+  } catch {
+    // Fall through to Android build configuration
+  }
+
+  try {
+    const gradlePath = path.resolve(__dirname, 'android/app/build.gradle.kts');
+    if (fs.existsSync(gradlePath)) {
+      const gradleText = fs.readFileSync(gradlePath, 'utf8');
+      const match = gradleText.match(/versionName\s*=\s*"([^"]+)"/);
+      if (match?.[1]?.trim()) {
+        return match[1].trim();
+      }
+    }
+  } catch {
+    // Fall through to default
+  }
+
+  return '1.0.0';
+}
+
 export default defineConfig(() => {
+  const appVersion = resolveWaveChordAppVersion();
   return {
+    define: {
+      __WAVECHORD_APP_VERSION__: JSON.stringify(appVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),

@@ -7,6 +7,7 @@ import {
 import { useWaveChord, type NavSection } from '../context/WaveChordContext';
 import { prefersSystemReducedMotion } from '../lib/haptics';
 import { AppIcon, type AppIconName } from './AppIcon';
+import { useSelectedAppIcon } from '../lib/appIcons';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface NavItem {
@@ -35,6 +36,7 @@ const LIBRARY_NAV: NavItem[] = [
 export const Sidebar: React.FC = () => {
   const { activeSection, setActiveSection, user, setAuthModalOpen, setAccountMenuOpen, currentTrack, preferences } = useWaveChord();
   const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
+  const sidebarAppIcon = useSelectedAppIcon(preferences.appIcon);
 
   const renderLink = (item: NavItem) => {
     const Icon = item.icon;
@@ -80,9 +82,9 @@ export const Sidebar: React.FC = () => {
       {/* Brand Wordmark */}
       <div className="px-5 pt-6 pb-5 flex items-center gap-2.5">
         <img
-          src="/icon.svg"
+          src={sidebarAppIcon.img}
           alt="WaveChord"
-          className="w-7 h-7 rounded-xl shrink-0 shadow-sm ring-1 ring-black/[0.08] dark:ring-white/[0.14]"
+          className="w-7 h-7 rounded-xl shrink-0 shadow-sm object-contain ring-1 ring-black/[0.08] dark:ring-white/[0.14]"
         />
         <span className="font-display text-lg font-bold tracking-tight text-zinc-950 dark:text-white whitespace-nowrap">
           WaveChord

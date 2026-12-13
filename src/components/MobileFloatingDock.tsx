@@ -1,11 +1,14 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { Loader2 } from 'lucide-react';
 import { useWaveChord, type NavSection } from '../context/WaveChordContext';
 import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
 import { AppIcon } from './AppIcon';
 import { Artwork } from './Artwork';
+import { AutoMarqueeText } from './AutoMarqueeText';
 import { MarqueeTitle } from './MarqueeTitle';
+// Use unified getBestArtworkUrl helper for mobile floating mini-player artwork
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../lib/audioMetadataExport';
 
 const MOBILE_TABS: {
   id: NavSection;
@@ -90,7 +93,7 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
     if (section === 'home') return 0;
     if (section === 'discover' || section === 'category') return 1;
     if (section === 'radio') return 2;
-    if (['library', 'liked', 'playlists', 'recent', 'local'].includes(section)) return 3;
+    if (['library', 'liked', 'playlists', 'recent', 'local', 'downloads', 'spotify'].includes(section)) return 3;
     if (section === 'search') return 4;
     return 0;
   }, []);
@@ -436,15 +439,42 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                     marginRight: compact ? 10 : 12,
                   }}
                   transition={morphTransition}
-                  className="shrink-0 overflow-hidden ring-1 ring-black/10 dark:ring-white/15 shadow-sm"
+                  className="relative shrink-0 overflow-hidden ring-1 ring-black/10 dark:ring-white/15 shadow-sm"
                 >
-                  <Artwork
-                    src={currentTrack.artwork}
-                    alt={currentTrack.title}
-                    className="w-full h-full"
-                    rounded="rounded-none"
-                    iconSize={compact ? 14 : 16}
-                  />
+                  {preferences.miniPlayerArtTransitionEnabled && !reduceMotion ? (
+                    <AnimatePresence mode="sync" initial={false}>
+                      <motion.div
+                        key={currentTrack.id}
+                        initial={{ opacity: 0, scale: 1.08 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.96 }}
+                        transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                        className="absolute inset-0"
+                      >
+                        <Artwork
+                          key={currentTrack.id}
+                          imgKey={currentTrack.id}
+                          src={getBestArtworkUrl(currentTrack)}
+                          fallbackUrls={getBestArtworkCandidates(currentTrack)}
+                          alt={currentTrack.title}
+                          className="w-full h-full"
+                          rounded="rounded-none"
+                          iconSize={compact ? 14 : 16}
+                        />
+                      </motion.div>
+                    </AnimatePresence>
+                  ) : (
+                    <Artwork
+                      key={currentTrack.id}
+                      imgKey={currentTrack.id}
+                      src={getBestArtworkUrl(currentTrack)}
+                      fallbackUrls={getBestArtworkCandidates(currentTrack)}
+                      alt={currentTrack.title}
+                      className="w-full h-full"
+                      rounded="rounded-none"
+                      iconSize={compact ? 14 : 16}
+                    />
+                  )}
                 </motion.div>
 
                 <motion.div
@@ -463,19 +493,24 @@ export const MobileFloatingDock: React.FC<MobileFloatingDockProps> = ({
                     gapPx={34}
                     reduceMotion={reduceMotion}
                   />
-                  <p
-                    className={`text-zinc-700/85 dark:text-white/75 truncate leading-tight mt-0.5 transition-[font-size] duration-200 ${
+                  <AutoMarqueeText
+                    as="p"
+                    text={
+                      isResolvingPlayback
+                        ? compact
+                          ? 'Resolving...'
+                          : 'Resolving full track...'
+                        : isBuffering
+                        ? 'Buffering...'
+                        : currentTrack.artist
+                    }
+                    resetKey={`dock_art_${currentTrack.id}`}
+                    className={`text-zinc-700/85 dark:text-white/75 leading-tight mt-0.5 transition-[font-size] duration-200 ${
                       compact ? 'text-[11px]' : 'text-[12px]'
                     }`}
-                  >
-                    {isResolvingPlayback
-                      ? compact
-                        ? 'Resolving...'
-                        : 'Resolving full track...'
-                      : isBuffering
-                      ? 'Buffering...'
-                      : currentTrack.artist}
-                  </p>
+                    gapPx={30}
+                    reduceMotion={reduceMotion}
+                  />
                 </motion.div>
               </button>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Disc3,
   Loader2,
@@ -6,6 +6,7 @@ import {
 import { useWaveChord } from '../context/WaveChordContext';
 import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
+import { AutoMarqueeText } from '../components/AutoMarqueeText';
 import { toFastBackdropUrl } from '../lib/colorExtract';
 import { TrackRow } from '../components/TrackRow';
 import {
@@ -14,6 +15,13 @@ import {
   saveCachedCategoryDetail,
   saveCachedPlaylistTracks,
 } from '../lib/exploreCache';
+import { buildUserTasteProfile } from '../lib/recommendations';
+import { loadDislikedTrackIds } from '../lib/playlistPins';
+import {
+  buildPersonalizedMoodSeedParams,
+  getMoodVisualStyle,
+  rankPersonalMoodTracks,
+} from '../lib/moodRecommendations';
 import type {
   ExploreCategoryDetailPayload,
   ExploreCategoryPlaylist,
@@ -35,6 +43,16 @@ export const CategoryDetailView: React.FC = () => {
     setAuthModalOpen,
     setAccountMenuOpen,
     preferences,
+    history,
+    listeningStats,
+    likedTracks,
+    playlists,
+    savedAlbums,
+    favoriteArtists,
+    ytMusicStatus,
+    ytMusicLibrary,
+    spotifyStatus,
+    spotifyLibrary,
   } = useWaveChord();
 
   const [detail, setDetail] = useState<ExploreCategoryDetailPayload | null>(null);
@@ -45,6 +63,66 @@ export const CategoryDetailView: React.FC = () => {
   const [activePlaylist, setActivePlaylist] = useState<ExploreCategoryPlaylist | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
   const [playlistLoading, setPlaylistLoading] = useState(false);
+
+  const tasteProfile = useMemo(
+    () =>
+      buildUserTasteProfile({
+        history,
+        listeningStats,
+        likedTracks,
+        playlists,
+        favoriteArtists,
+        savedAlbums,
+        preferredLanguages: preferences.preferredLanguages,
+        ytMusicConnected: Boolean(ytMusicStatus?.connected),
+        ytMusicLibrary,
+        spotifyConnected: Boolean(spotifyStatus?.connected),
+        spotifyLibrary,
+        dislikedTrackIds: loadDislikedTrackIds(user?.uid || 'default'),
+      }),
+    [
+      history,
+      listeningStats,
+      likedTracks,
+      playlists,
+      favoriteArtists,
+      savedAlbums,
+      preferences.preferredLanguages,
+      ytMusicStatus?.connected,
+      ytMusicLibrary,
+      spotifyStatus?.connected,
+      spotifyLibrary,
+    ]
+  );
+
+  const moodSeedParams = useMemo(() => {
+    if (selectedCategory?.kind !== 'mood') {
+      return { seedArtists: [], seedGenres: [], preferredLanguages: [] };
+    }
+    return buildPersonalizedMoodSeedParams({
+      tasteProfile,
+      preferredLanguages: preferences.preferredLanguages,
+      history,
+      ytMusicConnected: Boolean(ytMusicStatus?.connected),
+      ytMusicLibrary,
+    });
+  }, [
+    selectedCategory?.kind,
+    tasteProfile,
+    preferences.preferredLanguages,
+    history,
+    ytMusicStatus?.connected,
+    ytMusicLibrary,
+  ]);
+
+  const personalSignature = useMemo(() => {
+    if (selectedCategory?.kind !== 'mood') return 'std';
+    return [
+      moodSeedParams.seedArtists.join(',').toLowerCase(),
+      moodSeedParams.seedGenres.join(',').toLowerCase(),
+      moodSeedParams.preferredLanguages.join(',').toLowerCase(),
+    ].join('|');
+  }, [selectedCategory?.kind, moodSeedParams]);
 
   useEffect(() => {
     let rafId = 0;
@@ -75,7 +153,7 @@ export const CategoryDetailView: React.FC = () => {
     setActivePlaylist(null);
     setPlaylistTracks([]);
 
-    const cacheKey = `${selectedCategory.id}::${preferences.explicitFilter ? '1' : '0'}`;
+    const cacheKey = `${selectedCategory.id}::${preferences.explicitFilter ? '1' : '0'}::${personalSignature}`;
     const memCached = categoryDetailClientCache.get(cacheKey);
     if (memCached) {
       setDetail(memCached);
@@ -106,6 +184,15 @@ export const CategoryDetailView: React.FC = () => {
     if (selectedCategory.innertubeParams) params.set('params', selectedCategory.innertubeParams);
     if (selectedCategory.languageHint) params.set('language', selectedCategory.languageHint);
     if (preferences.explicitFilter) params.set('explicitFilter', 'true');
+    if (moodSeedParams.seedArtists.length > 0) {
+      params.set('seedArtists', moodSeedParams.seedArtists.join(','));
+    }
+    if (moodSeedParams.seedGenres.length > 0) {
+      params.set('seedGenres', moodSeedParams.seedGenres.join(','));
+    }
+    if (moodSeedParams.preferredLanguages.length > 0) {
+      params.set('preferredLanguages', moodSeedParams.preferredLanguages.join(','));
+    }
 
     fetch(`/api/explore/category?${params.toString()}`)
       .then((res) => {
@@ -130,7 +217,14 @@ export const CategoryDetailView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [selectedCategory, preferences.explicitFilter, navigateBackFromCategory, pushToast]);
+  }, [
+    selectedCategory,
+    preferences.explicitFilter,
+    personalSignature,
+    moodSeedParams,
+    navigateBackFromCategory,
+    pushToast,
+  ]);
 
   const openPlaylist = async (pl: ExploreCategoryPlaylist, autoPlayFirst = false) => {
     setActivePlaylist(pl);
@@ -181,11 +275,51 @@ export const CategoryDetailView: React.FC = () => {
     }
   };
 
+  const personalMoodTracks = useMemo(() => {
+    if (!selectedCategory || selectedCategory.kind !== 'mood') return [];
+    return rankPersonalMoodTracks({
+      categoryId: selectedCategory.id,
+      history,
+      likedTracks,
+      ytMusicConnected: Boolean(ytMusicStatus?.connected),
+      ytMusicLibrary,
+      explicitFilter: preferences.explicitFilter,
+      limit: 6,
+    });
+  }, [
+    selectedCategory,
+    history,
+    likedTracks,
+    ytMusicStatus?.connected,
+    ytMusicLibrary,
+    preferences.explicitFilter,
+  ]);
+
+  const tracks = useMemo(() => {
+    const remote = detail?.tracks || [];
+    if (personalMoodTracks.length === 0) return remote;
+    const seen = new Set<string>();
+    const combined: Track[] = [];
+    for (const t of [...personalMoodTracks, ...remote]) {
+      const fp = `${t.title.toLowerCase().trim()}::${(t.artist || '').toLowerCase().trim()}`;
+      if (seen.has(t.id) || seen.has(fp)) continue;
+      seen.add(t.id);
+      seen.add(fp);
+      combined.push(t);
+    }
+    return combined;
+  }, [detail?.tracks, personalMoodTracks]);
+
   if (!selectedCategory) return null;
 
-  const accentColor = detail?.category?.color || selectedCategory.color || '#C60D15';
+  const accentColor =
+    (selectedCategory.kind === 'mood'
+      ? getMoodVisualStyle(selectedCategory.id).backgroundColor
+      : undefined) ||
+    detail?.category?.color ||
+    selectedCategory.color ||
+    '#C60D15';
   const heroArt = detail?.category?.artwork || selectedCategory.artwork || '';
-  const tracks = detail?.tracks || [];
   const albums = detail?.albums || [];
   const sections = detail?.sections || [];
 
@@ -271,7 +405,7 @@ export const CategoryDetailView: React.FC = () => {
         )}
       </button>
 
-      <div className="relative z-10 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-8 pb-8">
+      <div className="relative z-10 w-full max-w-[1360px] mx-auto px-5 sm:px-7 lg:px-10 space-y-8 pb-8">
         {/* Category Header */}
         <header
           className="space-y-4"
@@ -322,15 +456,27 @@ export const CategoryDetailView: React.FC = () => {
                   className="w-14 h-14 shrink-0"
                   rounded="rounded-xl"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-zinc-600 dark:text-zinc-400">
                     Playlist
                   </p>
-                  <h2 className="font-display text-base sm:text-lg font-bold text-zinc-950 dark:text-white truncate">
-                    {activePlaylist.title}
-                  </h2>
+                  <AutoMarqueeText
+                    as="h2"
+                    text={activePlaylist.title}
+                    resetKey={`cat_active_pl_${activePlaylist.id}`}
+                    className="font-display text-base sm:text-lg font-bold text-zinc-950 dark:text-white"
+                    gapPx={28}
+                    reduceMotion={preferences.reduceMotion}
+                  />
                   {activePlaylist.subtitle && (
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate">{activePlaylist.subtitle}</p>
+                    <AutoMarqueeText
+                      as="p"
+                      text={activePlaylist.subtitle}
+                      resetKey={`cat_active_pl_sub_${activePlaylist.id}`}
+                      className="text-xs text-zinc-600 dark:text-zinc-400"
+                      gapPx={28}
+                      reduceMotion={preferences.reduceMotion}
+                    />
                   )}
                 </div>
               </div>
@@ -408,7 +554,7 @@ export const CategoryDetailView: React.FC = () => {
                     {section.title}
                   </h2>
                 </div>
-                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
+                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
                   {section.playlists.map((pl) => (
                     <div
                       key={pl.id}
@@ -442,13 +588,25 @@ export const CategoryDetailView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => void openPlaylist(pl, false)}
-                        className="mt-2 text-left w-full"
+                        className="mt-2 text-left w-full min-w-0 block"
                       >
-                        <p className="text-[13.5px] font-semibold text-zinc-950 dark:text-white truncate">
-                          {pl.title}
-                        </p>
+                        <AutoMarqueeText
+                          as="p"
+                          text={pl.title}
+                          resetKey={`cat_pl_${pl.id}`}
+                          className="text-[13.5px] font-semibold text-zinc-950 dark:text-white"
+                          gapPx={24}
+                          reduceMotion={preferences.reduceMotion}
+                        />
                         {pl.subtitle && (
-                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">{pl.subtitle}</p>
+                          <AutoMarqueeText
+                            as="p"
+                            text={pl.subtitle}
+                            resetKey={`cat_pl_sub_${pl.id}`}
+                            className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5"
+                            gapPx={24}
+                            reduceMotion={preferences.reduceMotion}
+                          />
                         )}
                       </button>
                     </div>
@@ -505,10 +663,24 @@ export const CategoryDetailView: React.FC = () => {
                         className="w-full aspect-square group-hover:scale-[1.03] transition-transform duration-300"
                         rounded="rounded-2xl"
                       />
-                      <p className="mt-2 text-[13px] font-semibold text-zinc-950 dark:text-white truncate">
-                        {alb.title}
-                      </p>
-                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">{alb.artist}</p>
+                      <div className="mt-2 min-w-0 w-full">
+                        <AutoMarqueeText
+                          as="p"
+                          text={alb.title}
+                          resetKey={`cat_alb_${alb.id}`}
+                          className="text-[13px] font-semibold text-zinc-950 dark:text-white"
+                          gapPx={24}
+                          reduceMotion={preferences.reduceMotion}
+                        />
+                        <AutoMarqueeText
+                          as="p"
+                          text={alb.artist}
+                          resetKey={`cat_alb_art_${alb.id}`}
+                          className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5"
+                          gapPx={24}
+                          reduceMotion={preferences.reduceMotion}
+                        />
+                      </div>
                     </button>
                   ))}
                 </div>

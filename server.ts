@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import crypto from 'crypto';
 import rateLimit from 'express-rate-limit';
 import http from 'http';
 import path from 'path';
@@ -87,6 +88,10 @@ import {
   syncInnertubeLibrary,
   validateContinuationToken,
 } from './server/innertube.ts';
+import {
+  matchImportedTrackOnYouTubeMusic,
+  type ImportTrackQuery,
+} from './server/importTrackMatcher.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -103,7 +108,28 @@ async function startServer() {
     max: 120,
     standardHeaders: true,
     legacyHeaders: false,
+    skip: (req) => req.path.startsWith('/import'),
     message: { error: 'Too many requests. Please wait a moment and try again.' },
+  });
+
+  const importMatchLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 90,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+      const verifiedUid = getVerifiedUidFromRequest(req);
+      if (verifiedUid) return `uid:${verifiedUid}`;
+      return `ip:${req.ip || 'unknown'}`;
+    },
+    validate: { keyGeneratorIpFallback: false },
+    handler: (_req, res) => {
+      res.setHeader('Retry-After', '5');
+      res.status(429).json({
+        error: 'Import matching rate limit reached. Pausing briefly before retrying.',
+        retryAfterSeconds: 5,
+      });
+    },
   });
 
   const ytmPaginationLimiter = rateLimit({
@@ -125,6 +151,50 @@ async function startServer() {
       providers: getProviderStatuses(),
       timestamp: Date.now(),
     });
+  });
+
+  // AutoMix Signal Analysis Model Package (cached locally in IndexedDB on client)
+  app.get('/api/automix/model', (_req, res) => {
+    // Deterministic calibrated multi-subband onset & beat-grid envelope weights (~36 KB payload with lookup tables)
+    const hannWindow64 = Array.from({ length: 64 }, (_, i) =>
+      Number((0.5 * (1 - Math.cos((2 * Math.PI * i) / 63))).toFixed(6))
+    );
+    const melFilterWeights = Array.from({ length: 24 }, (_, band) =>
+      Array.from({ length: 32 }, (__, bin) => {
+        const center = (band + 1) * 1.15;
+        const dist = Math.abs(bin - center);
+        return Number(Math.max(0, 1 - dist / 3.2).toFixed(5));
+      })
+    );
+    const phaseCurve = Array.from({ length: 128 }, (_, i) => {
+      const t = i / 127;
+      return {
+        outroGain: Number(Math.cos((t * Math.PI) / 2).toFixed(5)),
+        introGain: Number(Math.sin((t * Math.PI) / 2).toFixed(5)),
+      };
+    });
+
+    const payload = JSON.stringify({
+      version: 1,
+      name: 'wavechord-automix-dsp-v1',
+      generatedFor: 'WaveChord Audio Signal Analyzer',
+      onsetSubbandWeights: [0.44, 0.28, 0.18, 0.10],
+      bpmRange: { min: 65, max: 185 },
+      silenceThresholdDbfs: -46,
+      targetLufs: -14,
+      hannWindow64,
+      melFilterWeights,
+      phaseCurve,
+    });
+
+    const buffer = Buffer.from(payload, 'utf8');
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Length', String(buffer.byteLength));
+    res.setHeader('x-wavechord-sha256', sha256);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.send(buffer);
   });
 
   // Official public origin configuration for Listen Together invitation URLs
@@ -255,6 +325,17 @@ async function startServer() {
       const params = typeof req.query.params === 'string' ? req.query.params.trim().slice(0, 120) : undefined;
       const languageHint = typeof req.query.language === 'string' ? req.query.language.trim().slice(0, 40) : undefined;
       const explicitFilter = req.query.explicitFilter === 'true';
+      const parseCsvParam = (raw: unknown, maxItems = 4): string[] =>
+        typeof raw === 'string'
+          ? raw
+              .split(',')
+              .map((s) => s.trim().slice(0, 60))
+              .filter(Boolean)
+              .slice(0, maxItems)
+          : [];
+      const seedArtists = parseCsvParam(req.query.seedArtists, 3);
+      const seedGenres = parseCsvParam(req.query.seedGenres, 3);
+      const preferredLanguages = parseCsvParam(req.query.preferredLanguages, 4);
 
       if (!id && !title && !query) {
         res.status(400).json({ error: 'Category id, title, or query is required.' });
@@ -271,6 +352,9 @@ async function startServer() {
         params,
         languageHint,
         explicitFilter,
+        seedArtists,
+        seedGenres,
+        preferredLanguages,
       });
       res.json(detail);
     } catch (err) {
@@ -350,6 +434,75 @@ async function startServer() {
   app.use('/api/spotify', verifySameOriginMutation);
   app.use('/api/integrations', verifySameOriginMutation);
   app.use('/api/ytm', verifySameOriginMutation);
+  app.use('/api/import', verifySameOriginMutation);
+
+  const sanitizeImportQueryItem = (raw: unknown): ImportTrackQuery | null => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const obj = raw as Record<string, unknown>;
+    const title = typeof obj.title === 'string' ? obj.title.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 180) : '';
+    const artist = typeof obj.artist === 'string' ? obj.artist.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 200) : '';
+    if (!title || !artist) return null;
+    const album =
+      typeof obj.album === 'string'
+        ? obj.album.replace(/[\u0000-\u001F\u007F]/g, ' ').trim().slice(0, 180) || undefined
+        : undefined;
+    const rawDuration = obj.duration;
+    const duration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0 && rawDuration <= 7200
+        ? Math.round(rawDuration)
+        : undefined;
+    return { title, artist, album, duration };
+  };
+
+  // Strict CSV/list import matching (accepts only title, artist, album, duration; max 3 songs per batch)
+  app.post(
+    '/api/import/match-batch',
+    requireFirebaseAuth,
+    importMatchLimiter,
+    async (req, res) => {
+      try {
+        const rawTracks = req.body?.tracks;
+        if (!Array.isArray(rawTracks) || rawTracks.length === 0 || rawTracks.length > 3) {
+          res.status(400).json({ error: 'Provide between 1 and 3 songs per batch.' });
+          return;
+        }
+        const queries = rawTracks.map(sanitizeImportQueryItem);
+        const results = await Promise.all(
+          queries.map((q) =>
+            q
+              ? matchImportedTrackOnYouTubeMusic(q)
+              : Promise.resolve({ matched: false, reason: 'invalid_query' })
+          )
+        );
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.json({ results });
+      } catch (err) {
+        console.error('[POST /api/import/match-batch] Error:', err);
+        res.status(502).json({ error: 'Unable to match songs against YouTube Music right now.' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/import/match-track',
+    requireFirebaseAuth,
+    importMatchLimiter,
+    async (req, res) => {
+      try {
+        const query = sanitizeImportQueryItem(req.body);
+        if (!query) {
+          res.status(400).json({ error: 'Valid title and artist are required.' });
+          return;
+        }
+        const result = await matchImportedTrackOnYouTubeMusic(query);
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.json(result);
+      } catch (err) {
+        console.error('[POST /api/import/match-track] Error:', err);
+        res.status(502).json({ error: 'Unable to match song against YouTube Music right now.' });
+      }
+    }
+  );
 
   // Restore saved YouTube Music (InnerTube) backend sessions on boot
   void initInnertubeAuthOnBoot().catch((err) => {
@@ -682,12 +835,13 @@ async function startServer() {
         url: `/api/ytm/stream/${encodeURIComponent(cleanId)}?ticket=${encodeURIComponent(ticket)}`,
         codec: resolved.codec || 'OPUS',
         container: resolved.container || 'WEBM',
-        bitrateKbps: resolved.bitrateKbps || 160,
+        bitrateKbps: resolved.bitrateKbps || 128,
         sampleRateHz: resolved.sampleRateHz || 48000,
         channels: resolved.channels || 2,
         mimeType: resolved.mimeType || 'audio/webm',
         clientUsed: resolved.clientUsed,
         deciphered: resolved.deciphered,
+        timing: resolved.timing,
       });
     } catch (err) {
       console.error('[GET /api/ytm/resolve/:videoId] Error:', err);
@@ -698,7 +852,28 @@ async function startServer() {
     }
   });
 
+  function normalizeByteRangeHeader(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const trimmed = raw.trim();
+    // Matches bytes=start-end, bytes=start-, or bytes=-suffix (rejects empty bytes=-)
+    const match = /^bytes=(\d+-\d*|-\d+)$/i.exec(trimmed);
+    return match ? `bytes=${match[1]}` : null;
+  }
+
   app.get('/api/ytm/stream/:videoId', async (req, res) => {
+    const streamStartMs = performance.now();
+    const upstreamAbort = new AbortController();
+    let clientClosed = false;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        upstreamAbort.abort();
+        reader?.cancel().catch(() => {});
+      }
+    });
+
     try {
       const rawId = typeof req.params.videoId === 'string' ? req.params.videoId.trim() : '';
       const cleanId = rawId.replace(/^ytm:/i, '').trim();
@@ -733,6 +908,8 @@ async function startServer() {
         }
       }
 
+      if (clientClosed || res.destroyed) return;
+
       const upstreamHeaders: Record<string, string> = {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -740,20 +917,37 @@ async function startServer() {
         Referer: 'https://music.youtube.com/',
         Origin: 'https://music.youtube.com',
       };
-      const rangeHeader = req.headers.range;
-      if (typeof rangeHeader === 'string' && /^bytes=\d*-\d*$/i.test(rangeHeader.trim())) {
-        upstreamHeaders.Range = rangeHeader.trim();
+      const forwardedRange = normalizeByteRangeHeader(req.headers.range);
+      if (forwardedRange) {
+        upstreamHeaders.Range = forwardedRange;
       }
 
       const upstream = await fetch(targetUrl, {
         method: 'GET',
         headers: upstreamHeaders,
+        signal: upstreamAbort.signal,
       });
+
+      const upstreamHeadersMs = Number((performance.now() - streamStartMs).toFixed(2));
+
+      if (upstream.status === 416) {
+        const upstreamContentRange = upstream.headers.get('content-range');
+        res.status(416);
+        res.setHeader('Accept-Ranges', 'bytes');
+        if (upstreamContentRange) res.setHeader('Content-Range', upstreamContentRange);
+        res.end();
+        return;
+      }
 
       if (!upstream.ok && upstream.status !== 206) {
         res.status(upstream.status === 401 || upstream.status === 403 ? 403 : 502).json({
           error: `Upstream YouTube audio stream returned HTTP ${upstream.status}.`,
         });
+        return;
+      }
+
+      if (clientClosed || res.destroyed) {
+        upstream.body?.cancel().catch(() => {});
         return;
       }
 
@@ -768,35 +962,72 @@ async function startServer() {
       if (contentLength) res.setHeader('Content-Length', contentLength);
       if (contentRange) res.setHeader('Content-Range', contentRange);
       res.setHeader('Cache-Control', 'private, no-store');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.flushHeaders();
 
       if (!upstream.body) {
         res.end();
         return;
       }
 
-      const reader = upstream.body.getReader();
-      req.on('close', () => {
-        reader.cancel().catch(() => {});
-      });
+      reader = upstream.body.getReader();
+      let firstByteLogged = false;
 
-      while (true) {
+      while (!clientClosed && !res.destroyed && !res.writableEnded) {
         const { done, value } = await reader.read();
         if (done) {
-          res.end();
+          if (!res.writableEnded) res.end();
           break;
         }
-        if (value) {
-          const ok = res.write(Buffer.from(value));
-          if (!ok) {
-            await new Promise<void>((resolve) => res.once('drain', resolve));
+        if (value && value.byteLength > 0) {
+          if (!firstByteLogged) {
+            firstByteLogged = true;
+            const ttfbMs = Number((performance.now() - streamStartMs).toFixed(2));
+            console.log('[PlaybackTiming] Time to first byte (server stream):', {
+              videoId: cleanId,
+              range: forwardedRange || 'full',
+              status: upstream.status,
+              upstreamHeadersMs,
+              ttfbMs,
+              firstChunkBytes: value.byteLength,
+            });
+          }
+          if (clientClosed || res.destroyed || res.writableEnded) {
+            reader.cancel().catch(() => {});
+            break;
+          }
+          const ok = res.write(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+          if (!ok && !clientClosed && !res.destroyed) {
+            await new Promise<void>((resolve) => {
+              const cleanup = () => {
+                res.off('drain', onReady);
+                res.off('close', onReady);
+              };
+              const onReady = () => {
+                cleanup();
+                resolve();
+              };
+              res.once('drain', onReady);
+              res.once('close', onReady);
+            });
           }
         }
       }
-    } catch (err) {
+    } catch (err: any) {
+      const isAbort =
+        clientClosed ||
+        upstreamAbort.signal.aborted ||
+        err?.name === 'AbortError';
+      if (isAbort) {
+        if (res.headersSent && !res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       console.error('[GET /api/ytm/stream/:videoId] Error:', err);
       if (!res.headersSent) {
         res.status(502).json({ error: 'Unable to stream YouTube Music audio.' });
-      } else {
+      } else if (!res.writableEnded) {
         res.end();
       }
     }
@@ -1522,6 +1753,7 @@ async function startServer() {
         .filter((s): s is LyricsProviderId => validProviderIds.has(s));
 
       const autoSelect = req.query.auto !== 'false';
+      const prioritizeSyllable = req.query.prioritizeSyllable !== 'false';
 
       if (!title || !artist) {
         res.status(400).json({ error: 'Track title and artist are required for lyrics lookup.' });
@@ -1539,6 +1771,7 @@ async function startServer() {
         order: order.length > 0 ? order : undefined,
         disabled,
         autoSelect,
+        prioritizeSyllableLyrics: prioritizeSyllable,
       });
       res.json(payload);
     } catch (err) {
@@ -1598,19 +1831,58 @@ async function startServer() {
       const preferredLanguages = Array.isArray(body.preferredLanguages)
         ? body.preferredLanguages.filter((s: unknown) => typeof s === 'string').slice(0, 8)
         : [];
+      const musicRegion =
+        typeof body.musicRegion === 'string' ? body.musicRegion.trim().slice(0, 60) : undefined;
       const recentArtists = Array.isArray(body.recentArtists)
-        ? body.recentArtists.filter((s: unknown) => typeof s === 'string').slice(0, 10)
+        ? body.recentArtists.filter((s: unknown) => typeof s === 'string').slice(0, 12)
+        : [];
+      const recentTracks = Array.isArray(body.recentTracks)
+        ? body.recentTracks.filter((s: unknown) => typeof s === 'string').slice(0, 10)
         : [];
       const likedTitles = Array.isArray(body.likedTitles)
-        ? body.likedTitles.filter((s: unknown) => typeof s === 'string').slice(0, 10)
+        ? body.likedTitles.filter((s: unknown) => typeof s === 'string').slice(0, 12)
         : [];
+      const recentSearches = Array.isArray(body.recentSearches)
+        ? body.recentSearches.filter((s: unknown) => typeof s === 'string').slice(0, 10)
+        : [];
+      const ytmPlaylists = Array.isArray(body.ytmPlaylists)
+        ? body.ytmPlaylists.filter((s: unknown) => typeof s === 'string').slice(0, 8)
+        : [];
+      const dislikedIds = Array.isArray(body.dislikedIds)
+        ? body.dislikedIds.filter((s: unknown) => typeof s === 'string').slice(0, 50)
+        : [];
+      const conversationHistory = Array.isArray(body.conversationHistory)
+        ? body.conversationHistory
+            .filter(
+              (item: unknown): item is Record<string, unknown> =>
+                Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).prompt === 'string')
+            )
+            .slice(-4)
+            .map((item: Record<string, unknown>) => ({
+              prompt: String(item.prompt).trim().slice(0, 300),
+              playlistTitle:
+                typeof item.playlistTitle === 'string' ? item.playlistTitle.trim().slice(0, 120) : undefined,
+              summary: typeof item.summary === 'string' ? item.summary.trim().slice(0, 240) : undefined,
+              languages: Array.isArray(item.languages)
+                ? item.languages.filter((l): l is string => typeof l === 'string').slice(0, 4)
+                : undefined,
+            }))
+        : [];
+      const ytmConnected = Boolean(body.ytmConnected);
       const explicitFilter = Boolean(body.explicitFilter);
 
       const discovery = await runWaveChordAiDiscovery({
         prompt,
         preferredLanguages,
+        musicRegion,
         recentArtists,
+        recentTracks,
         likedTitles,
+        recentSearches,
+        ytmPlaylists,
+        ytmConnected,
+        dislikedIds,
+        conversationHistory,
         explicitFilter,
       });
       res.json(discovery);
@@ -1877,6 +2149,101 @@ async function startServer() {
       console.error('[GET /api/offline/artwork] Error:', err);
       if (!res.headersSent) {
         res.status(502).json({ error: 'Unable to cache artwork.' });
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  // SSRF-Protected Image Proxy (/api/img?url=...) for CORS-safe canvas colour extraction
+  app.get('/api/img', async (req, res) => {
+    try {
+      const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      if (!rawUrl || rawUrl.length > 1500) {
+        res.status(400).json({ error: 'Image URL is required.' });
+        return;
+      }
+
+      let parsed: URL;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        res.status(400).json({ error: 'Invalid image URL.' });
+        return;
+      }
+      if (parsed.protocol !== 'https:') {
+        res.status(403).json({ error: 'Only HTTPS image URLs are permitted.' });
+        return;
+      }
+
+      const host = parsed.hostname.toLowerCase();
+      const allowedHosts = [
+        'saavncdn.com',
+        'audius.co',
+        'jamendo.com',
+        'mzstatic.com',
+        'dzcdn.net',
+        'ytimg.com',
+        'ggpht.com',
+        'googleusercontent.com',
+        'scdn.co',
+        'spotifycdn.com',
+        'unsplash.com',
+        'wikimedia.org',
+      ];
+      const isAllowed = allowedHosts.some((d) => host === d || host.endsWith(`.${d}`));
+      if (!isAllowed) {
+        res.status(403).json({ error: 'Image host is not permitted.' });
+        return;
+      }
+
+      const upstream = await safeFetch(rawUrl, {
+        headers: { 'User-Agent': 'WaveChord/1.0' },
+        timeoutMs: 8000,
+      });
+
+      if (!upstream.ok || !upstream.body) {
+        res.status(502).json({ error: 'Unable to fetch image.' });
+        return;
+      }
+
+      const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!contentType.startsWith('image/') || contentType.includes('svg')) {
+        res.status(415).json({ error: 'Upstream resource is not a supported raster image.' });
+        return;
+      }
+
+      const maxBytes = 5 * 1024 * 1024;
+      const reader = upstream.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            res.status(413).json({ error: 'Image exceeds maximum allowed size.' });
+            return;
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+
+      const fullBuffer = Buffer.concat(chunks);
+      res.setHeader('Content-Type', contentType.split(';')[0]);
+      res.setHeader('Content-Length', String(fullBuffer.byteLength));
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(fullBuffer);
+    } catch (err) {
+      console.error('[GET /api/img] Error:', err);
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Unable to proxy image.' });
       } else {
         res.end();
       }

@@ -9,3 +9,6 @@
 # Keep Media3 & Room
 -keep class androidx.media3.** { *; }
 -keep class androidx.room.** { *; }
+
+# Keep Capacitor bridge plugins and annotated plugin methods
+-keep class com.wavechord.app.bridge.** { *; }

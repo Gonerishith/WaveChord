@@ -448,3 +448,42 @@ export function useKeyboardOpen(): boolean {
 
   return keyboardOpen;
 }
+
+/**
+ * Returns both global software keyboard visibility and any VisualViewport bottom inset
+ * (non-zero in overlay-mode WebViews / iOS Safari where layout height does not shrink).
+ */
+export function useKeyboardViewportInset(): { keyboardOpen: boolean; keyboardInsetPx: number } {
+  const keyboardOpen = useKeyboardOpen();
+  const [keyboardInsetPx, setKeyboardInsetPx] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const vv = window.visualViewport;
+    if (!vv) {
+      setKeyboardInsetPx(0);
+      return;
+    }
+
+    const measure = () => {
+      if (!isMobileDockViewport()) {
+        setKeyboardInsetPx(0);
+        return;
+      }
+      const gap = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
+      setKeyboardInsetPx(gap > 40 ? gap : 0);
+    };
+
+    measure();
+    vv.addEventListener('resize', measure);
+    vv.addEventListener('scroll', measure);
+    window.addEventListener('resize', measure, { passive: true });
+    return () => {
+      vv.removeEventListener('resize', measure);
+      vv.removeEventListener('scroll', measure);
+      window.removeEventListener('resize', measure);
+    };
+  }, [keyboardOpen]);
+
+  return { keyboardOpen, keyboardInsetPx: keyboardOpen ? keyboardInsetPx : 0 };
+}

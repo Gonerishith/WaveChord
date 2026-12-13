@@ -2,40 +2,59 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
   Download,
-  FileAudio,
+  FileSpreadsheet,
   Folder,
   FolderOpen,
   Pin,
   Plus,
+  RefreshCw,
   ThumbsUp,
   Upload,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { Artwork } from '../components/Artwork';
+import { AutoMarqueeText } from '../components/AutoMarqueeText';
 import { TrackRow } from '../components/TrackRow';
 import { AppIcon } from '../components/AppIcon';
 import { SpotifyBrandIcon } from '../components/BrandIcons';
 import { PlaylistDetailView } from '../components/playlist/PlaylistDetailView';
 import { PlaylistInteractiveCard } from '../components/playlist/PlaylistInteractiveCard';
+import { LibraryDownloadsView } from '../components/library/LibraryDownloadsView';
+import { LibraryLocalMusicView } from '../components/library/LibraryLocalMusicView';
+import { LibrarySpotifyView } from '../components/library/LibrarySpotifyView';
+import { ImportTracksModal } from '../components/library/ImportTracksModal';
+import {
+  cancelImportJob,
+  getImportJobSnapshot,
+  subscribeImportJobs,
+  type ImportJobState,
+} from '../lib/importJobManager';
 import { buildLibraryArtistsList } from '../lib/libraryHelpers';
+import { filterCompletedOfflineRecords } from '../lib/localAudioMetadata';
+import { formatStorageSize, mediaCache, type CachedSongMetadata } from '../lib/mediaCache';
 import { loadPinnedPlaylistIds, subscribePinnedPlaylists } from '../lib/playlistPins';
+import { ReplayDetailView } from './ReplayDetailView';
+import { ReplayCardLogo } from '../components/replay/ReplayBrandMark';
 import type { Track } from '../types/music';
 
-type LibraryTab = 'overview' | 'playlists' | 'liked' | 'recent' | 'local' | 'offline' | 'albums' | 'artists';
+type LibraryTab =
+  | 'overview'
+  | 'playlists'
+  | 'liked'
+  | 'recent'
+  | 'local'
+  | 'offline'
+  | 'cached'
+  | 'albums'
+  | 'artists'
+  | 'replay'
+  | 'spotify';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
-
-const WaveTripleGlyph: React.FC<{ className?: string }> = ({ className = 'w-8 h-6' }) => (
-  <svg viewBox="0 0 64 46" className={className} fill="none" aria-hidden="true">
-    <path d="M12 10C22 14.5 42 14.5 52 10" stroke="currentColor" strokeWidth="5.2" strokeLinecap="round" />
-    <path d="M8 22C21 27.5 43 27.5 56 22" stroke="currentColor" strokeWidth="5.5" strokeLinecap="round" />
-    <path d="M4 35C20 41.5 44 41.5 60 35" stroke="currentColor" strokeWidth="5.8" strokeLinecap="round" />
-  </svg>
-);
 
 const CollageArtwork: React.FC<{ tracks: Track[]; fallbackSrc?: string; alt: string }> = ({
   tracks,
@@ -77,8 +96,8 @@ const CollageArtwork: React.FC<{ tracks: Track[]; fallbackSrc?: string; alt: str
 export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab = 'overview' }) => {
   const {
     user,
+    activeSection,
     setActiveSection,
-    setAuthModalOpen,
     setAccountMenuOpen,
     likedTracks,
     savedAlbums,
@@ -97,30 +116,23 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     ytMusicStatus,
     ytMusicLibrary,
     ytMusicSyncing,
+    spotifyStatus,
+    spotifyPlaylists,
+    spotifyLibrary,
     loadingMoreLiked,
     loadingMoreHistory,
     loadMoreYtmLikedTracks,
     loadMoreYtmHistoryTracks,
     localFiles,
+    nativeLocalTracks,
     offlineFiles,
     storageStats,
-    importLocalAudioFiles,
-    removeStoredAudio,
-    importTrackLrc,
     playTrack,
-    triggerQuickSearch,
     navigateToAlbum,
     navigateToArtist,
-    toggleSaveAlbum,
-    toggleFavoriteArtist,
     exportPlaylistsJson,
     importPlaylistsJson,
-    downloadQueue,
-    pauseDownload,
-    resumeDownload,
-    cancelDownload,
-    retryDownload,
-    clearCompletedAndFailedDownloads,
+    preferences,
     pushToast,
   } = useWaveChord();
 
@@ -128,15 +140,46 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   const [newPlName, setNewPlName] = useState('');
   const [newPlDesc, setNewPlDesc] = useState('');
   const [creating, setCreating] = useState(false);
-  const [lrcTargetId, setLrcTargetId] = useState<string | null>(null);
+  const [overviewCreateOpen, setOverviewCreateOpen] = useState(false);
+  const [creatingSubmitting, setCreatingSubmitting] = useState(false);
   const [isScrolled, setIsScrolled] = useState(false);
   const [visibleArtistCount, setVisibleArtistCount] = useState(24);
+  const [cachedSongs, setCachedSongs] = useState<CachedSongMetadata[]>([]);
   const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
     loadPinnedPlaylistIds(user?.uid || 'default')
   );
 
-  const audioInputRef = useRef<HTMLInputElement | null>(null);
-  const lrcInputRef = useRef<HTMLInputElement | null>(null);
+  const showCachedSongsFolder = Boolean(preferences.showCachedSongsFolder);
+
+  useEffect(() => {
+    if (!showCachedSongsFolder) {
+      if (tab === 'cached') setTab('overview');
+      return;
+    }
+    let cancelled = false;
+    const loadCached = async () => {
+      try {
+        const items = await mediaCache.getCachedSongsForLibrary();
+        if (!cancelled) setCachedSongs(items);
+      } catch {
+        if (!cancelled) setCachedSongs([]);
+      }
+    };
+    void loadCached();
+    const unsub = mediaCache.subscribe(() => {
+      void loadCached();
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [showCachedSongsFolder, tab]);
+
+  const cachedSongsTotalBytes = useMemo(
+    () => cachedSongs.reduce((sum, item) => sum + Math.max(0, item.sizeBytes || 0), 0),
+    [cachedSongs]
+  );
+
   const playlistJsonInputRef = useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
@@ -173,6 +216,17 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
   }, []);
 
   const accountKey = user?.uid || 'default';
+  const [importTracksModalOpen, setImportTracksModalOpen] = useState(false);
+  const [importJob, setImportJob] = useState<ImportJobState | null>(() =>
+    getImportJobSnapshot(user?.uid)
+  );
+
+  useEffect(() => {
+    setImportJob(getImportJobSnapshot(user?.uid));
+    return subscribeImportJobs(() => {
+      setImportJob(getImportJobSnapshot(user?.uid));
+    });
+  }, [user?.uid]);
 
   useEffect(() => {
     setPinnedIds(loadPinnedPlaylistIds(accountKey));
@@ -191,6 +245,16 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
       return ra - rb;
     });
   }, [playlists, pinnedIds]);
+
+  const regularPlaylists = useMemo(
+    () => sortedPlaylists.filter((pl) => pl.source !== 'imported'),
+    [sortedPlaylists]
+  );
+
+  const importedPlaylists = useMemo(
+    () => sortedPlaylists.filter((pl) => pl.source === 'imported'),
+    [sortedPlaylists]
+  );
 
   const activePlaylist = playlists.find((p) => p.id === selectedPlaylistId) || null;
 
@@ -314,26 +378,84 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
     ? ytMusicLibrary?.historyPagination
     : undefined;
 
+  useEffect(() => {
+    if (!overviewCreateOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !creatingSubmitting) {
+        setOverviewCreateOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [overviewCreateOpen, creatingSubmitting]);
+
   const handleCreatePlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPlName.trim()) return;
-    const pl = await createPlaylist(newPlName, newPlDesc);
-    setNewPlName('');
-    setNewPlDesc('');
-    setCreating(false);
-    setSelectedPlaylistId(pl.id);
-    setTab('playlists');
+    if (!newPlName.trim() || creatingSubmitting) return;
+    setCreatingSubmitting(true);
+    try {
+      const pl = await createPlaylist(newPlName, newPlDesc);
+      setNewPlName('');
+      setNewPlDesc('');
+      setCreating(false);
+      setOverviewCreateOpen(false);
+      setSelectedPlaylistId(pl.id);
+      setTab('playlists');
+    } finally {
+      setCreatingSubmitting(false);
+    }
   };
 
-  const detailTabs: { id: Exclude<LibraryTab, 'overview'>; label: string; count: number }[] = [
+  const completedOfflineFiles = useMemo(
+    () => filterCompletedOfflineRecords(offlineFiles),
+    [offlineFiles]
+  );
+
+  const combinedLocalTracks = useMemo(() => {
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const f of localFiles) {
+      if (!f.blob || f.blob.size <= 0 || !f.track) continue;
+      seen.add(f.id);
+      if (f.track.playbackRef) seen.add(f.track.playbackRef);
+      out.push({ ...f.track, artwork: f.artworkDataUrl || f.track.artwork });
+    }
+    for (const nt of nativeLocalTracks) {
+      if (seen.has(nt.id) || (nt.playbackRef && seen.has(nt.playbackRef))) continue;
+      out.push(nt);
+    }
+    return out;
+  }, [localFiles, nativeLocalTracks]);
+
+  const spotifyCollectionCount = useMemo(() => {
+    if (!spotifyStatus?.connected) return 0;
+    return (spotifyLibrary?.playlists || spotifyPlaylists || []).length;
+  }, [spotifyStatus?.connected, spotifyLibrary?.playlists, spotifyPlaylists]);
+
+  const detailTabs: { id: Exclude<LibraryTab, 'overview' | 'replay' | 'spotify'>; label: string; count: number }[] = [
     { id: 'playlists', label: 'Playlists', count: playlists.length },
     { id: 'liked', label: 'Liked Songs', count: likedTracks.length },
     { id: 'recent', label: 'History', count: combinedHistory.length },
-    { id: 'local', label: 'Local Music', count: localFiles.length },
-    { id: 'offline', label: 'Downloads', count: offlineFiles.length },
+    { id: 'local', label: 'Local Music', count: combinedLocalTracks.length },
+    { id: 'offline', label: 'Downloads', count: completedOfflineFiles.length },
+    ...(showCachedSongsFolder
+      ? [{ id: 'cached' as const, label: 'Cached Songs', count: cachedSongs.length }]
+      : []),
     { id: 'albums', label: 'Albums', count: savedAlbums.length },
     { id: 'artists', label: 'Artists', count: libraryArtists.length },
   ];
+
+  const handleBackFromDedicatedSection = () => {
+    setSelectedPlaylistId(null);
+    setTab('overview');
+    if (
+      activeSection === 'local' ||
+      activeSection === 'downloads' ||
+      activeSection === 'spotify'
+    ) {
+      setActiveSection('library');
+    }
+  };
 
   if (tab === 'playlists' && activePlaylist) {
     return (
@@ -342,6 +464,22 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
         onBack={() => setSelectedPlaylistId(null)}
       />
     );
+  }
+
+  if (tab === 'replay') {
+    return <ReplayDetailView onBack={() => setTab('overview')} />;
+  }
+
+  if (tab === 'offline') {
+    return <LibraryDownloadsView onBack={handleBackFromDedicatedSection} />;
+  }
+
+  if (tab === 'local') {
+    return <LibraryLocalMusicView onBack={handleBackFromDedicatedSection} />;
+  }
+
+  if (tab === 'spotify') {
+    return <LibrarySpotifyView onBack={handleBackFromDedicatedSection} />;
   }
 
   return (
@@ -388,34 +526,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
         </button>
       </div>
 
-      {/* Hidden file inputs */}
-      <input
-        ref={audioInputRef}
-        type="file"
-        accept="audio/*,.mp3,.flac,.wav,.ogg,.m4a,.aac"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) {
-            importLocalAudioFiles(e.target.files);
-            e.target.value = '';
-          }
-        }}
-      />
-      <input
-        ref={lrcInputRef}
-        type="file"
-        accept=".lrc,.txt"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file && lrcTargetId) {
-            importTrackLrc(lrcTargetId, file);
-          }
-          e.target.value = '';
-          setLrcTargetId(null);
-        }}
-      />
+      {/* Hidden JSON playlist import input */}
       <input
         ref={playlistJsonInputRef}
         type="file"
@@ -437,7 +548,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
         }}
       />
 
-      <div className="w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-10 pb-16">
+      <div className="w-full max-w-[1360px] mx-auto px-5 sm:px-7 lg:px-10 space-y-10 pb-16">
         {/* Scrollable Bold Library Heading */}
         <header
           className="pr-28 flex items-center justify-between gap-4"
@@ -466,11 +577,11 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
         {tab === 'overview' && (
           <div className="space-y-10">
             {/* 1. Your Listening Experience Cards (4 horizontally scrollable cards ~78% width, aspect 1.6:1) */}
-            <section aria-label="Listening experience statistics" className="flex gap-4 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
+            <section aria-label="Listening experience statistics" className="flex gap-4 overflow-x-auto pb-2 no-scrollbar snap-x -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
               {/* Card 1: Minutes Listened */}
               <button
                 type="button"
-                onClick={() => setTab('recent')}
+                onClick={() => setTab('replay')}
                 className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[22px] p-5 text-left text-white shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)] flex flex-col justify-between ring-1 ring-inset ring-white/18 transition-transform active:scale-[0.985]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #10192D 0%, #173852 55%, #0B121A 100%)',
@@ -480,7 +591,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   <span className="text-[10px] font-semibold tracking-[0.16em] text-white/75 uppercase">
                     YOUR LISTENING EXPERIENCE
                   </span>
-                  <WaveTripleGlyph className="w-7 h-5 text-white/90 shrink-0" />
+                  <ReplayCardLogo />
                 </div>
 
                 <div className="my-auto">
@@ -511,13 +622,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               {/* Card 2: Top Song */}
               <button
                 type="button"
-                onClick={() => {
-                  if (listeningMetrics.topSong) {
-                    void playTrack(listeningMetrics.topSong.track, history.map((h) => h.track));
-                  } else {
-                    setTab('recent');
-                  }
-                }}
+                onClick={() => setTab('replay')}
                 className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[22px] p-5 text-left text-white shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)] flex flex-col justify-between ring-1 ring-inset ring-white/18 transition-transform active:scale-[0.985]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #1B152C 0%, #2E1E46 55%, #12121A 100%)',
@@ -527,23 +632,29 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   <span className="text-[10px] font-semibold tracking-[0.16em] text-white/75 uppercase">
                     YOUR LISTENING EXPERIENCE
                   </span>
-                  <WaveTripleGlyph className="w-7 h-5 text-white/90 shrink-0" />
+                  <ReplayCardLogo />
                 </div>
 
-                <div className="my-auto">
-                  <p className="font-display text-xl sm:text-2xl font-bold leading-tight line-clamp-2">
-                    {listeningMetrics.topSong ? listeningMetrics.topSong.track.title : 'No plays yet'}
-                  </p>
+                <div className="my-auto min-w-0 w-full">
+                  <AutoMarqueeText
+                    as="p"
+                    text={listeningMetrics.topSong ? listeningMetrics.topSong.track.title : 'No plays yet'}
+                    resetKey={listeningMetrics.topSong?.track.id}
+                    className="font-display text-xl sm:text-2xl font-bold leading-tight text-white"
+                  />
                   <p className="text-[10.5px] font-medium tracking-[0.14em] text-white/75 uppercase mt-1.5">
                     TOP SONG
                   </p>
                 </div>
 
                 <div className="flex items-end justify-between gap-3 w-full pt-2">
-                  <div className="min-w-0">
-                    <p className="font-mono text-[11px] font-bold tracking-[0.1em] text-white truncate">
-                      {listeningMetrics.topSong ? listeningMetrics.topSong.track.artist : listeningMetrics.memberLabel}
-                    </p>
+                  <div className="min-w-0 flex-1">
+                    <AutoMarqueeText
+                      as="p"
+                      text={listeningMetrics.topSong ? listeningMetrics.topSong.track.artist : listeningMetrics.memberLabel}
+                      resetKey={listeningMetrics.topSong ? `${listeningMetrics.topSong.track.id}_art` : 'member'}
+                      className="font-mono text-[11px] font-bold tracking-[0.1em] text-white"
+                    />
                     <p className="text-[11px] text-white/75 tabular-nums mt-0.5">
                       {listeningMetrics.topSong ? `${listeningMetrics.topSong.count} plays` : 'Play music to track stats'}
                     </p>
@@ -558,13 +669,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               {/* Card 3: Top Artist */}
               <button
                 type="button"
-                onClick={() => {
-                  if (listeningMetrics.topArtist) {
-                    navigateToArtist({ name: listeningMetrics.topArtist.name });
-                  } else {
-                    setActiveSection('discover');
-                  }
-                }}
+                onClick={() => setTab('replay')}
                 className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[22px] p-5 text-left text-white shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)] flex flex-col justify-between ring-1 ring-inset ring-white/18 transition-transform active:scale-[0.985]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #11222E 0%, #1A444E 55%, #0B151C 100%)',
@@ -574,13 +679,15 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   <span className="text-[10px] font-semibold tracking-[0.16em] text-white/75 uppercase">
                     YOUR LISTENING EXPERIENCE
                   </span>
-                  <WaveTripleGlyph className="w-7 h-5 text-white/90 shrink-0" />
+                  <ReplayCardLogo />
                 </div>
 
-                <div className="my-auto">
-                  <p className="font-display text-2xl sm:text-3xl font-extrabold leading-tight truncate">
-                    {listeningMetrics.topArtist ? listeningMetrics.topArtist.name : 'Discover artists'}
-                  </p>
+                <div className="my-auto min-w-0 w-full">
+                  <AutoMarqueeText
+                    as="p"
+                    text={listeningMetrics.topArtist ? listeningMetrics.topArtist.name : 'Discover artists'}
+                    className="font-display text-2xl sm:text-3xl font-extrabold leading-tight text-white"
+                  />
                   <p className="text-[10.5px] font-medium tracking-[0.14em] text-white/75 uppercase mt-1.5">
                     TOP ARTIST
                   </p>
@@ -607,16 +714,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               {/* Card 4: Top Album */}
               <button
                 type="button"
-                onClick={() => {
-                  if (listeningMetrics.topAlbum) {
-                    navigateToAlbum({
-                      title: listeningMetrics.topAlbum.title,
-                      artist: listeningMetrics.topAlbum.artist,
-                    });
-                  } else {
-                    setActiveSection('discover');
-                  }
-                }}
+                onClick={() => setTab('replay')}
                 className="w-[78vw] sm:w-[330px] aspect-[1.6/1] shrink-0 snap-start rounded-[22px] p-5 text-left text-white shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)] flex flex-col justify-between ring-1 ring-inset ring-white/18 transition-transform active:scale-[0.985]"
                 style={{
                   backgroundImage: 'linear-gradient(135deg, #18132B 0%, #352148 55%, #100C16 100%)',
@@ -626,13 +724,15 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   <span className="text-[10px] font-semibold tracking-[0.16em] text-white/75 uppercase">
                     YOUR LISTENING EXPERIENCE
                   </span>
-                  <WaveTripleGlyph className="w-7 h-5 text-white/90 shrink-0" />
+                  <ReplayCardLogo />
                 </div>
 
-                <div className="my-auto">
-                  <p className="font-display text-2xl sm:text-3xl font-extrabold leading-tight truncate">
-                    {listeningMetrics.topAlbum ? listeningMetrics.topAlbum.title : 'Explore albums'}
-                  </p>
+                <div className="my-auto min-w-0 w-full">
+                  <AutoMarqueeText
+                    as="p"
+                    text={listeningMetrics.topAlbum ? listeningMetrics.topAlbum.title : 'Explore albums'}
+                    className="font-display text-2xl sm:text-3xl font-extrabold leading-tight text-white"
+                  />
                   <p className="text-[10.5px] font-medium tracking-[0.14em] text-white/75 uppercase mt-1.5">
                     TOP ALBUM
                   </p>
@@ -662,15 +762,17 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               <button
                 type="button"
                 onClick={() => setTab('offline')}
-                className="w-full flex items-center justify-between py-4 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
+                className="w-full min-h-[56px] flex items-center justify-between py-3.5 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
               >
                 <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
                   <AppIcon name="download" className="w-5 h-5" />
                   <span className="font-display text-[17px] font-medium">Downloads</span>
                 </span>
                 <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
-                  {offlineFiles.length > 0 && (
-                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{offlineFiles.length}</span>
+                  {completedOfflineFiles.length > 0 && (
+                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                      {completedOfflineFiles.length}
+                    </span>
                   )}
                   <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
                 </span>
@@ -679,15 +781,57 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               <button
                 type="button"
                 onClick={() => setTab('local')}
-                className="w-full flex items-center justify-between py-4 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
+                className="w-full min-h-[56px] flex items-center justify-between py-3.5 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
               >
                 <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
                   <Folder className="w-5 h-5 fill-current" />
                   <span className="font-display text-[17px] font-medium">Local Music</span>
                 </span>
                 <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
-                  {localFiles.length > 0 && (
-                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">{localFiles.length}</span>
+                  {combinedLocalTracks.length > 0 && (
+                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                      {combinedLocalTracks.length}
+                    </span>
+                  )}
+                  <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                </span>
+              </button>
+
+              {showCachedSongsFolder && (
+                <button
+                  type="button"
+                  onClick={() => setTab('cached')}
+                  className="w-full min-h-[56px] flex items-center justify-between py-3.5 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
+                >
+                  <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
+                    <RefreshCw className="w-5 h-5" />
+                    <span className="font-display text-[17px] font-medium">Cached Songs</span>
+                  </span>
+                  <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
+                    {cachedSongs.length > 0 && (
+                      <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                        {cachedSongs.length}
+                      </span>
+                    )}
+                    <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTab('spotify')}
+                className="w-full min-h-[56px] flex items-center justify-between py-3.5 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
+              >
+                <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
+                  <SpotifyBrandIcon className="w-5 h-5 text-[#1ed760]" />
+                  <span className="font-display text-[17px] font-medium">Spotify</span>
+                </span>
+                <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
+                  {spotifyCollectionCount > 0 && (
+                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                      {spotifyCollectionCount}
+                    </span>
                   )}
                   <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
                 </span>
@@ -695,23 +839,83 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
 
               <button
                 type="button"
-                onClick={() => setActiveSection('settings')}
-                className="w-full flex items-center justify-between py-4 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
+                onClick={() => setImportTracksModalOpen(true)}
+                className="w-full min-h-[56px] flex items-center justify-between py-3.5 px-4 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] transition-colors group"
               >
                 <span className="flex items-center gap-3.5 text-zinc-950 dark:text-white">
-                  <SpotifyBrandIcon className="w-5 h-5 text-[#1ed760]" />
-                  <span className="font-display text-[17px] font-medium">Spotify</span>
+                  <FileSpreadsheet className="w-5 h-5" />
+                  <span className="font-display text-[17px] font-medium">Import from CSV / list</span>
                 </span>
-                <AppIcon name="forward" className="w-5 h-5 text-zinc-500 dark:text-zinc-400 group-hover:translate-x-0.5 transition-transform" />
+                <span className="flex items-center gap-2 text-zinc-500 dark:text-zinc-400">
+                  {importJob && (importJob.status === 'running' || importJob.status === 'paused_resumable') ? (
+                    <span className="text-xs tabular-nums font-medium text-zinc-700 dark:text-zinc-200">
+                      {importJob.processedCount}/{importJob.totalCount}
+                    </span>
+                  ) : importedPlaylists.length > 0 ? (
+                    <span className="text-xs tabular-nums text-zinc-500 dark:text-zinc-400">
+                      {importedPlaylists.length}
+                    </span>
+                  ) : null}
+                  <AppIcon name="forward" className="w-5 h-5 group-hover:translate-x-0.5 transition-transform" />
+                </span>
               </button>
             </section>
+
+            {/* Active / Resumable Background Import Progress Banner */}
+            {importJob && (importJob.status === 'running' || importJob.status === 'paused_resumable') && (
+              <section
+                aria-label="Import progress"
+                className="rounded-[22px] wc-glass-group p-4 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
+                      {importJob.status === 'paused_resumable'
+                        ? `Import paused · ${importJob.playlistName}`
+                        : `Importing ${importJob.playlistName}`}
+                    </p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5 truncate">
+                      {importJob.processedCount} / {importJob.totalCount} · {importJob.matchedCount} matched, {importJob.unmatchedCount} not found
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setImportTracksModalOpen(true)}
+                      className="rounded-xl wc-glass-control px-3 py-1.5 text-xs font-semibold text-zinc-900 dark:text-white"
+                    >
+                      {importJob.status === 'paused_resumable' ? 'Resume' : 'View'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => cancelImportJob(user?.uid)}
+                      className="rounded-xl wc-glass-control px-3 py-1.5 text-xs font-semibold text-red-600 dark:text-red-400"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+                <div className="h-1.5 w-full rounded-full bg-black/10 dark:bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-zinc-900 dark:bg-white transition-all duration-300"
+                    style={{
+                      width: `${
+                        importJob.totalCount > 0
+                          ? Math.min(100, Math.round((importJob.processedCount / importJob.totalCount) * 100))
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+              </section>
+            )}
 
             {/* 6. On Device Section (Horizontal Carousel) */}
             <section aria-label="On Device collections" className="space-y-3.5">
               <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                 On Device
               </h2>
-              <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
+              <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
                 {/* Liked Songs Lavender Tile with White Thumbs-Up */}
                 <button
                   type="button"
@@ -743,9 +947,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                 >
                   <div className="aspect-square w-full rounded-[16px] overflow-hidden wc-card-surface flex items-center justify-center group-hover:scale-[1.02] transition-transform">
-                    {localFiles.length > 0 ? (
+                    {combinedLocalTracks.length > 0 ? (
                       <CollageArtwork
-                        tracks={localFiles.map((f) => f.track)}
+                        tracks={combinedLocalTracks}
                         alt="Local Music"
                       />
                     ) : (
@@ -760,7 +964,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       Local Music
                     </p>
                     <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
-                      {localFiles.length} {localFiles.length === 1 ? 'track' : 'tracks'}
+                      {combinedLocalTracks.length} {combinedLocalTracks.length === 1 ? 'track' : 'tracks'}
                     </p>
                   </div>
                 </button>
@@ -772,9 +976,9 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                 >
                   <div className="aspect-square w-full rounded-[16px] overflow-hidden wc-card-surface flex items-center justify-center group-hover:scale-[1.02] transition-transform">
-                    {offlineFiles.length > 0 ? (
+                    {completedOfflineFiles.length > 0 ? (
                       <CollageArtwork
-                        tracks={offlineFiles.map((f) => f.track)}
+                        tracks={completedOfflineFiles.map((f) => f.track)}
                         alt="Offline Downloads"
                       />
                     ) : (
@@ -789,45 +993,51 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       Downloads
                     </p>
                     <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
-                      {offlineFiles.length} tracks · {formatBytes(storageStats.totalBytes)}
+                      {completedOfflineFiles.length} tracks · {formatBytes(storageStats.totalBytes)}
                     </p>
                   </div>
                 </button>
+
+                {/* Cached Songs Folder Card (visible only when Show cached songs folder is ON) */}
+                {showCachedSongsFolder && (
+                  <button
+                    type="button"
+                    onClick={() => setTab('cached')}
+                    className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
+                  >
+                    <div className="aspect-square w-full rounded-[16px] overflow-hidden wc-card-surface flex items-center justify-center group-hover:scale-[1.02] transition-transform">
+                      {cachedSongs.length > 0 ? (
+                        <CollageArtwork
+                          tracks={cachedSongs.map((item) => item.track)}
+                          alt="Cached Songs"
+                        />
+                      ) : (
+                        <div className="flex flex-col items-center gap-2 text-zinc-500 dark:text-zinc-400">
+                          <RefreshCw className="w-8 h-8" />
+                          <span className="text-[11px] font-medium">Song Cache</span>
+                        </div>
+                      )}
+                    </div>
+                    <div>
+                      <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
+                        Cached Songs
+                      </p>
+                      <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
+                        {cachedSongs.length} {cachedSongs.length === 1 ? 'song' : 'songs'} · {formatStorageSize(cachedSongsTotalBytes)}
+                      </p>
+                    </div>
+                  </button>
+                )}
               </div>
             </section>
 
             {/* 7. Playlists Section */}
             <section aria-label="Playlists carousel" className="space-y-3.5">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
-                  Playlists
-                </h2>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={exportPlaylistsJson}
-                    className="rounded-full wc-glass-chip px-3 py-1 text-xs font-semibold transition-all active:scale-[0.97]"
-                  >
-                    Export JSON
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => playlistJsonInputRef.current?.click()}
-                    className="rounded-full wc-glass-chip px-3 py-1 text-xs font-semibold transition-all active:scale-[0.97]"
-                  >
-                    Import JSON
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setTab('playlists')}
-                    className="text-xs font-semibold text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white ml-1"
-                  >
-                    See all
-                  </button>
-                </div>
-              </div>
-              <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
-                {sortedPlaylists.map((pl) => {
+              <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
+                Playlists
+              </h2>
+              <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x overscroll-x-contain -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
+                {regularPlaylists.map((pl) => {
                   const displayCount =
                     pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
                   const ownerLabel = pl.ownerName || user?.displayName || 'Personal';
@@ -849,7 +1059,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           alt={pl.name}
                         />
                       </div>
-                      <div>
+                      <div className="min-w-0 w-full">
                         <div className="flex items-center gap-1 min-w-0">
                           {isPinned && (
                             <Pin
@@ -857,13 +1067,21 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                               className="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400 rotate-45"
                             />
                           )}
-                          <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
-                            {pl.name}
-                          </p>
+                          <AutoMarqueeText
+                            as="p"
+                            text={pl.name}
+                            resetKey={pl.id}
+                            containerClassName="flex-1 min-w-0"
+                            className="font-display text-sm font-bold text-zinc-950 dark:text-white"
+                          />
                         </div>
-                        <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate tabular-nums mt-0.5">
-                          {ownerLabel} · {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
-                        </p>
+                        <AutoMarqueeText
+                          as="p"
+                          text={`${ownerLabel} · ${displayCount} ${displayCount === 1 ? 'track' : 'tracks'}`}
+                          resetKey={`${pl.id}_sub`}
+                          containerClassName="mt-0.5"
+                          className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums"
+                        />
                       </div>
                     </PlaylistInteractiveCard>
                   );
@@ -876,7 +1094,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                   className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
                 >
                   <div
-                    className="aspect-square w-full rounded-[14px] flex items-center justify-center shadow-md group-hover:scale-[1.02] transition-transform"
+                    className="aspect-square w-full rounded-[16px] flex items-center justify-center shadow-md group-hover:scale-[1.02] transition-transform"
                     style={{
                       backgroundImage: 'linear-gradient(150deg, #9C6BF6 0%, #BF6BE6 58%, #E45CAF 100%)',
                     }}
@@ -892,8 +1110,109 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     </p>
                   </div>
                 </button>
+
+                {/* New Playlist Card */}
+                <button
+                  type="button"
+                  onClick={() => setOverviewCreateOpen(true)}
+                  className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
+                >
+                  <div className="aspect-square w-full rounded-[16px] bg-[#EAE9EE] dark:bg-[#1E1E22] ring-1 ring-black/[0.06] dark:ring-white/[0.08] flex items-center justify-center group-hover:scale-[1.02] transition-transform">
+                    <Plus className="w-9 h-9 text-zinc-900 dark:text-white" strokeWidth={2.2} />
+                  </div>
+                  <div>
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
+                      New playlist
+                    </p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
+                      Saved to Library
+                    </p>
+                  </div>
+                </button>
+
+                {/* Import from CSV / list Card */}
+                <button
+                  type="button"
+                  onClick={() => setImportTracksModalOpen(true)}
+                  className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
+                >
+                  <div className="aspect-square w-full rounded-[16px] bg-[#EAE9EE] dark:bg-[#1E1E22] ring-1 ring-black/[0.06] dark:ring-white/[0.08] flex items-center justify-center group-hover:scale-[1.02] transition-transform">
+                    <FileSpreadsheet className="w-9 h-9 text-zinc-900 dark:text-white" strokeWidth={2} />
+                  </div>
+                  <div>
+                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
+                      Import from CSV / list
+                    </p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
+                      CSV file or text list
+                    </p>
+                  </div>
+                </button>
               </div>
             </section>
+
+            {/* 7b. Separate Imported Playlists Section */}
+            {importedPlaylists.length > 0 && (
+              <section aria-label="Imported playlists carousel" className="space-y-3.5">
+                <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
+                  Imported
+                </h2>
+                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x overscroll-x-contain -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
+                  {importedPlaylists.map((pl) => {
+                    const matchedCount = pl.tracks.filter((t) => t.importStatus !== 'not_found').length;
+                    const unmatchedCount = pl.tracks.length - matchedCount;
+                    const isPinned = pinnedIds.includes(pl.id);
+                    const subLabel =
+                      unmatchedCount > 0
+                        ? `${matchedCount} matched · ${unmatchedCount} not found`
+                        : `${pl.tracks.length} ${pl.tracks.length === 1 ? 'track' : 'tracks'}`;
+                    return (
+                      <PlaylistInteractiveCard
+                        key={pl.id}
+                        playlist={pl}
+                        onOpen={() => {
+                          setSelectedPlaylistId(pl.id);
+                          setTab('playlists');
+                        }}
+                        className="w-[40vw] sm:w-[172px] shrink-0 snap-start text-left space-y-2 group"
+                      >
+                        <div className="relative aspect-square w-full rounded-[16px] overflow-hidden wc-card-surface group-hover:scale-[1.02] transition-transform">
+                          <CollageArtwork
+                            tracks={pl.tracks}
+                            fallbackSrc={pl.artwork}
+                            alt={pl.name}
+                          />
+                        </div>
+                        <div className="min-w-0 w-full">
+                          <div className="flex items-center gap-1 min-w-0">
+                            {isPinned && (
+                              <Pin
+                                aria-label="Pinned playlist"
+                                className="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400 rotate-45"
+                              />
+                            )}
+                            <AutoMarqueeText
+                              as="p"
+                              text={pl.name}
+                              resetKey={pl.id}
+                              containerClassName="flex-1 min-w-0"
+                              className="font-display text-sm font-bold text-zinc-950 dark:text-white"
+                            />
+                          </div>
+                          <AutoMarqueeText
+                            as="p"
+                            text={subLabel}
+                            resetKey={`${pl.id}_imp_sub`}
+                            containerClassName="mt-0.5"
+                            className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums"
+                          />
+                        </div>
+                      </PlaylistInteractiveCard>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {/* 8. Artists Section */}
             {libraryArtists.length > 0 && (
@@ -910,7 +1229,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     See all
                   </button>
                 </div>
-                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
+                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
                   {libraryArtists.slice(0, 12).map((artist) => (
                     <button
                       key={artist.id}
@@ -926,11 +1245,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           rounded="rounded-[14px]"
                         />
                       </div>
-                      <div>
-                        <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
-                          {artist.name}
-                        </p>
-                        <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5">
+                      <div className="min-w-0 w-full">
+                        <AutoMarqueeText
+                          as="p"
+                          text={artist.name}
+                          resetKey={artist.id}
+                          className="font-display text-sm font-bold text-zinc-950 dark:text-white"
+                        />
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5 truncate">
                           {artist.trackCount > 0
                             ? `${artist.trackCount} ${artist.trackCount === 1 ? 'song' : 'songs'}`
                             : 'Following'}
@@ -948,7 +1270,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
                   Subscriptions
                 </h2>
-                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
+                <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
                   {favoriteArtists.map((sub) => (
                     <button
                       key={sub.id}
@@ -964,11 +1286,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           rounded="rounded-[14px]"
                         />
                       </div>
-                      <div>
-                        <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
-                          {sub.name}
-                        </p>
-                        <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5">
+                      <div className="min-w-0 w-full">
+                        <AutoMarqueeText
+                          as="p"
+                          text={sub.name}
+                          resetKey={sub.id}
+                          className="font-display text-sm font-bold text-zinc-950 dark:text-white"
+                        />
+                        <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums mt-0.5 truncate">
                           {typeof sub.followerCount === 'number' && sub.followerCount > 0
                             ? `${(sub.followerCount / 1000).toFixed(1)}K subscribers`
                             : 'Subscribed'}
@@ -1022,7 +1347,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                       </button>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
                       onClick={exportPlaylistsJson}
@@ -1038,6 +1363,14 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     >
                       <Upload className="w-3.5 h-3.5" />
                       Import JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImportTracksModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl wc-glass-control px-3.5 py-2 text-xs font-semibold text-zinc-800 dark:text-zinc-100 transition-all active:scale-[0.97]"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      Import from CSV / list
                     </button>
                   </div>
                 </div>
@@ -1087,7 +1420,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                 )}
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-                  {sortedPlaylists.map((pl) => {
+                  {regularPlaylists.map((pl) => {
                     const displayCount =
                       pl.tracks.length > 0 ? pl.tracks.length : (pl.trackCount ?? 0);
                     const isPinned = pinnedIds.includes(pl.id);
@@ -1101,7 +1434,7 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                         <div className="relative aspect-square w-full overflow-hidden rounded-xl">
                           <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
                         </div>
-                        <div className="min-w-0">
+                        <div className="min-w-0 w-full">
                           <div className="flex items-center gap-1 min-w-0">
                             {isPinned && (
                               <Pin
@@ -1109,9 +1442,13 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                                 className="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400 rotate-45"
                               />
                             )}
-                            <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
-                              {pl.name}
-                            </p>
+                            <AutoMarqueeText
+                              as="p"
+                              text={pl.name}
+                              resetKey={pl.id}
+                              containerClassName="flex-1 min-w-0"
+                              className="text-sm font-semibold text-zinc-950 dark:text-white"
+                            />
                           </div>
                           <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
                             {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
@@ -1121,6 +1458,55 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                     );
                   })}
                 </div>
+
+                {importedPlaylists.length > 0 && (
+                  <div className="space-y-3 pt-2">
+                    <h3 className="font-display text-lg font-bold tracking-tight text-zinc-950 dark:text-white">
+                      Imported
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+                      {importedPlaylists.map((pl) => {
+                        const matchedCount = pl.tracks.filter((t) => t.importStatus !== 'not_found').length;
+                        const unmatchedCount = pl.tracks.length - matchedCount;
+                        const isPinned = pinnedIds.includes(pl.id);
+                        return (
+                          <PlaylistInteractiveCard
+                            key={pl.id}
+                            playlist={pl}
+                            onOpen={() => setSelectedPlaylistId(pl.id)}
+                            className="group min-w-0 overflow-hidden text-left rounded-[22px] wc-card-surface p-3.5 space-y-3 transition-transform active:scale-[0.985]"
+                          >
+                            <div className="relative aspect-square w-full overflow-hidden rounded-xl">
+                              <CollageArtwork tracks={pl.tracks} fallbackSrc={pl.artwork} alt={pl.name} />
+                            </div>
+                            <div className="min-w-0 w-full">
+                              <div className="flex items-center gap-1 min-w-0">
+                                {isPinned && (
+                                  <Pin
+                                    aria-label="Pinned playlist"
+                                    className="w-3 h-3 shrink-0 text-zinc-500 dark:text-zinc-400 rotate-45"
+                                  />
+                                )}
+                                <AutoMarqueeText
+                                  as="p"
+                                  text={pl.name}
+                                  resetKey={pl.id}
+                                  containerClassName="flex-1 min-w-0"
+                                  className="text-sm font-semibold text-zinc-950 dark:text-white"
+                                />
+                              </div>
+                              <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
+                                {unmatchedCount > 0
+                                  ? `${matchedCount} matched · ${unmatchedCount} not found`
+                                  : `${pl.tracks.length} ${pl.tracks.length === 1 ? 'track' : 'tracks'}`}
+                              </p>
+                            </div>
+                          </PlaylistInteractiveCard>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1239,210 +1625,61 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
               </div>
             )}
 
-            {/* LOCAL MUSIC TAB */}
-            {tab === 'local' && (
-              <div className="space-y-5">
-                <div
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    if (e.dataTransfer.files?.length) {
-                      importLocalAudioFiles(e.dataTransfer.files);
-                    }
-                  }}
-                  className="rounded-[22px] wc-glass-group border-dashed p-8 text-center space-y-3"
-                >
-                  <FolderOpen className="w-8 h-8 text-zinc-500 dark:text-zinc-400 mx-auto" />
-                  <div>
-                    <p className="text-sm font-semibold text-zinc-950 dark:text-white">
-                      Drop local audio files here or browse your device
-                    </p>
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-1">
-                      Supports MP3, FLAC, WAV, OGG, M4A, AAC
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => audioInputRef.current?.click()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
-                  >
-                    <FileAudio className="w-4 h-4" />
-                    Select Audio Files
-                  </button>
-                </div>
 
-                {localFiles.length > 0 && (
-                  <div className="rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
-                    {localFiles.map((record, idx) => (
-                      <div key={record.id} className="flex items-center gap-2">
-                        <div className="flex-1 min-w-0">
-                          <TrackRow
-                            track={record.track}
-                            index={idx}
-                            contextQueue={localFiles.map((f) => f.track)}
-                            onRemove={() => removeStoredAudio(record.id)}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          title="Attach .lrc synchronized lyrics"
-                          onClick={() => {
-                            setLrcTargetId(record.id);
-                            lrcInputRef.current?.click();
-                          }}
-                          className="mr-2 inline-flex items-center gap-1 rounded-lg wc-glass-control px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-200 transition-all active:scale-[0.97]"
-                        >
-                          Lyrics
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
 
-            {/* OFFLINE DOWNLOADS TAB */}
-            {tab === 'offline' && (
+            {/* CACHED SONGS TAB (visible only when Show cached songs folder is ON) */}
+            {tab === 'cached' && showCachedSongsFolder && (
               <div className="space-y-4">
-                {downloadQueue.some((t) => t.status !== 'completed' && t.status !== 'cancelled') && (
-                  <div className="rounded-[22px] wc-glass-group p-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <p className="text-xs font-semibold uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
-                        Download Queue
-                      </p>
-                      {downloadQueue.some(
-                        (t) => t.status === 'completed' || t.status === 'failed' || t.status === 'cancelled'
-                      ) && (
-                        <button
-                          type="button"
-                          onClick={clearCompletedAndFailedDownloads}
-                          className="text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-white"
-                        >
-                          Clear finished
-                        </button>
-                      )}
-                    </div>
-                    <div className="divide-y divide-black/[0.06] dark:divide-white/10">
-                      {downloadQueue
-                        .filter((t) => t.status !== 'completed' && t.status !== 'cancelled')
-                        .map((task) => (
-                          <div key={task.trackId} className="py-2.5 space-y-1.5">
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="min-w-0 flex-1">
-                                <p className="text-sm font-medium text-zinc-900 dark:text-zinc-100 truncate">
-                                  {task.track.title}
-                                </p>
-                                <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                                  {task.track.artist}
-                                  {task.actualQualityLabel ? ` · ${task.actualQualityLabel}` : ''}
-                                </p>
-                              </div>
-                              <div className="flex items-center gap-1.5 shrink-0">
-                                {task.status === 'downloading' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => pauseDownload(task.trackId)}
-                                    className="px-2.5 py-1 rounded-lg text-xs font-medium border border-black/15 dark:border-white/14 text-zinc-800 dark:text-zinc-200 hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
-                                  >
-                                    Pause
-                                  </button>
-                                )}
-                                {task.status === 'paused' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => resumeDownload(task.trackId)}
-                                    className="px-2.5 py-1 rounded-lg text-xs font-medium border border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
-                                  >
-                                    Resume
-                                  </button>
-                                )}
-                                {task.status === 'failed' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => retryDownload(task.trackId)}
-                                    className="px-2.5 py-1 rounded-lg text-xs font-medium border border-amber-500/40 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
-                                  >
-                                    Retry
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => cancelDownload(task.trackId)}
-                                  className="px-2.5 py-1 rounded-lg text-xs font-medium border border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            </div>
-                            {(task.status === 'downloading' || task.status === 'paused' || task.status === 'queued') && (
-                              <div className="space-y-1">
-                                <div className="h-1.5 w-full rounded-full bg-black/[0.08] dark:bg-white/[0.08] overflow-hidden">
-                                  <div
-                                    className={`h-full rounded-full transition-all duration-200 ${
-                                      task.status === 'paused' ? 'bg-amber-500' : 'bg-[#1ed760]'
-                                    }`}
-                                    style={{ width: `${Math.max(2, task.progressPct || 0)}%` }}
-                                  />
-                                </div>
-                                <div className="flex items-center justify-between text-[11px] font-mono text-zinc-500 dark:text-zinc-400 tabular-nums">
-                                  <span>
-                                    {task.status === 'queued'
-                                      ? 'Queued'
-                                      : task.status === 'paused'
-                                      ? `Paused at ${task.progressPct}%`
-                                      : `Downloading · ${task.progressPct}%`}
-                                  </span>
-                                  <span>
-                                    {task.totalBytes && task.totalBytes > 0
-                                      ? `${formatBytes(task.receivedBytes)} / ${formatBytes(task.totalBytes)}`
-                                      : task.receivedBytes > 0
-                                      ? formatBytes(task.receivedBytes)
-                                      : ''}
-                                  </span>
-                                </div>
-                              </div>
-                            )}
-                            {task.status === 'failed' && task.errorMessage && (
-                              <p className="text-xs text-rose-600 dark:text-rose-400">
-                                {task.errorMessage}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                    </div>
-                  </div>
-                )}
-
-                {offlineFiles.length > 0 && (
-                  <div className="flex items-center justify-between">
+                {cachedSongs.length > 0 && (
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
-                      {offlineFiles.length} offline tracks · {formatBytes(storageStats.totalBytes)}
+                      {cachedSongs.length} cached {cachedSongs.length === 1 ? 'song' : 'songs'} ·{' '}
+                      {formatStorageSize(cachedSongsTotalBytes)} (disposable song cache — separate from Downloads)
                     </p>
                     <button
                       type="button"
-                      onClick={() => playTrack(offlineFiles[0].track, offlineFiles.map((f) => f.track))}
+                      onClick={() =>
+                        playTrack(
+                          cachedSongs[0].track,
+                          cachedSongs.map((item) => item.track)
+                        )
+                      }
                       className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors"
                     >
                       <AppIcon name="play" className="w-3.5 h-3.5" />
-                      Play Downloads
+                      Play Cached Songs
                     </button>
                   </div>
                 )}
-                {offlineFiles.length === 0 ? (
+
+                {cachedSongs.length === 0 ? (
                   <div className="rounded-[22px] wc-glass-group p-12 text-center space-y-2">
-                    <AppIcon name="storage" className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
-                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">No offline downloads yet</p>
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400">Download licensed catalog tracks for offline playback.</p>
+                    <RefreshCw className="w-8 h-8 text-zinc-400 dark:text-zinc-500 mx-auto" />
+                    <p className="text-sm font-medium text-zinc-700 dark:text-zinc-300">
+                      No cached songs yet
+                    </p>
+                    <p className="text-xs text-zinc-600 dark:text-zinc-400 max-w-md mx-auto">
+                      Play music from YouTube Music, JioSaavn, or other supported music sources to cache audio for instant seeking and replays.
+                    </p>
                   </div>
                 ) : (
                   <div className="rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
-                    {offlineFiles.map((record, idx) => (
+                    {cachedSongs.map((entry, idx) => (
                       <TrackRow
-                        key={record.id}
-                        track={record.track}
+                        key={entry.trackId}
+                        track={entry.track}
                         index={idx}
-                        contextQueue={offlineFiles.map((f) => f.track)}
-                        onRemove={() => removeStoredAudio(record.id)}
+                        contextQueue={cachedSongs.map((item) => item.track)}
+                        onRemove={() => {
+                          void mediaCache.removeCachedSong(entry.trackId).then((res) => {
+                            if (res.removed) {
+                              pushToast(
+                                `Removed "${entry.track.title}" from song cache (${formatStorageSize(res.freedBytes)}).`,
+                                'info'
+                              );
+                            }
+                          });
+                        }}
                       />
                     ))}
                   </div>
@@ -1503,14 +1740,20 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                             rounded="rounded-xl"
                           />
                         </div>
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
-                            {album.title}
-                          </p>
-                          <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
-                            {album.artist}
-                            {album.releaseYear ? ` · ${album.releaseYear}` : ''}
-                          </p>
+                        <div className="min-w-0 w-full">
+                          <AutoMarqueeText
+                            as="p"
+                            text={album.title}
+                            resetKey={album.id}
+                            className="text-sm font-semibold text-zinc-950 dark:text-white"
+                          />
+                          <AutoMarqueeText
+                            as="p"
+                            text={`${album.artist}${album.releaseYear ? ` · ${album.releaseYear}` : ''}`}
+                            resetKey={`${album.id}_sub`}
+                            containerClassName="mt-0.5"
+                            className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums"
+                          />
                         </div>
                       </button>
                     ))}
@@ -1540,8 +1783,13 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
                           <div className="aspect-square w-full overflow-hidden rounded-xl bg-black/[0.04] dark:bg-white/[0.04]">
                             <Artwork src={artist.artwork} alt={artist.name} className="w-full h-full" rounded="rounded-xl" />
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{artist.name}</p>
+                          <div className="min-w-0 w-full">
+                            <AutoMarqueeText
+                              as="p"
+                              text={artist.name}
+                              resetKey={artist.id}
+                              className="text-sm font-semibold text-zinc-950 dark:text-white"
+                            />
                             <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5 tabular-nums">
                               {artist.trackCount > 0
                                 ? `${artist.trackCount} ${artist.trackCount === 1 ? 'song' : 'songs'}`
@@ -1570,6 +1818,85 @@ export const LibraryView: React.FC<{ initialTab?: LibraryTab }> = ({ initialTab 
             )}
           </div>
         )}
+        {overviewCreateOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create playlist"
+          >
+            <div
+              onClick={() => {
+                if (!creatingSubmitting) setOverviewCreateOpen(false);
+              }}
+              className="fixed inset-0 bg-black/35 dark:bg-black/58 backdrop-blur-[6px]"
+            />
+            <form
+              onSubmit={handleCreatePlaylist}
+              className="relative z-10 w-full max-w-md rounded-[28px] wc-glass-dialog wc-liquid-rim p-6 space-y-4 text-zinc-950 dark:text-white"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="font-display text-[18px] font-bold tracking-tight">
+                  New playlist
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setOverviewCreateOpen(false)}
+                  disabled={creatingSubmitting}
+                  aria-label="Close"
+                  className="w-9 h-9 rounded-full bg-black/[0.06] dark:bg-white/[0.08] text-zinc-700 dark:text-white/75 hover:text-zinc-950 dark:hover:text-white flex items-center justify-center transition-colors"
+                >
+                  <AppIcon name="close" className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-3">
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={newPlName}
+                  onChange={(e) => setNewPlName(e.target.value)}
+                  placeholder="Playlist name"
+                  maxLength={120}
+                  className="w-full rounded-2xl wc-glass-input px-3.5 py-2.5 text-sm text-zinc-950 dark:text-white placeholder:text-zinc-500 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={newPlDesc}
+                  onChange={(e) => setNewPlDesc(e.target.value)}
+                  placeholder="Description (optional)"
+                  maxLength={500}
+                  className="w-full rounded-2xl wc-glass-input px-3.5 py-2.5 text-sm text-zinc-950 dark:text-white placeholder:text-zinc-500 focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setOverviewCreateOpen(false)}
+                  disabled={creatingSubmitting}
+                  className="rounded-xl wc-glass-control px-4 py-2 text-xs font-medium text-zinc-700 dark:text-zinc-200 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={!newPlName.trim() || creatingSubmitting}
+                  className="rounded-xl bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-white dark:text-black dark:hover:bg-zinc-200 px-4 py-2 text-xs font-bold transition-colors disabled:opacity-40"
+                >
+                  {creatingSubmitting ? 'Saving...' : 'Create'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+        <ImportTracksModal
+          open={importTracksModalOpen}
+          onClose={() => setImportTracksModalOpen(false)}
+          onOpenPlaylist={(playlistId) => {
+            setSelectedPlaylistId(playlistId);
+            setTab('playlists');
+          }}
+        />
       </div>
     </div>
   );

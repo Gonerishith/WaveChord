@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   FileText,
+  Languages,
   Loader2,
   Maximize2,
   Music,
@@ -8,6 +9,8 @@ import {
 import { useWaveChord } from '../context/WaveChordContext';
 import { audioEngine } from '../lib/audioEngine';
 import { romanizeText } from '../utils/romanize';
+import { translateLyricLines } from '../lib/translationService';
+import type { LyricLine } from '../types/music';
 
 interface SyncedLyricsPanelProps {
   minimalSplit?: boolean;
@@ -44,6 +47,34 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
     importTrackLrc,
     preferences,
   } = useWaveChord();
+
+  const [isTranslated, setIsTranslated] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translatedLines, setTranslatedLines] = useState<LyricLine[] | null>(null);
+
+  useEffect(() => {
+    setIsTranslated(false);
+    setTranslatedLines(null);
+  }, [currentTrack?.id]);
+
+  const handleToggleTranslate = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isTranslated) {
+      setIsTranslated(false);
+      return;
+    }
+    if (!lyrics?.lines || lyrics.lines.length === 0) return;
+    setTranslating(true);
+    try {
+      const res = await translateLyricLines(lyrics.lines, preferences.translationLanguage || 'en');
+      setTranslatedLines(res);
+      setIsTranslated(true);
+    } catch {
+      // Retain original lyrics on failure
+    } finally {
+      setTranslating(false);
+    }
+  };
 
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -305,6 +336,20 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={handleToggleTranslate}
+              disabled={translating || !lyrics?.lines || lyrics.lines.length === 0}
+              title={`Translate lyrics into ${preferences.translationLanguage || 'English'}`}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-semibold transition-all active:scale-95 whitespace-nowrap ${
+                isTranslated
+                  ? 'bg-amber-500/25 text-amber-200 border border-amber-500/35 shadow-sm'
+                  : 'wc-glass-control text-white/90 hover:text-white'
+              } ${translating ? 'opacity-60 cursor-wait' : ''}`}
+            >
+              <Languages className="w-3.5 h-3.5" />
+              {translating ? 'Translating…' : isTranslated ? 'Translated' : 'Translate'}
+            </button>
+            <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 fileInputRef.current?.click();
@@ -355,13 +400,14 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
             <Loader2 className="w-6 h-6 animate-spin" />
             <p className="text-xs">Loading synchronized lyrics…</p>
           </div>
-        ) : lyrics?.status === 'synced' && lyrics.lines.length > 0 ? (
+        ) : lyrics?.status === 'synced' && (isTranslated ? (translatedLines && translatedLines.length > 0) : lyrics.lines.length > 0) ? (
           <div className="space-y-6 pt-6 pb-28">
-            {lyrics.lines.map((line, idx) => {
+            {(isTranslated && translatedLines ? translatedLines : lyrics.lines).map((line: LyricLine, idx: number) => {
               const isActive = idx === activeLineIdx;
               const isPast = activeLineIdx >= 0 && idx < activeLineIdx;
               const dist = activeLineIdx >= 0 ? Math.abs(idx - activeLineIdx) : 1;
-              const lineText = romanizeText(line.text);
+              const lineText = isTranslated ? line.text : romanizeText(line.text);
+              const shouldBlur = preferences.blurUnfocusedLyrics !== false;
 
               return (
                 <button
@@ -388,13 +434,13 @@ export const SyncedLyricsPanel: React.FC<SyncedLyricsPanelProps> = ({
                     isActive
                       ? 'font-extrabold opacity-100 scale-[1.01] origin-left'
                       : isPast
-                      ? 'text-white/40 font-bold opacity-60 blur-[0.25px] hover:text-white/75'
+                      ? `text-white/40 font-bold opacity-60 ${shouldBlur ? 'blur-[1px]' : 'blur-none'} hover:text-white/75`
                       : dist === 1
-                      ? 'text-white/55 font-bold opacity-75 blur-[0.2px] hover:text-white/80'
-                      : 'text-white/35 font-semibold opacity-50 blur-[0.45px] hover:text-white/65'
+                      ? `text-white/55 font-bold opacity-75 ${shouldBlur ? 'blur-[0.7px]' : 'blur-none'} hover:text-white/80`
+                      : `text-white/35 font-semibold opacity-50 ${shouldBlur ? 'blur-[1.5px]' : 'blur-none'} hover:text-white/65`
                   }`}
                 >
-                  {isActive && activeWordTokens.length > 0 ? (
+                  {isActive && !isTranslated && activeWordTokens.length > 0 ? (
                     <span className="flex flex-wrap gap-x-2 gap-y-0.5">
                       {activeWordTokens.map((token, wi) => (
                         <span

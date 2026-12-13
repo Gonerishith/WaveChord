@@ -52,6 +52,8 @@ export function subscribePinnedPlaylists(listener: () => void): () => void {
   };
 }
 
+const DISLIKE_EVENT = 'wc-disliked-tracks-changed';
+
 export function loadDislikedTrackIds(accountKey?: string | null): string[] {
   try {
     const raw = window.localStorage.getItem(safeStorageKey(DISLIKE_PREFIX, accountKey));
@@ -63,16 +65,37 @@ export function loadDislikedTrackIds(accountKey?: string | null): string[] {
   }
 }
 
-export function toggleDislikedTrack(trackId: string, accountKey?: string | null): boolean {
+export function setTrackDisliked(
+  trackId: string,
+  disliked: boolean,
+  accountKey?: string | null
+): boolean {
+  if (!trackId) return false;
   const current = loadDislikedTrackIds(accountKey);
-  const exists = current.includes(trackId);
-  const next = exists
-    ? current.filter((id) => id !== trackId)
-    : [trackId, ...current].slice(0, 500);
+  const next = disliked
+    ? [trackId, ...current.filter((id) => id !== trackId)].slice(0, 500)
+    : current.filter((id) => id !== trackId);
   try {
     window.localStorage.setItem(safeStorageKey(DISLIKE_PREFIX, accountKey), JSON.stringify(next));
+    window.dispatchEvent(new CustomEvent(DISLIKE_EVENT, { detail: { accountKey, trackId, disliked, next } }));
   } catch {
     // Ignore storage quota errors
   }
-  return !exists;
+  return disliked;
+}
+
+export function toggleDislikedTrack(trackId: string, accountKey?: string | null): boolean {
+  const current = loadDislikedTrackIds(accountKey);
+  const exists = current.includes(trackId);
+  return setTrackDisliked(trackId, !exists, accountKey);
+}
+
+export function subscribeDislikedTracks(listener: () => void): () => void {
+  const onEvent = () => listener();
+  window.addEventListener(DISLIKE_EVENT, onEvent);
+  window.addEventListener('storage', onEvent);
+  return () => {
+    window.removeEventListener(DISLIKE_EVENT, onEvent);
+    window.removeEventListener('storage', onEvent);
+  };
 }

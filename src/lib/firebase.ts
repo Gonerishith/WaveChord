@@ -1,6 +1,12 @@
-import { initializeApp, type FirebaseApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export enum OperationType {
@@ -42,13 +48,33 @@ try {
     firebaseConfig?.projectId &&
     firebaseConfig.projectId !== 'remixed-project-id'
   ) {
-    app = initializeApp(firebaseConfig);
+    app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
     authInstance = getAuth(app);
     googleProviderInstance = new GoogleAuthProvider();
     googleProviderInstance.setCustomParameters({ prompt: 'select_account' });
-    dbInstance = firebaseConfig.firestoreDatabaseId
-      ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-      : getFirestore(app);
+
+    const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId || undefined;
+    try {
+      dbInstance =
+        typeof window !== 'undefined'
+          ? initializeFirestore(
+              app,
+              {
+                experimentalForceLongPolling: true,
+                experimentalLongPollingOptions: {
+                  timeoutSeconds: 20,
+                },
+              },
+              firestoreDatabaseId
+            )
+          : firestoreDatabaseId
+            ? getFirestore(app, firestoreDatabaseId)
+            : getFirestore(app);
+    } catch {
+      dbInstance = firestoreDatabaseId
+        ? getFirestore(app, firestoreDatabaseId)
+        : getFirestore(app);
+    }
   }
 } catch (err) {
   console.warn('Firebase initialization skipped:', err);
@@ -61,9 +87,11 @@ export const isFirebaseConfigured = Boolean(app && authInstance && dbInstance);
 
 async function testFirestoreConnection(): Promise<void> {
   if (!dbInstance) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   try {
     await getDocFromServer(doc(dbInstance, 'test', 'connection'));
   } catch (error) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }

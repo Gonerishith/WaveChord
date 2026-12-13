@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Disc3,
   Info,
   Video,
 } from 'lucide-react';
@@ -9,9 +8,20 @@ import { useWaveChord } from '../context/WaveChordContext';
 import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
 import type { AlbumSummary, ArtistSummary, Track } from '../types/music';
-import { extractArtworkPalette, getCachedArtworkPalette } from '../lib/colorExtract';
-import { computeAtmosphericPalette } from '../lib/blending';
+import {
+  extractArtworkPalette,
+  getCachedArtworkPalette,
+  NEUTRAL_ARTWORK_PALETTE,
+  rgbToHex,
+  type DynamicPalette,
+} from '../lib/colorExtract';
+import { computeAtmosphericPalette, HERO_DISSOLVE_MASK_GRADIENT } from '../lib/blending';
 import { AtmosphericBackdrop } from '../components/AtmosphericBackdrop';
+import { AutoMarqueeText } from '../components/AutoMarqueeText';
+import { SongOptionsMenu } from '../components/SongOptionsMenu';
+import { fetchArtistSignature } from '../lib/artistSignatures';
+// Use unified getBestArtworkUrl helper for artist track and video artwork
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../lib/audioMetadataExport';
 
 type ArtistRelease = AlbumSummary & {
   releaseDate?: string;
@@ -61,6 +71,16 @@ function formatRecordType(recordType?: string, trackCount?: number): string {
 
 
 
+// Helper for high-resolution artist artwork upscaling
+function getBestArtistArtworkUrl(url?: string): string {
+  if (!url) return '';
+  if (url.includes('googleusercontent.com') || url.includes('ggpht.com')) {
+    const base = url.split('=')[0];
+    return `${base}=w1440-h1440-l95-rj`;
+  }
+  return url;
+}
+
 export const ArtistDetailView: React.FC = () => {
   const {
     selectedArtist,
@@ -69,10 +89,6 @@ export const ArtistDetailView: React.FC = () => {
     currentTrack,
     isPlaying,
     togglePlayPause,
-    addToQueue,
-    isTrackLiked,
-    toggleLikeTrack,
-    setPlaylistModalTrack,
     navigateToAlbum,
     navigateToArtist,
     isArtistFavorited,
@@ -85,29 +101,48 @@ export const ArtistDetailView: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [profile, setProfile] = useState<ArtistProfilePayload | null>(null);
-  const [bgPalette, setBgPalette] = useState<{
-    rgb: [number, number, number];
-    secondaryRgb: [number, number, number];
-    bottomRgb?: [number, number, number];
-  }>({ rgb: [92, 86, 82], secondaryRgb: [64, 60, 58] });
+  const [bgPalette, setBgPalette] = useState<DynamicPalette>(NEUTRAL_ARTWORK_PALETTE);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [signatureImgFailed, setSignatureImgFailed] = useState(false);
+  const [dynamicSignatureUrl, setDynamicSignatureUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setDynamicSignatureUrl(null);
+    setSignatureImgFailed(false);
+    const artistName = selectedArtist?.name;
+    if (!artistName || preferences.artistSignaturesEnabled === false) return;
+
+    fetchArtistSignature(artistName, preferences.artistSignatureApiUrl).then((url) => {
+      if (active && url) {
+        setDynamicSignatureUrl(url);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedArtist?.name, preferences.artistSignaturesEnabled, preferences.artistSignatureApiUrl]);
 
   const [showAllSongs, setShowAllSongs] = useState(false);
   const [scrollY, setScrollY] = useState(0);
   const [infoSheetOpen, setInfoSheetOpen] = useState(false);
   const [artistMenuOpen, setArtistMenuOpen] = useState(false);
-  const [actionTrack, setActionTrack] = useState<Track | null>(null);
+  const [actionTrackState, setActionTrackState] = useState<{
+    track: Track;
+    anchorY: number | null;
+  } | null>(null);
 
   const rafRef = useRef<number | null>(null);
+  const paletteRequestIdRef = useRef(0);
 
-  // Reset scroll to top on artist change
+  // Reset scroll & stale profile state on artist change so previous artist artwork/colors never bleed
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'auto' });
+    setProfile(null);
     setShowAllSongs(false);
     setInfoSheetOpen(false);
     setArtistMenuOpen(false);
-    setActionTrack(null);
+    setActionTrackState(null);
     setHeroImgFailed(false);
     setSignatureImgFailed(false);
   }, [selectedArtist?.name]);
@@ -129,39 +164,12 @@ export const ArtistDetailView: React.FC = () => {
     };
   }, []);
 
-  // Fetch live artist profile data & immediately seed artwork palette
+  // Fetch live artist profile data (with stale-request cancellation)
   useEffect(() => {
     let active = true;
-    const paletteAbort = new AbortController();
     if (!selectedArtist?.name) {
       setActiveSection('home');
       return;
-    }
-
-    if (selectedArtist.artwork) {
-      const cached = getCachedArtworkPalette(selectedArtist.artwork);
-      if (cached) {
-        setBgPalette({
-          rgb: cached.rgb,
-          secondaryRgb: cached.secondaryRgb || cached.rgb,
-          bottomRgb: cached.bottomRgb,
-        });
-      } else {
-        setBgPalette({ rgb: [92, 86, 82], secondaryRgb: [64, 60, 58] });
-        extractArtworkPalette(selectedArtist.artwork, selectedArtist.name, {
-          signal: paletteAbort.signal,
-        }).then((pal) => {
-          if (active && !paletteAbort.signal.aborted) {
-            setBgPalette({
-              rgb: pal.rgb,
-              secondaryRgb: pal.secondaryRgb || pal.rgb,
-              bottomRgb: pal.bottomRgb,
-            });
-          }
-        });
-      }
-    } else {
-      setBgPalette({ rgb: [92, 86, 82], secondaryRgb: [64, 60, 58] });
     }
 
     (async () => {
@@ -192,20 +200,6 @@ export const ArtistDetailView: React.FC = () => {
         };
 
         setProfile(normalized);
-
-        const art = resolvedArtist.artwork || selectedArtist.artwork || normalized.tracks[0]?.artwork;
-        if (art) {
-          const pal = await extractArtworkPalette(art, resolvedArtist.id, {
-            signal: paletteAbort.signal,
-          });
-          if (active && !paletteAbort.signal.aborted) {
-            setBgPalette({
-              rgb: pal.rgb,
-              secondaryRgb: pal.secondaryRgb || pal.rgb,
-              bottomRgb: pal.bottomRgb,
-            });
-          }
-        }
       } catch (err) {
         if (active) {
           setError(err instanceof Error ? err.message : 'Failed to load artist.');
@@ -217,7 +211,6 @@ export const ArtistDetailView: React.FC = () => {
 
     return () => {
       active = false;
-      paletteAbort.abort();
     };
   }, [selectedArtist, setActiveSection]);
 
@@ -228,8 +221,65 @@ export const ArtistDetailView: React.FC = () => {
   const videos = profile?.videos || [];
   const relatedArtists = profile?.relatedArtists || [];
 
+  // Page artwork comes strictly from this artist's own photo (never currentTrack.artwork)
   const heroArtwork =
     artistData?.artwork || selectedArtist?.artwork || tracks[0]?.artwork || '';
+
+  const artistLabelRef = useRef(artistData?.name || selectedArtist?.name || 'Unknown Artist');
+  artistLabelRef.current = artistData?.name || selectedArtist?.name || 'Unknown Artist';
+
+  // Extract 48x48 EDGE / DOMINANT / ACCENT palette exclusively from this artist's photo with URL cache, /api/img CORS proxy, and stale-result guard
+  useEffect(() => {
+    paletteRequestIdRef.current += 1;
+    const requestId = paletteRequestIdRef.current;
+    const abortController = new AbortController();
+
+    const logExtractedColors = (pal: DynamicPalette) => {
+      const edge = pal.edgeRgb || pal.bottomRgb || pal.rgb;
+      const dominant = pal.dominantRgb || pal.rgb;
+      const accent = pal.accentRgb || pal.secondaryRgb || pal.rgb;
+      // Temporary debug log for inspecting extracted Artist page colors
+      console.log('[ArtistBlendColors]', {
+        artist: artistLabelRef.current,
+        edge: rgbToHex(edge),
+        dominant: rgbToHex(dominant),
+        accent: rgbToHex(accent),
+        isNeutral: Boolean(pal.isNeutral),
+        source: pal.source || 'unknown',
+      });
+    };
+
+    if (!heroArtwork) {
+      setBgPalette(NEUTRAL_ARTWORK_PALETTE);
+      return () => abortController.abort();
+    }
+
+    const cached = getCachedArtworkPalette(heroArtwork, { preserveNeutral: true });
+    if (cached) {
+      setBgPalette(cached);
+      logExtractedColors(cached);
+      return () => abortController.abort();
+    }
+
+    setBgPalette(NEUTRAL_ARTWORK_PALETTE);
+    extractArtworkPalette(heroArtwork, heroArtwork, {
+      signal: abortController.signal,
+      sampleSize: 48,
+      preserveNeutral: true,
+      neutralFallback: true,
+      useProxyFallback: true,
+    }).then((pal) => {
+      if (abortController.signal.aborted || paletteRequestIdRef.current !== requestId) {
+        return;
+      }
+      setBgPalette(pal);
+      logExtractedColors(pal);
+    });
+
+    return () => {
+      abortController.abort();
+    };
+  }, [heroArtwork]);
 
   const featuredRelease: ArtistRelease | null = useMemo(() => {
     if (profile?.latestRelease) return profile.latestRelease;
@@ -253,9 +303,10 @@ export const ArtistDetailView: React.FC = () => {
   const atmosphere = useMemo(
     () =>
       computeAtmosphericPalette(
-        bgPalette.rgb,
-        bgPalette.secondaryRgb,
-        bgPalette.bottomRgb
+        bgPalette.dominantRgb || bgPalette.rgb,
+        bgPalette.accentRgb || bgPalette.secondaryRgb,
+        bgPalette.edgeRgb || bgPalette.bottomRgb,
+        { mode: 'page', isNeutral: bgPalette.isNeutral }
       ),
     [bgPalette]
   );
@@ -311,24 +362,6 @@ export const ArtistDetailView: React.FC = () => {
     }
   };
 
-  const handleShareTrack = async (track: Track) => {
-    const text = `${track.title} — ${track.artist}`;
-    try {
-      if (navigator.share) {
-        await navigator.share({
-          title: track.title,
-          text,
-          url: track.externalUrl || window.location.href,
-        });
-      } else {
-        await navigator.clipboard.writeText(text);
-        pushToast('Song details copied', 'success');
-      }
-    } catch {
-      // Dismissed
-    }
-  };
-
   const heroParallaxScale =
     preferences.reduceMotion ? 1 : Math.min(1.09, 1 + Math.max(0, scrollY) * 0.00022);
   const heroFadeOpacity =
@@ -336,8 +369,13 @@ export const ArtistDetailView: React.FC = () => {
   const signatureScrollOpacity =
     preferences.reduceMotion ? 1 : Math.max(0, 1 - Math.max(0, scrollY) / 180);
   const signatureScrollLift =
-    preferences.reduceMotion ? 0 : -Math.min(16, Math.max(0, scrollY) * 0.08);
-  const hasAuthorizedSignature = Boolean(artistData?.signatureUrl && !signatureImgFailed);
+    preferences.reduceMotion ? 0 : -Math.min(18, Math.max(0, scrollY) * 0.12);
+  const effectiveSignatureUrl = dynamicSignatureUrl || artistData?.signatureUrl;
+  const hasAuthorizedSignature = Boolean(
+    preferences.artistSignaturesEnabled !== false &&
+    effectiveSignatureUrl &&
+    !signatureImgFailed
+  );
 
   const visibleTracks = showAllSongs ? tracks : tracks.slice(0, 5);
   const followerLabel = formatCompactCount(artistData?.followerCount);
@@ -348,6 +386,8 @@ export const ArtistDetailView: React.FC = () => {
     : 'wc-dock-clearance pb-[calc(112px+env(safe-area-inset-bottom,0px))] md:pb-16';
 
   const localDynamicVars = {
+    '--theme-1': `${atmosphere.rgb[0]}, ${atmosphere.rgb[1]}, ${atmosphere.rgb[2]}`,
+    '--theme-2': `${atmosphere.secondaryRgb[0]}, ${atmosphere.secondaryRgb[1]}, ${atmosphere.secondaryRgb[2]}`,
     '--wc-dynamic-r': String(atmosphere.rgb[0]),
     '--wc-dynamic-g': String(atmosphere.rgb[1]),
     '--wc-dynamic-b': String(atmosphere.rgb[2]),
@@ -363,9 +403,16 @@ export const ArtistDetailView: React.FC = () => {
         className={`relative min-h-screen w-full text-white overflow-x-clip ${bottomPaddingClass}`}
         style={{
           ...localDynamicVars,
-          background: `linear-gradient(180deg, ${atmosphere.mid} 0%, ${atmosphere.deep} 100%)`,
+          backgroundColor: atmosphere.abyss,
         }}
       >
+        <AtmosphericBackdrop
+          artwork={selectedArtist?.artwork}
+          atmosphere={atmosphere}
+          variant="hero-page"
+          reduceMotion={preferences.reduceMotion}
+        />
+
         {/* Top bar skeleton */}
         <div className="sticky top-0 z-30 -mb-16 relative flex items-center justify-between px-4 sm:px-6 lg:px-8 pt-[calc(env(safe-area-inset-top,0px)+12px)] pb-3">
           <div
@@ -388,9 +435,15 @@ export const ArtistDetailView: React.FC = () => {
         </div>
 
         {/* Full-bleed hero placeholder */}
-        <div className="relative h-[430px] sm:h-[470px] w-full overflow-hidden">
+        <div className="relative z-10 h-[430px] sm:h-[470px] w-full">
           {selectedArtist?.artwork && (
-            <div className="w-full h-full wc-hero-dissolve">
+            <div
+              className="w-full h-full overflow-hidden"
+              style={{
+                maskImage: HERO_DISSOLVE_MASK_GRADIENT,
+                WebkitMaskImage: HERO_DISSOLVE_MASK_GRADIENT,
+              }}
+            >
               <img
                 src={selectedArtist.artwork}
                 alt={selectedArtist.name}
@@ -400,9 +453,11 @@ export const ArtistDetailView: React.FC = () => {
             </div>
           )}
           <div
-            className="pointer-events-none absolute inset-0"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 -bottom-20 h-[260px]"
             style={{
-              backgroundImage: `radial-gradient(ellipse 95% 65% at 50% 92%, ${atmosphere.midRgba(0.44)} 0%, transparent 72%)`,
+              backgroundImage:
+                'radial-gradient(ellipse 84% 52% at 50% 54%, rgba(0, 0, 0, 0.3) 0%, rgba(0, 0, 0, 0.14) 36%, rgba(0, 0, 0, 0.04) 60%, rgba(0, 0, 0, 0) 80%)',
             }}
           />
           <div className="absolute inset-x-0 bottom-4 flex flex-col items-center px-6 text-center">
@@ -416,7 +471,7 @@ export const ArtistDetailView: React.FC = () => {
         </div>
 
         {/* Action buttons & card skeleton */}
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 pt-4 space-y-6">
+        <div className="relative z-10 max-w-5xl mx-auto px-4 sm:px-6 lg:px-10 pt-4 space-y-6">
           <div className="flex items-center justify-center gap-6">
             <div className="w-12 h-12 rounded-full wc-glass-skeleton" />
             <div className="w-[68px] h-[68px] rounded-full wc-glass-skeleton opacity-90" />
@@ -465,13 +520,15 @@ export const ArtistDetailView: React.FC = () => {
 
   return (
     <div
-      className={`relative min-h-screen w-full text-white overflow-x-clip transition-colors duration-700 ${bottomPaddingClass}`}
+      className={`relative min-h-screen w-full text-white overflow-x-clip ${
+        preferences.reduceMotion ? '' : 'transition-colors duration-500'
+      } ${bottomPaddingClass}`}
       style={{
         ...localDynamicVars,
-        background: atmosphere.pageGradient,
+        backgroundColor: atmosphere.abyss,
       }}
     >
-      {/* Unified Atmospheric Blurred Artwork Wash across upper/mid page */}
+      {/* Fixed Full-Viewport Atmospheric Artwork Wash carrying smoothly behind the entire scroll area */}
       <AtmosphericBackdrop
         artwork={!heroImgFailed ? heroArtwork : undefined}
         atmosphere={atmosphere}
@@ -525,11 +582,17 @@ export const ArtistDetailView: React.FC = () => {
       </header>
 
       {/* Full-Bleed Edge-to-Edge Immersive Artist Hero */}
-      <section className="relative w-full h-[440px] sm:h-[500px] lg:h-[550px]">
+      <section className="relative z-10 w-full h-[440px] sm:h-[500px] lg:h-[550px]">
         {heroArtwork && !heroImgFailed ? (
-          <div className="w-full h-full overflow-hidden wc-backdrop-feather-bottom">
+          <div
+            className="w-full h-full overflow-hidden"
+            style={{
+              maskImage: HERO_DISSOLVE_MASK_GRADIENT,
+              WebkitMaskImage: HERO_DISSOLVE_MASK_GRADIENT,
+            }}
+          >
             <img
-              src={heroArtwork}
+              src={getBestArtistArtworkUrl(heroArtwork)}
               alt={artistData.name}
               referrerPolicy="no-referrer"
               onError={() => setHeroImgFailed(true)}
@@ -542,8 +605,10 @@ export const ArtistDetailView: React.FC = () => {
           </div>
         ) : (
           <div
-            className="w-full h-full flex items-center justify-center wc-hero-dissolve"
+            className="w-full h-full flex items-center justify-center"
             style={{
+              maskImage: HERO_DISSOLVE_MASK_GRADIENT,
+              WebkitMaskImage: HERO_DISSOLVE_MASK_GRADIENT,
               background: `radial-gradient(circle at 50% 30%, ${atmosphere.mid} 0%, ${atmosphere.deep} 100%)`,
             }}
           >
@@ -559,12 +624,13 @@ export const ArtistDetailView: React.FC = () => {
           className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/24 via-black/8 to-transparent"
         />
 
-        {/* Soft localized radial contrast halo behind signature & title (fades to transparent cleanly) */}
+        {/* Unclipped zero-edge radial legibility cloud behind signature & artist name (strictly 0 alpha at all edges) */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-0 h-64"
+          className="pointer-events-none absolute inset-x-0 -bottom-20 h-[280px]"
           style={{
-            backgroundImage: `radial-gradient(ellipse 96% 72% at 50% 88%, ${atmosphere.deepRgba(0.5)} 0%, ${atmosphere.midRgba(0.24)} 48%, transparent 76%)`,
+            backgroundImage:
+              'radial-gradient(ellipse 84% 52% at 50% 54%, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0.18) 34%, rgba(0, 0, 0, 0.06) 58%, rgba(0, 0, 0, 0) 78%)',
           }}
         />
 
@@ -586,9 +652,9 @@ export const ArtistDetailView: React.FC = () => {
               transition={{ duration: 0.72, delay: 0.1, ease: [0.16, 1, 0.3, 1] }}
               className="flex items-center justify-center"
             >
-              {hasAuthorizedSignature ? (
+              {hasAuthorizedSignature && effectiveSignatureUrl ? (
                 <img
-                  src={artistData.signatureUrl}
+                  src={effectiveSignatureUrl}
                   alt=""
                   referrerPolicy="no-referrer"
                   onError={() => setSignatureImgFailed(true)}
@@ -703,13 +769,18 @@ export const ArtistDetailView: React.FC = () => {
                 />
               </div>
 
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 overflow-hidden">
                 <p className="text-[12px] font-medium text-white/70">
                   {formatReleaseDate(featuredRelease.releaseDate, featuredRelease.releaseYear)}
                 </p>
-                <p className="text-[16px] sm:text-[17px] font-bold text-white leading-snug line-clamp-2 mt-0.5">
-                  {featuredRelease.title}
-                </p>
+                <AutoMarqueeText
+                  as="p"
+                  text={featuredRelease.title}
+                  resetKey={featuredRelease.id}
+                  reduceMotion={preferences.reduceMotion}
+                  containerClassName="mt-0.5"
+                  className="text-[16px] sm:text-[17px] font-bold text-white leading-snug"
+                />
                 <p className="text-[13px] font-medium text-white/68 mt-0.5 truncate">
                   {formatRecordType(featuredRelease.recordType, featuredRelease.trackCount)}
                 </p>
@@ -802,7 +873,8 @@ export const ArtistDetailView: React.FC = () => {
                     {/* 48x48 Rounded Square Thumbnail */}
                     <div className="relative w-12 h-12 rounded-[10px] overflow-hidden shrink-0 shadow-[0_4px_12px_rgba(0,0,0,0.22)]">
                       <Artwork
-                        src={track.artwork || heroArtwork}
+                        src={getBestArtworkUrl(track) || heroArtwork}
+                        fallbackUrls={getBestArtworkCandidates(track)}
                         alt={track.title}
                         className="w-full h-full object-cover"
                         rounded="rounded-[10px]"
@@ -825,29 +897,41 @@ export const ArtistDetailView: React.FC = () => {
 
                     {/* Inset Divider + Song Metadata + More Menu */}
                     <div className="min-w-0 flex-1 flex items-center justify-between gap-2 border-b border-white/[0.11] pb-2.5 -mb-2.5">
-                      <div className="min-w-0 flex-1">
+                      <div className="min-w-0 flex-1 overflow-hidden">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <p
-                            className={`text-[15px] font-semibold truncate ${
+                          <AutoMarqueeText
+                            as="p"
+                            text={track.title}
+                            resetKey={track.id}
+                            reduceMotion={preferences.reduceMotion}
+                            containerClassName="flex-1 min-w-0"
+                            className={`text-[15px] font-semibold ${
                               isCurrent ? 'text-white' : 'text-white/95'
                             }`}
-                          >
-                            {track.title}
-                          </p>
+                          />
                           {track.isExplicit && (
                             <AppIcon name="explicit" className="w-3.5 h-3.5 text-white/75 shrink-0" />
                           )}
                         </div>
-                        <p className="text-[13px] text-white/62 truncate mt-0.5">
-                          {supportingText}
-                        </p>
+                        <AutoMarqueeText
+                          as="p"
+                          text={supportingText}
+                          resetKey={`${track.id}_sub`}
+                          reduceMotion={preferences.reduceMotion}
+                          containerClassName="mt-0.5"
+                          className="text-[13px] text-white/62"
+                        />
                       </div>
 
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setActionTrack(track);
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          setActionTrackState({
+                            track,
+                            anchorY: rect.top + rect.height / 2,
+                          });
                         }}
                         aria-label={`More actions for ${track.title}`}
                         className="w-11 h-11 -mr-2 rounded-full flex items-center justify-center text-white/75 hover:text-white hover:bg-white/10 active:scale-95 transition-all shrink-0"
@@ -870,7 +954,7 @@ export const ArtistDetailView: React.FC = () => {
                 Albums
               </h2>
             </div>
-            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x snap-mandatory">
+            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0 snap-x snap-mandatory">
               {albums.map((album) => (
                 <button
                   key={album.id}
@@ -892,9 +976,13 @@ export const ArtistDetailView: React.FC = () => {
                       rounded="rounded-[16px]"
                     />
                   </div>
-                  <p className="text-[14px] font-semibold text-white truncate leading-snug">
-                    {album.title}
-                  </p>
+                  <AutoMarqueeText
+                    as="p"
+                    text={album.title}
+                    resetKey={album.id}
+                    reduceMotion={preferences.reduceMotion}
+                    className="text-[14px] font-semibold text-white leading-snug"
+                  />
                   <p className="text-[12px] text-white/62 truncate mt-0.5">
                     {album.releaseYear || 'Album'}
                   </p>
@@ -912,7 +1000,7 @@ export const ArtistDetailView: React.FC = () => {
                 Singles &amp; EPs
               </h2>
             </div>
-            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x snap-mandatory">
+            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0 snap-x snap-mandatory">
               {singles.map((release) => (
                 <button
                   key={release.id}
@@ -934,9 +1022,13 @@ export const ArtistDetailView: React.FC = () => {
                       rounded="rounded-[16px]"
                     />
                   </div>
-                  <p className="text-[14px] font-semibold text-white truncate leading-snug">
-                    {release.title}
-                  </p>
+                  <AutoMarqueeText
+                    as="p"
+                    text={release.title}
+                    resetKey={release.id}
+                    reduceMotion={preferences.reduceMotion}
+                    className="text-[14px] font-semibold text-white leading-snug"
+                  />
                   <p className="text-[12px] text-white/62 truncate mt-0.5">
                     {release.releaseYear ? `${release.releaseYear} · ` : ''}
                     {release.recordType === 'ep' ? 'EP' : 'Single'}
@@ -955,7 +1047,7 @@ export const ArtistDetailView: React.FC = () => {
                 Music Videos
               </h2>
             </div>
-            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x snap-mandatory">
+            <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0 snap-x snap-mandatory">
               {videos.map((vid) => (
                 <button
                   key={vid.id}
@@ -965,7 +1057,8 @@ export const ArtistDetailView: React.FC = () => {
                 >
                   <div className="relative aspect-video w-full rounded-[16px] overflow-hidden shadow-[0_10px_28px_rgba(0,0,0,0.28)] bg-black/30 mb-2.5">
                     <Artwork
-                      src={vid.artwork}
+                      src={getBestArtworkUrl(vid)}
+                      fallbackUrls={getBestArtworkCandidates(vid)}
                       alt={vid.title}
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                       rounded="rounded-[16px]"
@@ -976,13 +1069,24 @@ export const ArtistDetailView: React.FC = () => {
                       </span>
                     </div>
                   </div>
-                  <p className="text-[14px] font-semibold text-white line-clamp-1">
-                    {vid.title}
-                  </p>
-                  <p className="text-[12px] text-white/62 truncate mt-0.5 flex items-center gap-1">
+                  <AutoMarqueeText
+                    as="p"
+                    text={vid.title}
+                    resetKey={vid.id}
+                    reduceMotion={preferences.reduceMotion}
+                    className="text-[14px] font-semibold text-white"
+                  />
+                  <div className="text-[12px] text-white/62 mt-0.5 flex items-center gap-1 min-w-0">
                     <Video className="w-3 h-3 shrink-0" />
-                    <span>{vid.artist}</span>
-                  </p>
+                    <AutoMarqueeText
+                      as="span"
+                      text={vid.artist}
+                      resetKey={`${vid.id}_art`}
+                      reduceMotion={preferences.reduceMotion}
+                      containerClassName="flex-1 min-w-0"
+                      className="text-[12px] text-white/62"
+                    />
+                  </div>
                 </button>
               ))}
             </div>
@@ -995,7 +1099,7 @@ export const ArtistDetailView: React.FC = () => {
             <h2 className="font-display text-[21px] sm:text-[23px] font-bold tracking-tight text-white mb-4">
               Similar Artists
             </h2>
-            <div className="flex gap-5 overflow-x-auto no-scrollbar pb-2 -mx-4 px-4 sm:mx-0 sm:px-0 snap-x snap-mandatory">
+            <div className="flex gap-5 overflow-x-auto no-scrollbar pb-2 -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0 snap-x snap-mandatory">
               {relatedArtists.map((rel) => (
                 <button
                   key={rel.id}
@@ -1011,9 +1115,14 @@ export const ArtistDetailView: React.FC = () => {
                       rounded="rounded-full"
                     />
                   </div>
-                  <p className="text-[13px] font-semibold text-white/95 line-clamp-2 leading-tight w-full">
-                    {rel.name}
-                  </p>
+                  <AutoMarqueeText
+                    as="p"
+                    text={rel.name}
+                    resetKey={rel.id}
+                    align="center"
+                    reduceMotion={preferences.reduceMotion}
+                    className="text-[13px] font-semibold text-white/95 leading-tight"
+                  />
                 </button>
               ))}
             </div>
@@ -1230,147 +1339,16 @@ export const ArtistDetailView: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Track Quick Actions Sheet (triggered by '...' on any Top Song row) */}
-      <AnimatePresence>
-        {actionTrack && (
-          <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center">
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setActionTrack(null)}
-              className="absolute inset-0 bg-black/55 backdrop-blur-sm"
-            />
-            <motion.div
-              initial={{ opacity: 0, y: 36 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 36 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-              style={{ backgroundImage: atmosphere.sheetGradient }}
-              className="dark relative z-10 overflow-hidden w-full sm:max-w-md rounded-t-[28px] sm:rounded-[28px] wc-glass-sheet wc-liquid-rim shadow-[0_24px_60px_-14px_rgba(0,0,0,0.6)] p-4 text-white pb-[calc(20px+env(safe-area-inset-bottom,0px))]"
-            >
-              <div className="flex items-center justify-between gap-3 px-2 pb-3 mb-2 border-b border-white/10">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-12 h-12 rounded-[10px] overflow-hidden shrink-0">
-                    <Artwork
-                      src={actionTrack.artwork || heroArtwork}
-                      alt={actionTrack.title}
-                      className="w-full h-full"
-                      rounded="rounded-[10px]"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold truncate">{actionTrack.title}</p>
-                    <p className="text-xs text-white/65 truncate">{actionTrack.album || actionTrack.artist}</p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActionTrack(null)}
-                  aria-label="Close track menu"
-                  className="w-10 h-10 rounded-full hover:bg-white/10 flex items-center justify-center text-white/80"
-                >
-                  <AppIcon name="close" className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="space-y-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    playTrack(actionTrack, tracks);
-                    setActionTrack(null);
-                  }}
-                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                >
-                  <AppIcon name="play" className="w-5 h-5 text-white/85" />
-                  <span>Play Now</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    addToQueue(actionTrack, true);
-                    setActionTrack(null);
-                  }}
-                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                >
-                  <AppIcon name="queue" className="w-5 h-5 text-white/85" />
-                  <span>Play Next</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    addToQueue(actionTrack, false);
-                    setActionTrack(null);
-                  }}
-                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                >
-                  <AppIcon name="queue" className="w-5 h-5 text-white/85" />
-                  <span>Add to Queue</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    toggleLikeTrack(actionTrack);
-                    setActionTrack(null);
-                  }}
-                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                >
-                  <AppIcon name="favorite" active={isTrackLiked(actionTrack.id)} className="w-5 h-5 text-white" />
-                  <span>{isTrackLiked(actionTrack.id) ? 'Remove from Favorites' : 'Favorite Song'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPlaylistModalTrack(actionTrack);
-                    setActionTrack(null);
-                  }}
-                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                >
-                  <AppIcon name="add" className="w-5 h-5 text-white/85" />
-                  <span>Add to Playlist</span>
-                </button>
-
-                {actionTrack.album && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const t = actionTrack;
-                      setActionTrack(null);
-                      navigateToAlbum({
-                        title: t.album,
-                        artist: t.artist,
-                        artwork: t.artwork,
-                      });
-                    }}
-                    className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                  >
-                    <Disc3 className="w-5 h-5 text-white/85" />
-                    <span>Open Album</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const t = actionTrack;
-                    setActionTrack(null);
-                    handleShareTrack(t);
-                  }}
-                  className="w-full h-12 px-3 rounded-xl hover:bg-white/10 flex items-center gap-3.5 text-sm font-medium text-left transition-colors"
-                >
-                  <AppIcon name="share" className="w-5 h-5 text-white/85" />
-                  <span>Share Song</span>
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* Unified Three-Dot Liquid Glass Song Menu */}
+      <SongOptionsMenu
+        track={actionTrackState?.track || null}
+        anchorY={actionTrackState?.anchorY ?? null}
+        context="artist"
+        forceDarkSurface={true}
+        contextQueue={tracks}
+        onClose={() => setActionTrackState(null)}
+        reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+      />
     </div>
   );
 };

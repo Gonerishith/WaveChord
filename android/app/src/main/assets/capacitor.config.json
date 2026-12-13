@@ -1,0 +1,34 @@
+{
+  "appId": "com.wavechord.app",
+  "appName": "WaveChord",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false,
+    "allowNavigation": [
+      "*.youtube.com",
+      "*.googlevideo.com",
+      "*.saavncdn.com",
+      "*.audius.co"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": true,
+    "backgroundColor": "#050507"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    },
+    "WaveChordMedia3": {
+      "foregroundServiceEnabled": true,
+      "handleAudioBecomingNoisy": true,
+      "audioFocusAutomatic": true,
+      "wakeModeNetwork": true,
+      "notificationChannelId": "wavechord_playback_channel"
+    }
+  }
+}

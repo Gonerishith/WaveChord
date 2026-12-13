@@ -1,13 +1,18 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  MoreVertical,
 } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
-import { canTrackAttemptOfflineDownload } from '../lib/audioMetadataExport';
+// Use unified getBestArtworkUrl helper instead of raw track.artwork
+import { canTrackAttemptOfflineDownload, getBestArtworkCandidates, getBestArtworkUrl } from '../lib/audioMetadataExport';
+import { triggerHaptic } from '../lib/haptics';
 import type { Track } from '../types/music';
 import { Artwork } from './Artwork';
 import { AppIcon } from './AppIcon';
+import { AutoMarqueeText } from './AutoMarqueeText';
+import { SongOptionsMenu } from './SongOptionsMenu';
 
 export function formatTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '0:00';
@@ -18,6 +23,7 @@ export function formatTime(seconds: number): string {
 
 const PROVIDER_LABELS: Record<Track['provider'], string> = {
   saavn: '320 kbps AAC',
+  soundcloud: 'SoundCloud · Full',
   audius: 'Audius · Full',
   itunes: 'Global Catalog',
   deezer: 'Global Catalog',
@@ -67,6 +73,9 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
     offlineFiles,
   } = useWaveChord();
 
+  const [menuAnchorY, setMenuAnchorY] = useState<number | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+
   const isCurrent = currentTrack?.id === track.id;
   const liked = isTrackLiked(track.id);
   const offlineRecord = offlineFiles.find((f) => f.id === track.id);
@@ -78,7 +87,8 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
     (t) => t.trackId === track.id && t.status !== 'completed' && t.status !== 'cancelled'
   );
   const dlPct = dlTask ? dlTask.progressPct : downloadProgress[track.id];
-  const displayArtwork = offlineRecord?.artworkDataUrl || track.artwork;
+  const displayArtwork = offlineRecord?.artworkDataUrl || getBestArtworkUrl(track);
+  const displayFallbackUrls = offlineRecord?.artworkDataUrl ? undefined : getBestArtworkCandidates(track);
 
   const handlePlay = () => {
     if (isCurrent) {
@@ -110,7 +120,7 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
         aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
         className="relative w-11 h-11 shrink-0 rounded-lg overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
       >
-        <Artwork src={displayArtwork} alt={track.title} className="w-11 h-11" rounded="rounded-lg" iconSize={18} />
+        <Artwork src={displayArtwork} fallbackUrls={displayFallbackUrls} alt={track.title} className="w-11 h-11" rounded="rounded-lg" iconSize={18} />
         <div
           className={`absolute inset-0 flex items-center justify-center bg-black/55 text-white transition-opacity ${
             isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -124,16 +134,17 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
         </div>
       </button>
 
-      <div className="min-w-0 flex-1 cursor-pointer" onClick={handlePlay}>
-        <p
-          className={`text-sm font-medium truncate ${
+      <div className="min-w-0 flex-1 cursor-pointer overflow-hidden" onClick={handlePlay}>
+        <AutoMarqueeText
+          as="p"
+          text={track.title}
+          resetKey={track.id}
+          className={`text-sm font-medium ${
             isCurrent
               ? 'text-amber-600 dark:text-amber-400'
               : 'text-zinc-900 dark:text-zinc-100'
           }`}
-        >
-          {track.title}
-        </p>
+        />
         <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
           <span className="truncate">{track.artist}</span>
           {!compact && track.album && (
@@ -297,7 +308,31 @@ export const TrackRow: React.FC<TrackRowProps> = React.memo(({
         <span className="w-11 text-right text-xs font-mono tabular-nums text-zinc-400 dark:text-zinc-500 hidden sm:inline-block">
           {formatTime(track.duration)}
         </span>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            triggerHaptic('selection');
+            const rect = e.currentTarget.getBoundingClientRect();
+            setMenuAnchorY(rect.top + rect.height / 2);
+            setMenuOpen(true);
+          }}
+          title={`More options for ${track.title}`}
+          aria-label={`More options for ${track.title}`}
+          className="p-2 -mr-1 rounded-lg text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-100 hover:bg-zinc-900/[0.07] dark:hover:bg-white/[0.09] active:scale-90 transition-all"
+        >
+          <MoreVertical className="w-4 h-4" />
+        </button>
       </div>
+
+      <SongOptionsMenu
+        track={menuOpen ? track : null}
+        anchorY={menuAnchorY}
+        context="list"
+        contextQueue={contextQueue}
+        onClose={() => setMenuOpen(false)}
+      />
     </div>
   );
 });

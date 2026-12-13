@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
+// Use unified getBestArtworkUrl when deriving playlist thumbnail fallback
+import { getBestArtworkUrl } from '../lib/audioMetadataExport';
 import { Artwork } from './Artwork';
 import { AppIcon } from './AppIcon';
 
@@ -121,7 +123,7 @@ export const AddToPlaylistModal: React.FC = () => {
                       }}
                       className="w-full flex items-center gap-3 py-3 px-2 rounded-xl hover:bg-black/[0.05] active:bg-black/[0.09] dark:hover:bg-white/[0.07] dark:active:bg-white/[0.11] transition-colors text-left"
                     >
-                      <Artwork src={pl.artwork || pl.tracks[0]?.artwork} alt={pl.name} className="w-10 h-10 shrink-0" rounded="rounded-lg" iconSize={16} />
+                      <Artwork src={pl.artwork || getBestArtworkUrl(pl.tracks[0])} alt={pl.name} className="w-10 h-10 shrink-0" rounded="rounded-lg" iconSize={16} />
                       <div className="min-w-0 flex-1">
                         <p className="text-[14px] font-medium text-zinc-950 dark:text-white truncate">{pl.name}</p>
                         <p className="text-[12px] text-zinc-500 dark:text-white/50 tabular-nums">{pl.tracks.length} tracks</p>

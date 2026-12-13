@@ -627,16 +627,16 @@ export function verifyDownloadCandidateMatch(
   return { verified: true };
 }
 
-/**
- * Extracts a track's valid 11-character YouTube Music videoId when present
- * (from track.videoId, track.id starting with "ytm_", or track.playbackRef on provider="youtube").
- */
+// Extract 11-character YouTube videoId from matchedVideoId, track fields, playbackRef, externalUrl, or ytimg artwork
 export function extractValidTrackYoutubeVideoId(track: Track | null | undefined): string {
   if (!track) return '';
-  const directVid = (track.videoId || '').replace(/^ytm_/, '').trim();
+  if (track.importStatus === 'not_found') return '';
+  const matchedVid = (track.matchedVideoId || '').replace(/^(?:ytm_|yt_)/, '').trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(matchedVid)) return matchedVid;
+  const directVid = (track.videoId || '').replace(/^(?:ytm_|yt_)/, '').trim();
   if (/^[a-zA-Z0-9_-]{11}$/.test(directVid)) return directVid;
-  if (track.id?.startsWith('ytm_')) {
-    const fromId = track.id.slice(4).trim();
+  if (track.id?.startsWith('ytm_') || track.id?.startsWith('yt_')) {
+    const fromId = track.id.replace(/^(?:ytm_|yt_)/, '').trim();
     if (/^[a-zA-Z0-9_-]{11}$/.test(fromId)) return fromId;
   }
   if (
@@ -646,10 +646,85 @@ export function extractValidTrackYoutubeVideoId(track: Track | null | undefined)
     !track.playbackRef.startsWith('http://') &&
     !track.playbackRef.startsWith('https://')
   ) {
-    const fromRef = track.playbackRef.replace(/^ytm_/, '').trim();
+    const fromRef = track.playbackRef.replace(/^(?:ytm_|yt_)/, '').trim();
     if (/^[a-zA-Z0-9_-]{11}$/.test(fromRef)) return fromRef;
   }
+  const urlSources = [track.externalUrl, track.playbackRef];
+  for (const candidateUrl of urlSources) {
+    if (!candidateUrl || typeof candidateUrl !== 'string') continue;
+    const ytUrlMatch = candidateUrl.match(
+      /(?:(?:youtube\.com|music\.youtube\.com)\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/i
+    );
+    if (ytUrlMatch) return ytUrlMatch[1];
+  }
+  if (track.artwork) {
+    const ytImgMatch = track.artwork.match(/i\.ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//i);
+    if (ytImgMatch) return ytImgMatch[1];
+  }
   return '';
+}
+
+// Preserve extracted videoId on playlist tracks so high-res artwork can always be rebuilt
+export function ensureTrackPreservesVideoId(track: Track): Track {
+  if (track.importStatus === 'not_found') return track;
+  // Imported tracks store their matched YouTube ID in matchedVideoId separately from track identity
+  if (track.matchedVideoId && /^[a-zA-Z0-9_-]{11}$/.test(track.matchedVideoId.trim())) {
+    return track;
+  }
+  const vid = extractValidTrackYoutubeVideoId(track);
+  if (!vid || track.videoId === vid) return track;
+  return { ...track, videoId: vid };
+}
+
+// Build prioritized artwork candidates (w1440 for googleusercontent/ggpht, maxres->sd->hq for YouTube, saved URL last resort)
+export function getBestArtworkCandidates(track: Track | null | undefined): string[] {
+  if (!track) return [];
+  const vid = extractValidTrackYoutubeVideoId(track);
+  const savedUrl = (track.artwork || '').trim();
+  const dedupe = (urls: string[]) => Array.from(new Set(urls.filter(Boolean)));
+
+  const ytChain = vid
+    ? [
+        `https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`,
+        `https://i.ytimg.com/vi/${vid}/sddefault.jpg`,
+        `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`,
+      ]
+    : [];
+
+  // Build prioritized artwork candidates with 2400px high-res Google/YouTube Music upgrade and 1440px fallback
+  if (savedUrl) {
+    if (/(googleusercontent\.com|ggpht\.com)/i.test(savedUrl)) {
+      const baseClean = savedUrl.replace(/=(?:[whs]\d+)[^?#&]*/i, '');
+      const candidate2400 = `${baseClean}=w2400-h2400-l100-rj`;
+      const candidate1400 = `${baseClean}=w1440-h1440-l95-rj`;
+      return dedupe([candidate2400, candidate1400, savedUrl, ...ytChain]);
+    }
+
+    const ytImgMatch = savedUrl.match(/i\.ytimg\.com\/vi(?:_webp)?\/([a-zA-Z0-9_-]{11})\//i);
+    if (ytImgMatch) {
+      const targetVid = vid || ytImgMatch[1];
+      return dedupe([
+        `https://i.ytimg.com/vi/${targetVid}/maxresdefault.jpg`,
+        `https://i.ytimg.com/vi/${targetVid}/sddefault.jpg`,
+        `https://i.ytimg.com/vi/${targetVid}/hqdefault.jpg`,
+        savedUrl,
+      ]);
+    }
+
+    return dedupe([savedUrl, ...ytChain]);
+  }
+
+  return dedupe(ytChain);
+}
+
+// Single canonical artwork resolver used across full player, mini player, queue, and MediaSession
+export function getBestArtworkUrl(track: Track | null | undefined): string {
+  return getBestArtworkCandidates(track)[0] || '';
+}
+
+// Alias delegating to getBestArtworkUrl for existing callers
+export function resolveTrackArtwork(track: Track | null | undefined): string {
+  return getBestArtworkUrl(track);
 }
 
 /**
@@ -661,8 +736,8 @@ export function validateStoredAudioAssociation(
   storedRecord: StoredAudioFile | null | undefined,
   requestedTrack?: Track | null
 ): { valid: boolean; reason?: string } {
-  if (!storedRecord || !storedRecord.blob) {
-    return { valid: false, reason: 'Missing stored audio record.' };
+  if (!storedRecord || !storedRecord.blob || storedRecord.blob.size <= 0) {
+    return { valid: false, reason: 'Missing or empty stored audio record.' };
   }
   if (storedRecord.kind === 'local') {
     return { valid: true };

@@ -12,7 +12,7 @@ import {
   getInnertubePlaylistTracks,
   searchInnertubePlaylists,
 } from './innertube.ts';
-import { decryptSaavnMediaUrl, searchAllProviders } from './providers.ts';
+import { decryptSaavnMediaUrl, searchAllProviders, searchAudius } from './providers.ts';
 
 interface CategorySeed {
   id: string;
@@ -25,19 +25,35 @@ interface CategorySeed {
   languageHint?: string;
 }
 
+const SOUTH_ASIAN_LANGUAGES = new Set([
+  'hindi',
+  'punjabi',
+  'tamil',
+  'telugu',
+  'bengali',
+  'malayalam',
+  'kannada',
+  'marathi',
+  'gujarati',
+  'haryanvi',
+  'bhojpuri',
+]);
+
 const CATEGORY_SEEDS: CategorySeed[] = [
-  // Primary Moods & Activities (matching BitChord order at top)
-  { id: 'chill', title: 'Chill', color: '#6E8FCC', query: 'chill lo-fi acoustic', playlistQuery: 'Chill Hits', kind: 'mood' },
-  { id: 'commute', title: 'Commute', color: '#C59A00', query: 'feel good drive pop r&b', playlistQuery: 'Commute Drive Hits', kind: 'mood' },
-  { id: 'energize', title: 'Energize', color: '#B3993E', query: 'upbeat pump up pop dance', playlistQuery: 'Energize Pop Hits', kind: 'mood' },
-  { id: 'feel-good', title: 'Feel good', color: '#6BB863', query: 'happy feel good sunshine pop', playlistQuery: 'Feel Good Hits', kind: 'mood' },
-  { id: 'focus', title: 'Focus', color: '#8A8B92', query: 'focus instrumental lo-fi study', playlistQuery: 'Deep Focus Instrumental', kind: 'mood' },
-  { id: 'gaming', title: 'Gaming', color: '#45474F', query: 'gaming electronic synth bass', playlistQuery: 'Gaming Electronic Hits', kind: 'mood' },
-  { id: 'party', title: 'Party', color: '#9954BE', query: 'party dance club hits', playlistQuery: 'Party Dance Hits', kind: 'mood' },
-  { id: 'romance', title: 'Romance', color: '#C60D15', query: 'romantic love songs', playlistQuery: 'Bollywood Romantic Moments', kind: 'mood', preferSaavn: true },
-  { id: 'sad', title: 'Sad', color: '#64646A', query: 'sad emotional heartbreak songs', playlistQuery: 'Bollywood Melancholy', kind: 'mood', preferSaavn: true },
-  { id: 'sleep', title: 'Sleep', color: '#6C3AD2', query: 'calm sleep piano ambient', playlistQuery: 'Classical for Sleeping', kind: 'mood' },
-  { id: 'workout', title: 'Workout', color: '#EA6B07', query: 'workout gym high energy', playlistQuery: 'HIIT Desi Pop', kind: 'mood', preferSaavn: true },
+  // Primary Worldwide Moods & Activities (BitChord visual sequence + global multi-region seeds)
+  { id: 'energy', title: 'Energy', color: '#0FB500', query: 'high energy upbeat pop rock electronic hits', playlistQuery: 'High Energy Hits', kind: 'mood' },
+  { id: 'relax', title: 'Relax', color: '#00B2FF', query: 'relax chill ambient acoustic soft music', playlistQuery: 'Relaxing Chill Hits', kind: 'mood' },
+  { id: 'feeling-blue', title: 'Feeling Blue', color: '#2040BF', query: 'emotional heartbreak sad acoustic ballads', playlistQuery: 'Emotional Ballads', kind: 'mood' },
+  { id: 'chill', title: 'Chill', color: '#5C7CFA', query: 'chill lo-fi indie acoustic music', playlistQuery: 'Chill Hits', kind: 'mood' },
+  { id: 'focus', title: 'Focus', color: '#6E7484', query: 'deep focus instrumental ambient concentration', playlistQuery: 'Deep Focus Instrumental', kind: 'mood' },
+  { id: 'gaming', title: 'Gaming', color: '#5E35B1', query: 'gaming electronic synthwave phonk bass', playlistQuery: 'Gaming Electronic Hits', kind: 'mood' },
+  { id: 'party', title: 'Party', color: '#B438CC', query: 'party dance club worldwide hits', playlistQuery: 'Party Dance Hits', kind: 'mood' },
+  { id: 'romance', title: 'Romance', color: '#D61A3C', query: 'romantic love songs global pop soul acoustic', playlistQuery: 'Romantic Love Songs', kind: 'mood' },
+  { id: 'commute', title: 'Commute', color: '#E09F00', query: 'drive commute pop r&b indie hits', playlistQuery: 'Commute Drive Hits', kind: 'mood' },
+  { id: 'feel-good', title: 'Feel good', color: '#28B86A', query: 'happy feel good uplifting pop soul hits', playlistQuery: 'Feel Good Hits', kind: 'mood' },
+  { id: 'sleep', title: 'Sleep', color: '#4E31AA', query: 'calm sleep piano ambient peaceful', playlistQuery: 'Sleep Ambient Piano', kind: 'mood' },
+  { id: 'workout', title: 'Workout', color: '#EA580C', query: 'workout gym high energy cardio motivation', playlistQuery: 'Workout Motivation Hits', kind: 'mood' },
+  { id: 'family', title: 'Family', color: '#0EA57A', query: 'family acoustic sing along classics', playlistQuery: 'Family Sing Along', kind: 'mood' },
 
   // Global Genres, Languages & Regional Scenes (alphabetical, BitChord-matched palette)
   { id: 'african', title: 'African', color: '#0B991C', query: 'afrobeats african hits', playlistQuery: 'Afrobeats Hits', kind: 'regional' },
@@ -54,7 +70,6 @@ const CATEGORY_SEEDS: CategorySeed[] = [
   { id: 'decades', title: 'Decades', color: '#268526', query: '90s 2000s greatest hits', playlistQuery: '90s Greatest Hits', kind: 'genre' },
   { id: 'desi-hip-hop', title: 'Desi hip-hop', color: '#4E5056', query: 'desi hip hop rap divine', playlistQuery: 'Desi Hip Hop', kind: 'genre', preferSaavn: true },
   { id: 'devotional', title: 'Devotional', color: '#C66A12', query: 'indian devotional bhajan', playlistQuery: 'Morning Bhajans', kind: 'genre', preferSaavn: true },
-  { id: 'family', title: 'Family', color: '#26A276', query: 'family acoustic sing along', playlistQuery: 'Family Road Trip', kind: 'mood' },
   { id: 'folk-acoustic', title: 'Folk & acoustic', color: '#8C6239', query: 'folk acoustic singer songwriter', playlistQuery: 'Acoustic Folk', kind: 'genre' },
   { id: 'ghazal-sufi', title: 'Ghazal/sufi', color: '#8A4F2C', query: 'sufi ghazal qawwali', playlistQuery: 'Sufi Mehfil', kind: 'genre', preferSaavn: true },
   { id: 'gujarati', title: 'Gujarati', color: '#C75B12', query: 'gujarati hits garba', playlistQuery: 'Gujarati Hits', kind: 'language', preferSaavn: true, languageHint: 'Gujarati' },
@@ -76,7 +91,7 @@ const CATEGORY_SEEDS: CategorySeed[] = [
   { id: 'mandopop-cantopop', title: 'Mandopop & cantopop', color: '#AD486E', query: 'mandopop chinese hits', playlistQuery: 'Mandopop Hits', kind: 'language' },
   { id: 'marathi', title: 'Marathi', color: '#C2591B', query: 'marathi hit songs', playlistQuery: 'Marathi Hits', kind: 'language', preferSaavn: true, languageHint: 'Marathi' },
   { id: 'metal', title: 'Metal', color: '#505259', query: 'heavy metal rock', playlistQuery: 'Metal Essentials', kind: 'genre' },
-  { id: 'monsoon', title: 'Monsoon', color: '#2C729C', query: 'monsoon rain bollywood romantic', playlistQuery: 'Monsoon Melodies', kind: 'mood', preferSaavn: true },
+  { id: 'monsoon', title: 'Monsoon', color: '#2C729C', query: 'rainy day acoustic soothing melodies', playlistQuery: 'Rainy Day Acoustic', kind: 'mood' },
   { id: 'pop', title: 'Pop', color: '#D93B75', query: 'global pop hits', playlistQuery: 'Pop Certified', kind: 'genre' },
   { id: 'punjabi', title: 'Punjabi', color: '#7D3AED', query: 'punjabi hits diljit ap dhillon', playlistQuery: 'Punjabi Top Hits', kind: 'language', preferSaavn: true, languageHint: 'Punjabi' },
   { id: 'r-and-b-soul', title: 'R&B & soul', color: '#7848A8', query: 'r&b soul modern', playlistQuery: 'R&B Essentials', kind: 'genre' },
@@ -261,10 +276,12 @@ async function resolveArtworkCandidatesForCategory(seed: {
 }): Promise<string[]> {
   const candidates: string[] = [];
 
-  const saavnPls = await searchSaavnPlaylists(seed.playlistQuery, 4);
-  for (const p of saavnPls) candidates.push(p.artwork);
+  if (seed.preferSaavn) {
+    const saavnPls = await searchSaavnPlaylists(seed.playlistQuery, 4);
+    for (const p of saavnPls) candidates.push(p.artwork);
+  }
 
-  // Fallback to iTunes album artwork if playlists returned empty
+  // Global iTunes album artwork first for non-Saavn-specific / worldwide mood categories
   if (candidates.length === 0) {
     const itunes = await fetchJsonTimeout(
       `https://itunes.apple.com/search?term=${encodeURIComponent(seed.playlistQuery)}&entity=album&limit=3`,
@@ -283,8 +300,14 @@ async function resolveArtworkCandidatesForCategory(seed: {
 
 let inFlightCategories: Promise<ExploreCategory[]> | null = null;
 
+const INNERTUBE_TITLE_ALIASES: Record<string, string> = {
+  energize: 'energy',
+  sad: 'feeling-blue',
+  chill: 'relax',
+};
+
 export async function getExploreCategories(): Promise<ExploreCategory[]> {
-  const cacheKey = 'explore:categories:v1';
+  const cacheKey = 'explore:categories:v3';
   const cached = apiCache.get<ExploreCategory[]>(cacheKey);
   if (cached && cached.length > 0) return cached;
 
@@ -295,7 +318,12 @@ export async function getExploreCategories(): Promise<ExploreCategory[]> {
       const liveButtons = await getInnertubeExploreButtons();
       const liveMap = new Map<string, { title: string; browseId: string; params: string }>();
       for (const b of liveButtons) {
-        liveMap.set(normalizeCatKey(b.title), b);
+        const key = normalizeCatKey(b.title);
+        liveMap.set(key, b);
+        const aliased = INNERTUBE_TITLE_ALIASES[key];
+        if (aliased && !liveMap.has(aliased)) {
+          liveMap.set(aliased, b);
+        }
       }
 
       const mergedSeeds: (CategorySeed & { innertubeBrowseId?: string; innertubeParams?: string })[] = [];
@@ -304,8 +332,10 @@ export async function getExploreCategories(): Promise<ExploreCategory[]> {
       // Start with curated ordered list enriched with live Innertube endpoints
       for (const seed of CATEGORY_SEEDS) {
         const norm = normalizeCatKey(seed.title);
-        const live = liveMap.get(norm);
+        if (seenKeys.has(seed.id) || seenKeys.has(norm)) continue;
+        const live = liveMap.get(seed.id) || liveMap.get(norm);
         seenKeys.add(norm);
+        seenKeys.add(seed.id);
         mergedSeeds.push({
           ...seed,
           innertubeBrowseId: live?.browseId,
@@ -317,7 +347,8 @@ export async function getExploreCategories(): Promise<ExploreCategory[]> {
       let extraIdx = 0;
       for (const btn of liveButtons) {
         const norm = normalizeCatKey(btn.title);
-        if (seenKeys.has(norm)) continue;
+        const aliasTarget = INNERTUBE_TITLE_ALIASES[norm];
+        if (seenKeys.has(norm) || (aliasTarget && seenKeys.has(aliasTarget))) continue;
         // Skip seasonal/holiday outliers if desired or keep cleanly styled
         seenKeys.add(norm);
         mergedSeeds.push({
@@ -390,14 +421,18 @@ export async function getExploreCategoryDetail(options: {
   params?: string;
   languageHint?: string;
   explicitFilter?: boolean;
+  seedArtists?: string[];
+  seedGenres?: string[];
+  preferredLanguages?: string[];
 }): Promise<ExploreCategoryDetailPayload> {
   const allCats = await getExploreCategories();
+  const normalizedId = options.id === 'energize' ? 'energy' : options.id === 'sad' ? 'feeling-blue' : options.id;
   const matchedCat =
-    (options.id ? allCats.find((c) => c.id === options.id) : undefined) ||
+    (normalizedId ? allCats.find((c) => c.id === normalizedId) : undefined) ||
     (options.title ? allCats.find((c) => c.title.toLowerCase() === options.title!.toLowerCase()) : undefined);
 
   const category: ExploreCategory = matchedCat || {
-    id: options.id || normalizeCatKey(options.title || options.query || 'explore'),
+    id: normalizedId || normalizeCatKey(options.title || options.query || 'explore'),
     title: options.title || options.query || 'Explore',
     color: options.color || '#C60D15',
     artwork: options.artwork || '',
@@ -408,23 +443,72 @@ export async function getExploreCategoryDetail(options: {
     languageHint: options.languageHint,
   };
 
-  const cacheKey = `explore:cat_detail:v1:${category.id}:${category.innertubeParams || ''}:${options.explicitFilter ? '1' : '0'}`;
+  const seedArtists = (options.seedArtists || []).map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  const seedGenres = (options.seedGenres || []).map((s) => s.trim()).filter(Boolean).slice(0, 3);
+  const preferredLanguages = (options.preferredLanguages || []).map((s) => s.trim()).filter(Boolean).slice(0, 4);
+  const userWantsSouthAsian = preferredLanguages.some((l) =>
+    SOUTH_ASIAN_LANGUAGES.has(l.toLowerCase())
+  );
+
+  const personalSig = [
+    seedArtists.join('|').toLowerCase(),
+    seedGenres.join('|').toLowerCase(),
+    preferredLanguages.join('|').toLowerCase(),
+  ].join('::');
+
+  const cacheKey = `explore:cat_detail:v2:${category.id}:${category.innertubeParams || ''}:${options.explicitFilter ? '1' : '0'}:${personalSig}`;
   const cached = apiCache.get<ExploreCategoryDetailPayload>(cacheKey);
   if (cached) return cached;
 
   const browseId = category.innertubeBrowseId || options.browseId;
   const params = category.innertubeParams || options.params;
 
-  const [ytShelves, ytmPlaylists, saavnPlaylists, searchPayload] = await Promise.all([
+  const matchedSeed = CATEGORY_SEEDS.find((s) => s.id === category.id);
+  const shouldIncludeSaavnPlaylists = Boolean(
+    matchedSeed?.preferSaavn ||
+      category.kind === 'regional' ||
+      category.kind === 'language' ||
+      userWantsSouthAsian
+  );
+
+  // Personalized mood query blending user's preferred artists/genres with the selected mood
+  const personalMoodQuery =
+    category.kind === 'mood' && (seedArtists.length > 0 || seedGenres.length > 0)
+      ? `${seedArtists[0] || seedGenres[0]} ${category.title} mood songs`.trim()
+      : '';
+
+  const effectiveLangHint =
+    category.languageHint ||
+    (preferredLanguages.length === 1 && preferredLanguages[0].toLowerCase() !== 'english'
+      ? preferredLanguages[0]
+      : undefined);
+
+  const [
+    ytShelves,
+    ytmPlaylists,
+    saavnPlaylists,
+    searchPayload,
+    audiusMoodTracks,
+    personalSearchPayload,
+  ] = await Promise.all([
     browseId && params ? getInnertubeCategoryShelves(browseId, params) : Promise.resolve([]),
-    searchInnertubePlaylists(category.title, 10),
-    searchSaavnPlaylists(category.title, 10),
+    searchInnertubePlaylists(`${category.title} music`, 12),
+    shouldIncludeSaavnPlaylists ? searchSaavnPlaylists(category.title, 8) : Promise.resolve([]),
     searchAllProviders({
       query: category.query,
       filter: 'all',
-      language: category.languageHint,
+      language: effectiveLangHint,
       explicitFilter: options.explicitFilter,
     }),
+    searchAudius(category.query, 12).catch(() => []),
+    personalMoodQuery
+      ? searchAllProviders({
+          query: personalMoodQuery,
+          filter: 'all',
+          language: effectiveLangHint,
+          explicitFilter: options.explicitFilter,
+        }).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const sections: ExploreCategorySection[] = [];
@@ -439,6 +523,7 @@ export async function getExploreCategoryDetail(options: {
     flatPlaylists.push(pl);
   };
 
+  // Global YouTube Music category shelves & curated playlists always lead for worldwide discovery
   if (ytShelves.length > 0) {
     for (const shelf of ytShelves.slice(0, 4)) {
       const list: ExploreCategoryPlaylist[] = [];
@@ -461,20 +546,7 @@ export async function getExploreCategoryDetail(options: {
     }
   }
 
-  if (saavnPlaylists.length > 0) {
-    const saavnList: ExploreCategoryPlaylist[] = [];
-    for (const item of saavnPlaylists) {
-      pushPl(item, saavnList);
-    }
-    if (saavnList.length > 0) {
-      sections.unshift({
-        title: `${category.title} Playlists`,
-        playlists: saavnList,
-      });
-    }
-  }
-
-  if (ytmPlaylists.length > 0 && sections.length < 2) {
+  if (ytmPlaylists.length > 0) {
     const ytmList: ExploreCategoryPlaylist[] = [];
     for (const item of ytmPlaylists) {
       pushPl(
@@ -490,12 +562,54 @@ export async function getExploreCategoryDetail(options: {
       );
     }
     if (ytmList.length > 0) {
-      sections.push({ title: `Featured ${category.title}`, playlists: ytmList });
+      sections.push({ title: `Worldwide ${category.title}`, playlists: ytmList });
     }
   }
 
-  // Enrich tracks with top playlist tracks if search results are thin
-  let tracks = searchPayload.tracks || [];
+  // Regional/language or explicit South Asian preference playlists appear cleanly without overshadowing global shelves
+  if (saavnPlaylists.length > 0) {
+    const saavnList: ExploreCategoryPlaylist[] = [];
+    for (const item of saavnPlaylists) {
+      pushPl(item, saavnList);
+    }
+    if (saavnList.length > 0) {
+      sections.push({
+        title: `${category.title} Regional Picks`,
+        playlists: saavnList,
+      });
+    }
+  }
+
+  // Merge personalized mood tracks + multi-provider global catalog + Audius independent tracks
+  const mergedTracks: Track[] = [];
+  const seenTracks = new Set<string>();
+  const pushTrack = (t: Track) => {
+    if (!t?.id || (options.explicitFilter && t.isExplicit)) return;
+    const fp = `${t.title.toLowerCase().trim()}::${(t.artist || '').toLowerCase().trim()}`;
+    if (seenTracks.has(t.id) || seenTracks.has(fp)) return;
+    seenTracks.add(t.id);
+    seenTracks.add(fp);
+    mergedTracks.push(t);
+  };
+
+  if (personalSearchPayload?.tracks?.length) {
+    for (const t of personalSearchPayload.tracks.slice(0, 10)) {
+      pushTrack(t);
+    }
+  }
+
+  // Interleave global catalog results and Audius independent tracks so all supported providers surface
+  const primaryTracks = searchPayload.tracks || [];
+  const maxLen = Math.max(primaryTracks.length, audiusMoodTracks.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i < primaryTracks.length) pushTrack(primaryTracks[i]);
+    if (i < audiusMoodTracks.length && i % 3 === 1) pushTrack(audiusMoodTracks[i]);
+  }
+  for (const t of audiusMoodTracks) {
+    pushTrack(t);
+  }
+
+  let tracks = mergedTracks;
   if (tracks.length < 10 && flatPlaylists[0]) {
     const firstPl = flatPlaylists[0];
     const plData =
@@ -503,13 +617,8 @@ export async function getExploreCategoryDetail(options: {
         ? await getSaavnPlaylistTracks(firstPl.playlistId, 20)
         : await getInnertubePlaylistTracks(firstPl.playlistId, 20);
     if (plData?.tracks?.length) {
-      const seenTrack = new Set(tracks.map((t) => `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`));
       for (const t of plData.tracks) {
-        const tk = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
-        if (!seenTrack.has(tk)) {
-          seenTrack.add(tk);
-          tracks = [...tracks, t];
-        }
+        pushTrack(t);
       }
     }
   }

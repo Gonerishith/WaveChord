@@ -21,6 +21,7 @@ import { useWaveChord } from '../context/WaveChordContext';
 import { AppIcon } from '../components/AppIcon';
 import { SettingsAccountIntegrations } from '../components/SettingsAccountIntegrations';
 import { SettingsAudioSources } from '../components/SettingsAudioSources';
+import { SettingsFooter } from '../components/settings/SettingsFooter';
 import { SettingsListenTogether } from '../components/settings/SettingsListenTogether';
 import {
   SettingsPageShell,
@@ -30,10 +31,14 @@ import {
 import {
   AppearanceSubpage,
   AudioQualitySubpage,
+  AutomixPerformanceSubpage,
   BackupRestoreSubpage,
+  BitPerfectOutputSubpage,
   ContentPreferencesSubpage,
   DownloadsSubpage,
   DownloadQualitySubpage,
+  EqualizerPresetSubpage,
+  EqualizerSubpage,
   LanguageSubpage,
   LocalMusicSubpage,
   MiscSubpage,
@@ -342,17 +347,36 @@ export const SettingsView: React.FC = () => {
     setSettingsSubView('main');
   }, [setSettingsSubView]);
 
+  const handleEscapeBack = useCallback(() => {
+    switch (settingsSubView) {
+      case 'equalizerPreset':
+        setSettingsSubView('equalizer');
+        break;
+      case 'bitPerfectOutput':
+      case 'automixPerformance':
+      case 'equalizer':
+        setSettingsSubView('playback');
+        break;
+      case 'downloadQuality':
+        setSettingsSubView('downloads');
+        break;
+      default:
+        setSettingsSubView('main');
+        break;
+    }
+  }, [setSettingsSubView, settingsSubView]);
+
   useEffect(() => {
     if (settingsSubView === 'main') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (document.querySelector('[aria-modal="true"]')) return;
-        goBackToMain();
+        handleEscapeBack();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsSubView, goBackToMain]);
+  }, [settingsSubView, handleEscapeBack]);
 
   // Real user/connected profile avatar & handle
   const profileAvatarUrl =
@@ -402,7 +426,8 @@ export const SettingsView: React.FC = () => {
         id: 'playback' as SettingsSubView,
         title: 'Playback',
         leading: <CirclePlay className="w-[21px] h-[21px]" strokeWidth={1.85} />,
-        keywords: 'playback crossfade gapless autoplay speed sleep timer equalizer',
+        keywords:
+          'playback output precision 16-bit pcm 32-bit float usb dac bit-perfect loudness normalization automix skip silence fade out spatial audio crossfade gapless autoplay speed sleep timer equalizer',
       },
       {
         id: 'contentPreferences' as SettingsSubView,
@@ -548,6 +573,33 @@ export const SettingsView: React.FC = () => {
         kind: 'route' as const,
       })),
       {
+        id: 'equalizer',
+        target: 'equalizer',
+        leading: <CirclePlay className="w-[21px] h-[21px]" strokeWidth={1.85} />,
+        title: 'Equalizer',
+        subtitle: 'Tone, seven bands and balance',
+        keywords: 'equalizer dynamic manual 2d tone pad warmth midrange broad focused 7 band preset balance system equalizer',
+        kind: 'route' as const,
+      },
+      {
+        id: 'bitPerfectOutput',
+        target: 'bitPerfectOutput',
+        leading: <CirclePlay className="w-[21px] h-[21px]" strokeWidth={1.85} />,
+        title: 'Bit-perfect output',
+        subtitle: 'USB DAC direct driver & AAudio exclusive output',
+        keywords: 'bit-perfect usb dac direct driver aaudio exclusive android 14 audiooutput',
+        kind: 'route' as const,
+      },
+      {
+        id: 'automixPerformance',
+        target: 'automixPerformance',
+        leading: <CirclePlay className="w-[21px] h-[21px]" strokeWidth={1.85} />,
+        title: 'Automix performance',
+        subtitle: 'Analysis worker threads (Efficient, Balanced, Performance)',
+        keywords: 'automix model threads efficient balanced performance beat transition',
+        kind: 'route' as const,
+      },
+      {
         id: 'wearOs',
         target: 'wearOs',
         leading: <Watch className="w-[21px] h-[21px]" strokeWidth={1.85} />,
@@ -589,6 +641,14 @@ export const SettingsView: React.FC = () => {
       return <DownloadQualitySubpage onBack={() => setSettingsSubView('downloads')} />;
     case 'playback':
       return <PlaybackSubpage onBack={goBackToMain} />;
+    case 'bitPerfectOutput':
+      return <BitPerfectOutputSubpage onBack={() => setSettingsSubView('playback')} />;
+    case 'automixPerformance':
+      return <AutomixPerformanceSubpage onBack={() => setSettingsSubView('playback')} />;
+    case 'equalizer':
+      return <EqualizerSubpage onBack={() => setSettingsSubView('playback')} />;
+    case 'equalizerPreset':
+      return <EqualizerPresetSubpage onBack={() => setSettingsSubView('equalizer')} />;
     case 'contentPreferences':
       return <ContentPreferencesSubpage onBack={goBackToMain} />;
     case 'appearance':
@@ -836,6 +896,8 @@ export const SettingsView: React.FC = () => {
               isLast
             />
           </SettingsCard>
+
+          <SettingsFooter />
         </>
       )}
     </SettingsPageShell>

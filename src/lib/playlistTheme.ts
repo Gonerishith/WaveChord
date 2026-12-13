@@ -6,6 +6,8 @@ import {
   rgbToHsl,
   type DynamicPalette,
 } from './colorExtract';
+// Use unified getBestArtworkUrl for playlist track artwork thumbnails
+import { getBestArtworkUrl } from './audioMetadataExport';
 import type { Playlist, Track } from '../types/music';
 
 export interface PlaylistSurfaceTheme {
@@ -62,7 +64,7 @@ export function resolvePlaylistArtworkSources(playlist: Playlist): {
   const trackArts: string[] = [];
   const seen = new Set<string>();
   for (const t of playlist.tracks) {
-    const src = (t.artwork || '').trim();
+    const src = (getBestArtworkUrl(t) || t.artwork || '').trim();
     if (src && !seen.has(src)) {
       seen.add(src);
       trackArts.push(src);

@@ -184,6 +184,20 @@ fun SettingsScreen(
                     steps = 11,
                 )
                 SettingsToggleRow(
+                    title = "Loudness Normalization",
+                    checked = preferences.audioSettings.loudnessNormalization,
+                    onCheckedChange = { v ->
+                        onUpdatePreferences { it.copy(audioSettings = it.audioSettings.copy(loudnessNormalization = v)) }
+                    },
+                )
+                SettingsToggleRow(
+                    title = "Automix (Beat-aligned)",
+                    checked = preferences.audioSettings.automixEnabled,
+                    onCheckedChange = { v ->
+                        onUpdatePreferences { it.copy(audioSettings = it.audioSettings.copy(automixEnabled = v)) }
+                    },
+                )
+                SettingsToggleRow(
                     title = "Gapless Playback",
                     checked = preferences.audioSettings.gaplessEnabled,
                     onCheckedChange = { v ->
@@ -191,10 +205,24 @@ fun SettingsScreen(
                     },
                 )
                 SettingsToggleRow(
-                    title = "Skip Silence",
-                    checked = preferences.audioSettings.skipSilenceEnabled,
+                    title = "Skip Silence (16-bit PCM)",
+                    checked = preferences.audioSettings.skipSilenceEnabled && preferences.audioSettings.isSkipSilenceCompatible(),
                     onCheckedChange = { v ->
                         onUpdatePreferences { it.copy(audioSettings = it.audioSettings.copy(skipSilenceEnabled = v)) }
+                    },
+                )
+                SettingsToggleRow(
+                    title = "Fade Out Before Pausing",
+                    checked = preferences.audioSettings.fadeOutBeforePausing,
+                    onCheckedChange = { v ->
+                        onUpdatePreferences { it.copy(audioSettings = it.audioSettings.copy(fadeOutBeforePausing = v)) }
+                    },
+                )
+                SettingsToggleRow(
+                    title = "Spatial Audio",
+                    checked = preferences.audioSettings.spatialAudioEnabled,
+                    onCheckedChange = { v ->
+                        onUpdatePreferences { it.copy(audioSettings = it.audioSettings.copy(spatialAudioEnabled = v)) }
                     },
                 )
                 Text("Wi-Fi Quality", style = MaterialTheme.typography.titleMedium)
@@ -258,7 +286,7 @@ fun SettingsScreen(
             SettingsCard("About WaveChord") {
                 Text("WaveChord Android 1.0.0", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Inspired by BitChord (GPL-3.0). Built with Jetpack Compose, Material 3, Media3 ExoPlayer, Room, DataStore, and authorized provider APIs.",
+                    "Built with Jetpack Compose, Material 3, Media3 ExoPlayer, Room, DataStore, and authorized provider APIs.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ext.subtleText,
                 )

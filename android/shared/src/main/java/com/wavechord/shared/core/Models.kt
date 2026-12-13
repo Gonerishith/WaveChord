@@ -225,21 +225,119 @@ enum class RepeatMode {
 }
 
 @Serializable
+enum class OutputPrecision {
+    PCM_16,
+    FLOAT_32,
+}
+
+@Serializable
+enum class BitPerfectMode {
+    OFF,
+    USB_DIRECT,
+    AAUDIO_EXCLUSIVE,
+    ANDROID14_USB,
+}
+
+@Serializable
+enum class AutomixPerformanceMode(val threadCount: Int) {
+    EFFICIENT(1),
+    BALANCED(2),
+    PERFORMANCE(4),
+}
+
+@Serializable
+enum class EqMode {
+    DYNAMIC,
+    MANUAL,
+}
+
+@Serializable
+enum class DynamicToneSpread {
+    BROAD,
+    FOCUSED,
+}
+
+@Serializable
+data class AudioHardwareCapabilities(
+    val platform: String = "android",
+    val engineName: String = "AudioTrack",
+    val deviceName: String = "Device Speaker",
+    val routeType: String = "phone-speaker",
+    val sampleRateHz: Int = 48000,
+    val activePrecision: String = "float32",
+    val supportsPcm16: Boolean = true,
+    val supportsFloat32: Boolean = true,
+    val hasUsbDac: Boolean = false,
+    val usbDacName: String? = null,
+    val usbDacPermissionGranted: Boolean = false,
+    val androidSdkInt: Int = 0,
+    val supportsUsbDirectDriver: Boolean = false,
+    val usbDirectDriverReason: String? = null,
+    val supportsAaudioExclusive: Boolean = false,
+    val aaudioExclusiveReason: String? = null,
+    val supportsAndroid14UsbBitPerfect: Boolean = false,
+    val android14UsbReason: String? = null,
+    val systemEqualizerAvailable: Boolean = false,
+    val systemEqualizerReason: String? = null,
+    val audioSessionId: Int = 0,
+    val dspPrecision: String = "float32",
+    val hardwarePrecisionLabel: String? = null,
+    val nativeSpatialAudioAvailable: Boolean = false,
+    val nativeSpatialAudioEnabled: Boolean = false,
+    val spatialAudioEngineLabel: String = "Mid/Side stereo widening",
+)
+
+@Serializable
 data class AudioSettings(
     val eqEnabled: Boolean = false,
+    val eqMode: EqMode = EqMode.MANUAL,
     val eqPresetName: String = "Flat",
-    val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0),
+    val eqBandLevelsMb: List<Int> = listOf(0, 0, 0, 0, 0, 0, 0), // 7 bands: 60, 150, 400, 1k, 2.5k, 6k, 14k Hz
+    val dynamicToneWarmth: Float = 0f, // -10 .. +10
+    val dynamicToneMidrange: Float = 0f, // -10 .. +10
+    val dynamicToneSpread: DynamicToneSpread = DynamicToneSpread.BROAD,
     val bassBoostStrength: Int = 0, // 0..1000
-    val loudnessGainMb: Int = 0, // volume normalization / gain
+    val loudnessGainMb: Int = 0, // legacy compatibility gain
+    val loudnessNormalization: Boolean = true,
+    val disableNormalizationOnSpeaker: Boolean = true,
+    val trackLoudnessDb: Float = 0f, // -12..+8 dB replay gain offset
     val playbackSpeed: Float = 1.0f, // 0.5f..2.0f
     val crossfadeSeconds: Int = 0, // 0..12
     val gaplessEnabled: Boolean = true,
     val skipSilenceEnabled: Boolean = false,
+    val fadeOutBeforePausing: Boolean = true,
+    val spatialAudioEnabled: Boolean = false,
     val stereoBalance: Float = 0.0f, // -1.0..1.0
+    val outputPrecision: OutputPrecision = OutputPrecision.FLOAT_32,
+    val preferUsbDac: Boolean = true,
+    val bitPerfectMode: BitPerfectMode = BitPerfectMode.OFF,
     val automixEnabled: Boolean = false,
+    val artTransitionEnabled: Boolean = true,
+    val miniPlayerArtTransitionEnabled: Boolean = false,
+    val automixPerformance: AutomixPerformanceMode = AutomixPerformanceMode.BALANCED,
     val wifiQuality: AudioQuality = AudioQuality.LOSSLESS,
     val mobileQuality: AudioQuality = AudioQuality.HIGH,
-)
+) {
+    fun normalized7BandLevelsMb(): List<Int> {
+        if (eqBandLevelsMb.size >= 7) return eqBandLevelsMb.take(7)
+        if (eqBandLevelsMb.size == 5) {
+            val (b60, b230, b910, b3600, b14k) = eqBandLevelsMb
+            return listOf(
+                b60,
+                (b60 + b230) / 2,
+                (b230 * 0.7f + b910 * 0.3f).toInt(),
+                b910,
+                (b910 + b3600) / 2,
+                (b3600 * 0.75f + b14k * 0.25f).toInt(),
+                b14k,
+            )
+        }
+        return (eqBandLevelsMb + List(7 - eqBandLevelsMb.size) { 0 }).take(7)
+    }
+
+    fun isSkipSilenceCompatible(): Boolean =
+        bitPerfectMode == BitPerfectMode.OFF && outputPrecision == OutputPrecision.PCM_16
+}
 
 @Serializable
 data class UserPreferences(
@@ -258,6 +356,8 @@ data class UserPreferences(
     val lyricsOffsetMs: Long = 0L,
     val saveListeningHistory: Boolean = true,
     val analyticsEnabled: Boolean = false,
+    val showCachedSongsFolder: Boolean = false,
+    val songCacheLimitBytes: Long = 1024L * 1024L * 1024L,
     val audioSettings: AudioSettings = AudioSettings(),
 )
 

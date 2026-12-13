@@ -12,8 +12,8 @@ WaveChord is a native Android music listening application inspired by [BitChord]
 - **`:app`** (`com.wavechord.app`)
   - `authentication/`: `KeystoreCredentialStore` (Android Keystore AES-256 GCM), `GoogleAccountAuthManager` (Credential Manager), `SpotifyOAuthPkceManager` (Chrome Custom Tabs PKCE), and `AuthRepository` (clear separation between WaveChord profile login and music service authorization).
   - `database/`: `WaveChordDatabase` (Room) + `Daos.kt` + `PreferencesStore` (Jetpack DataStore).
-  - `audio/`: `AudioEffectsController` (`Equalizer`, `BassBoost`, `LoudnessEnhancer`, `AudioDeviceInfo` USB DAC / Bluetooth detection) + `CrossfadeManager` (0–12s fade + Sleep Timer + Stop-After-Track).
-  - `playback/`: `WaveChordMediaService` (Media3 `MediaSessionService` + `ExoPlayer` + audio focus + `setHandleAudioBecomingNoisy(true)` + skip silence) & `PlaybackController`.
+  - `audio/`: `WaveChordDspAudioProcessor` (real-time PCM16/Float32 7-band RBJ EQ, Dynamic 2D Tone, Bass boost, L/R Balance, Mid/Side Spatial widening, BS.1770 Loudness gain & soft-limiter), `AudioEffectsController` (`AudioDeviceInfo` USB DAC / Bluetooth / encodings & `Spatializer` inspection, Android 14+ bit-perfect mixer attributes), + `AutomixAnalyzer` (configurable thread pool).
+  - `playback/`: `WaveChordMediaService` (Media3 `MediaSessionService` + `ExoPlayer` + live 16-bit PCM / 32-bit float sink rebuild + dual-deck equal-power crossfade + audio focus + `setHandleAudioBecomingNoisy(true)` + skip silence) & `PlaybackController`.
   - `providers/LocalMediaProvider.kt`: `MediaStore` + Storage Access Framework (`OpenDocumentTree`) + `MediaMetadataRetriever`.
   - `downloads/OfflineDownloadWorker.kt`: WorkManager offline downloads restricted strictly to explicitly downloadable tracks (never YouTube or preview-only streams).
   - `synchronization/AccountSyncManager.kt`: Syncs authorized Spotify playlists & liked songs.
@@ -21,7 +21,7 @@ WaveChord is a native Android music listening application inspired by [BitChord]
 
 ## 2. Build & APK Generation
 
-Open `/android` in **Android Studio Ladybug+** (or run Gradle with **JDK 17** and **Android SDK 35**):
+Open `/android` in **Android Studio Ladybug+** (or run Gradle with **JDK 17+** and **Android SDK 35**):
 
 ```bash
 cd android
@@ -46,9 +46,9 @@ Without those optional keys, WaveChord launches immediately in **Guest Mode** wi
 
 ## 3. Feature Parity & Policy Limitations
 
-- **Implemented in Source**: Guest mode, Google Credential Manager sign-in, multi-account switching, Spotify OAuth PKCE playlist/likes sync, Audius full-length streaming + creator-permitted offline downloads, iTunes regional charts (Telugu, Hindi, Tamil, Malayalam, Kannada, English, Punjabi, Korean), local MediaStore + SAF audio playback, Media3 foreground/background service & notifications, Room persistence, DataStore preferences, 5-band Equalizer + BassBoost + LoudnessEnhancer + playback speed + skip silence + sleep timer, synced/word-synced LRCLIB & local `.lrc` lyrics, and real listening statistics.
+- **Implemented in Source**: Guest mode, Google Credential Manager sign-in, multi-account switching, Spotify OAuth PKCE playlist/likes sync, Audius full-length streaming + creator-permitted offline downloads, iTunes regional charts (Telugu, Hindi, Tamil, Malayalam, Kannada, English, Punjabi, Korean), local MediaStore + SAF audio playback, Media3 foreground/background service & notifications, Room persistence, DataStore preferences, 7-band RBJ EQ + Dynamic 2D Tone + L/R Balance + Mid/Side Spatial DSP + Loudness normalization + dual-deck crossfade + live 16-bit PCM / 32-bit float sink switching + skip silence + sleep timer, synced/word-synced LRCLIB & local `.lrc` lyrics, and real listening statistics.
 - **Policy Boundaries vs. BitChord**: Unlike BitChord's `NewPipeExtractor` / `InnerTubeX` / WebView cookie extraction, WaveChord deliberately **does not** extract YouTube audio streams, bypass ads, download YouTube streams, or scrape Google cookies. Google Sign-In identifies the WaveChord profile only and does not unlock private YouTube Music libraries.
-- **Verification Limitation in This Workspace**: This cloud preview container runs Node.js without JDK 17, Android SDK, or Gradle installed, so `:app:assembleDebug` and Android device/emulator execution could not be run here. Open `/android/` in Android Studio to compile and install the APK.
+- **Verification Limitation in This Workspace**: This cloud preview container runs Node.js without JDK, Android SDK, or Gradle installed, so `:app:assembleDebug` and Android device/emulator execution could not be run here. Open `/android/` in Android Studio to compile and install the APK.
 
 ## 4. Licensing & Attribution
 

@@ -8,11 +8,13 @@
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
+    "cap:sync:android": "npm run build && rm -rf android/app/src/main/assets/public && cp -r dist android/app/src/main/assets/public",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "lint:rules": "eslint DRAFT_firestore.rules firestore.rules"
   },
   "dependencies": {
+    "@capacitor/android": "^9.1.1",
     "@capacitor/core": "^9.1.1",
     "@capacitor/preferences": "^9.0.2",
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

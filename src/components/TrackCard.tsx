@@ -1,8 +1,11 @@
 import React from 'react';
 import { useWaveChord } from '../context/WaveChordContext';
 import type { Track } from '../types/music';
+// Use unified getBestArtworkUrl helper instead of raw track.artwork
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../lib/audioMetadataExport';
 import { Artwork } from './Artwork';
 import { AppIcon } from './AppIcon';
+import { AutoMarqueeText } from './AutoMarqueeText';
 
 interface TrackCardProps {
   track: Track;
@@ -30,7 +33,8 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({ track, contextQ
           aria-label={isCurrent && isPlaying ? `Pause ${track.title}` : `Play ${track.title}`}
         >
           <Artwork
-            src={track.artwork}
+            src={getBestArtworkUrl(track)}
+            fallbackUrls={getBestArtworkCandidates(track)}
             alt={track.title}
             className="w-full h-full group-hover:scale-[1.035] transition-transform duration-300"
             rounded="rounded-[16px]"
@@ -58,13 +62,19 @@ export const TrackCard: React.FC<TrackCardProps> = React.memo(({ track, contextQ
 
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1 cursor-pointer" onClick={handleClick}>
-          <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 truncate">
-            {track.title}
-          </p>
-          <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
-            {track.artist}
-            {track.capabilities.isPreviewOnly ? ' · 30s Preview' : ''}
-          </p>
+          <AutoMarqueeText
+            as="p"
+            text={track.title}
+            resetKey={track.id}
+            className="text-sm font-semibold text-zinc-900 dark:text-zinc-100"
+          />
+          <AutoMarqueeText
+            as="p"
+            text={`${track.artist}${track.capabilities.isPreviewOnly ? ' · 30s Preview' : ''}`}
+            resetKey={`${track.id}_artist`}
+            containerClassName="mt-0.5"
+            className="text-xs text-zinc-500 dark:text-zinc-400"
+          />
         </div>
 
         <button

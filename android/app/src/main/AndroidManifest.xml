@@ -7,19 +7,24 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <!-- Scoped audio permissions across Android versions -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
 
     <application
         android:name=".WaveChordApp"
         android:allowBackup="false"
-        android:icon="@drawable/ic_wavechord_logo"
+        android:icon="@mipmap/ic_launcher_wc_01"
         android:label="@string/app_name"
-        android:roundIcon="@drawable/ic_wavechord_logo"
+        android:roundIcon="@mipmap/ic_launcher_wc_01_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.WaveChord"
         android:usesCleartextTraffic="false">
@@ -28,11 +33,8 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -47,6 +49,195 @@
                     android:scheme="wavechord" />
             </intent-filter>
         </activity>
+
+        <!-- Default launcher entry: uses Crimson Classic adaptive icon until user switches to another alias -->
+        <activity-alias
+            android:name=".launcher.DefaultLauncherAlias"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_01"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_01_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- 12 dynamic custom launcher icon aliases toggled exclusively via WaveChordAppIconPlugin -->
+        <activity-alias
+            android:name=".launcher.Icon01CrimsonClassicAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_01"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_01_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon02CrimsonGlowAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_02"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_02_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon03SilverClassicAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_03"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_03_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon04FrostedGlassAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_04"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_04_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon05ObsidianPinkAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_05"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_05_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon06ObsidianGlowAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_06"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_06_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon07RubyGlassAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_07"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_07_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon08MatteGraphiteAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_08"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_08_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon09LiquidOnyxAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_09"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_09_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon10GlossyRoseAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_10"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_10_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon11PureWhiteAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_11"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_11_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".launcher.Icon12PearlSatinAlias"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_wc_12"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_wc_12_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity
+            android:name=".presentation.WaveChordComposeActivity"
+            android:exported="false"
+            android:launchMode="singleTop" />
 
         <service
             android:name=".playback.WaveChordMediaService"
@@ -66,6 +257,55 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!-- Widget 1: Vinyl Record -->
+        <receiver
+            android:name=".widgets.WaveChordVinylWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_vinyl_info" />
+        </receiver>
+
+        <!-- Widget 2: Full Music Player -->
+        <receiver
+            android:name=".widgets.WaveChordFullPlayerWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_full_player_info" />
+        </receiver>
+
+        <!-- Widget 3: Liquid Glass Player -->
+        <receiver
+            android:name=".widgets.WaveChordLiquidGlassWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_liquid_glass_info" />
+        </receiver>
+
+        <!-- Widget 4: Full-Artwork Player -->
+        <receiver
+            android:name=".widgets.WaveChordFullArtworkWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_full_artwork_info" />
+        </receiver>
+
     </application>
 
 </manifest>

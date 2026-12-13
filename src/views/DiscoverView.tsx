@@ -171,7 +171,7 @@ export const DiscoverView: React.FC = () => {
       </button>
 
       {/* Main Explore Container (16px mobile horizontal padding) */}
-      <div className="w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10">
+      <div className="w-full max-w-[1360px] mx-auto px-5 sm:px-7 lg:px-10">
         {/* Scrollable Bold Explore Heading */}
         <header
           className="pb-4 pr-14"

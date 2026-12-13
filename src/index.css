@@ -174,6 +174,14 @@ html.amoled {
   color: var(--wc-accent-text, var(--wc-accent));
 }
 
+.wc-accent-bg {
+  background-color: var(--wc-accent);
+}
+
+.wc-accent-range {
+  accent-color: var(--wc-accent);
+}
+
 /* Preset fallback defaults before JS hydrates inline style variables */
 [data-glass="subtle"] {
   --wc-lg-light-fill: 0.80;
@@ -510,19 +518,58 @@ input[type="range"].wc-slider-thumbless::-moz-range-thumb {
   text-wrap: nowrap !important;
 }
 
+.wc-single-line-ellipsis {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap !important;
+  text-wrap: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.wc-two-line-clamp {
+  display: -webkit-box !important;
+  -webkit-box-orient: vertical !important;
+  -webkit-line-clamp: 2 !important;
+  line-clamp: 2 !important;
+  max-width: 100%;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  white-space: normal !important;
+  text-wrap: wrap !important;
+  overflow-wrap: anywhere;
+}
+
 .wc-marquee-edge-mask {
   -webkit-mask-image: linear-gradient(
     to right,
-    transparent 0%,
-    #000000 10px,
-    #000000 calc(100% - 16px),
+    rgba(0, 0, 0, 0.85) 0%,
+    #000000 4px,
+    #000000 calc(100% - 14px),
     transparent 100%
   );
   mask-image: linear-gradient(
     to right,
-    transparent 0%,
-    #000000 10px,
-    #000000 calc(100% - 16px),
+    rgba(0, 0, 0, 0.85) 0%,
+    #000000 4px,
+    #000000 calc(100% - 14px),
+    transparent 100%
+  );
+}
+
+.wc-marquee-soft-edges {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0px,
+    #000000 8px,
+    #000000 calc(100% - 8px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0px,
+    #000000 8px,
+    #000000 calc(100% - 8px),
     transparent 100%
   );
 }
@@ -1550,10 +1597,15 @@ html.amoled .wc-glass-group {
 }
 
 .wc-glass-switch[data-checked="true"] {
-  background: linear-gradient(180deg, #27e36b 0%, #16b850 100%);
+  background-color: var(--wc-accent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--wc-accent) 84%, #ffffff) 0%,
+    var(--wc-accent) 100%
+  );
   border-color: rgba(255, 255, 255, 0.28);
   box-shadow:
-    0 3px 12px -3px rgba(30, 215, 96, 0.45),
+    0 3px 12px -3px color-mix(in srgb, var(--wc-accent) 45%, transparent),
     inset 0 1px 1px rgba(255, 255, 255, 0.48);
 }
 
@@ -2179,5 +2231,307 @@ html.amoled .wc-dock-scrim {
   0%, 100% { height: 7px; }
   50% { height: 15px; }
   80% { height: 4px; }
+}
+/* ==========================================================================
+   WaveChord BitChord Appearance Modifier Rules
+   ========================================================================== */
+
+/* 1. Typography: Default (Apple Music weights) vs Legacy (original heavy weights) */
+html[data-font="legacy"],
+.wc-font-legacy {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", sans-serif;
+  letter-spacing: -0.035em !important;
+}
+
+html[data-font="legacy"] h1,
+html[data-font="legacy"] h2,
+html[data-font="legacy"] h3,
+.wc-font-legacy h1,
+.wc-font-legacy h2,
+.wc-font-legacy h3 {
+  font-weight: 800 !important;
+  letter-spacing: -0.045em !important;
+}
+
+/* 2. Reduce animation: freezes player drifting gradient and animated backdrops */
+html.wc-reduce-animation *,
+html[data-reduce-animation="true"] * {
+  animation-play-state: paused !important;
+}
+
+html.wc-reduce-animation .wc-gradient-drift,
+html[data-reduce-animation="true"] .wc-gradient-drift {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* 3. Reduce dynamic blur: swaps frosted glass for solid fills across the app */
+html.wc-reduce-dynamic-blur .wc-liquid-glass,
+html.wc-reduce-dynamic-blur .wc-glass-panel,
+html.wc-reduce-dynamic-blur .wc-glass-card,
+html.wc-reduce-dynamic-blur .wc-glass-group,
+html.wc-reduce-dynamic-blur .backdrop-blur-md,
+html.wc-reduce-dynamic-blur .backdrop-blur-lg,
+html.wc-reduce-dynamic-blur .backdrop-blur-xl,
+html.wc-reduce-dynamic-blur .backdrop-blur-2xl,
+html[data-reduce-dynamic-blur="true"] .wc-liquid-glass,
+html[data-reduce-dynamic-blur="true"] .wc-glass-panel,
+html[data-reduce-dynamic-blur="true"] .wc-glass-card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background-color: #121215 !important;
+}
+
+html:not(.dark).wc-reduce-dynamic-blur .wc-liquid-glass,
+html:not(.dark).wc-reduce-dynamic-blur .wc-glass-panel,
+html:not(.dark).wc-reduce-dynamic-blur .wc-glass-card,
+html:not(.dark).wc-reduce-dynamic-blur .wc-glass-group {
+  background-color: #f4f4f7 !important;
+}
+
+/* 4. Disable blend effects: plain white icons, text, and menus instead of artwork tinting */
+html.wc-disable-blend *,
+html[data-disable-blend="true"] * {
+  mix-blend-mode: normal !important;
+}
+
+html.wc-disable-blend .wc-artwork-tinted,
+html.wc-disable-blend .wc-tint-art,
+html[data-disable-blend="true"] .wc-artwork-tinted {
+  color: #ffffff !important;
+  filter: none !important;
+}
+
+/* 5. Liquid Glass disabled fallback */
+html.wc-no-liquid-glass .wc-liquid-glass,
+html.wc-no-liquid-glass .wc-liquid-refract-pill {
+  filter: none !important;
+}
+
+/* 6. Better Performance for Glass */
+html.wc-perf-glass .wc-liquid-glass,
+html.wc-perf-glass .wc-liquid-nav-dock {
+  filter: none !important;
+  backdrop-filter: blur(10px) !important;
+  -webkit-backdrop-filter: blur(10px) !important;
+}
+
+/* 7. Progressive blur mask */
+html.wc-progressive-blur .wc-liquid-nav-dock {
+  mask-image: linear-gradient(to top, black 20%, rgba(0, 0, 0, 0.95) 70%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, black 20%, rgba(0, 0, 0, 0.95) 70%, transparent 100%);
+}
+
+/* ==========================================================================
+   Now Playing Screen: Per-Song Theme Variables, Glass Blend Panel & Crossfade
+   ========================================================================== */
+
+/* Typed CSS variables so --theme-1 and --theme-2 smoothly glide over 700ms */
+@property --theme-1 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgb(24, 28, 38);
+}
+
+@property --theme-2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: rgb(148, 163, 184);
+}
+
+@property --theme-1-r {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 24;
+}
+
+@property --theme-1-g {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 28;
+}
+
+@property --theme-1-b {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 38;
+}
+
+@property --theme-2-r {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 148;
+}
+
+@property --theme-2-g {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 163;
+}
+
+@property --theme-2-b {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 184;
+}
+
+/* Smooth 700ms theme glide synchronized with the cover crossfade */
+.wc-np-themed {
+  background-color: var(--theme-1);
+  transition:
+    --theme-1 700ms ease-out,
+    --theme-2 700ms ease-out,
+    --theme-1-r 700ms ease-out,
+    --theme-1-g 700ms ease-out,
+    --theme-1-b 700ms ease-out,
+    --theme-2-r 700ms ease-out,
+    --theme-2-g 700ms ease-out,
+    --theme-2-b 700ms ease-out,
+    background-color 700ms ease-out;
+}
+
+/* Subtle themed ambient wash tying the full-screen cover to the song palette */
+.wc-np-bg-wash {
+  background:
+    radial-gradient(
+      90% 42% at 50% 0%,
+      rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.28) 0%,
+      transparent 70%
+    ),
+    radial-gradient(
+      85% 55% at 50% 100%,
+      rgba(var(--theme-2-r), var(--theme-2-g), var(--theme-2-b), 0.16) 0%,
+      transparent 72%
+    );
+}
+
+/* Remove straight seam: keep feathered mask, eliminate borders/shadows, and overlap cover by 2px */
+.wc-np-glass-backdrop {
+  margin-top: -2px;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.55) 35%,
+    rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.85) 100%
+  );
+  -webkit-mask-image: linear-gradient(to bottom, transparent, black 30%);
+  mask-image: linear-gradient(to bottom, transparent, black 30%);
+}
+
+@supports (color: color-mix(in srgb, red 50%, transparent)) {
+  .wc-np-glass-backdrop {
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      color-mix(in srgb, var(--theme-1) 55%, transparent) 35%,
+      color-mix(in srgb, var(--theme-1) 85%, transparent) 100%
+    );
+  }
+}
+
+/* Desktop floating glass blend panel sharing the exact same per-song colour tokens */
+.wc-np-glass-card {
+  backdrop-filter: blur(28px) saturate(1.6);
+  -webkit-backdrop-filter: blur(28px) saturate(1.6);
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.42) 0%,
+    rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.72) 55%,
+    rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.86) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 24px 56px -14px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 24px 36px -22px rgba(255, 255, 255, 0.12);
+}
+
+/* Themed glass icon button with soft accent glow */
+.wc-np-glass-btn {
+  background: rgba(var(--theme-1-r), var(--theme-1-g), var(--theme-1-b), 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  backdrop-filter: blur(16px) saturate(1.5);
+  -webkit-backdrop-filter: blur(16px) saturate(1.5);
+  box-shadow:
+    0 6px 18px -6px rgba(var(--theme-2-r), var(--theme-2-g), var(--theme-2-b), 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+/* Soft themed glow for transport controls */
+.wc-np-btn-glow {
+  filter: drop-shadow(
+    0 0 14px rgba(var(--theme-2-r), var(--theme-2-g), var(--theme-2-b), 0.48)
+  );
+}
+
+/* Soft drop shadow for track title and artist over the glass blend */
+.wc-np-text-shadow {
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.52), 0 1px 3px rgba(0, 0, 0, 0.38);
+}
+
+/* Opacity-only transitions for sharp artwork layer (no filter, blur, or scale) */
+@keyframes wc-np-sharp-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes wc-np-sharp-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.wc-np-sharp-in {
+  animation: wc-np-sharp-in 700ms ease-out both;
+}
+
+.wc-np-sharp-out {
+  animation: wc-np-sharp-out 700ms ease-out forwards;
+}
+
+/* Incoming blurred backdrop layer: crossfade over 700ms ease-out */
+@keyframes wc-np-cover-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Outgoing blurred backdrop layer: simultaneous fade out over 700ms ease-out */
+@keyframes wc-np-cover-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.wc-np-cover-in {
+  animation: wc-np-cover-in 700ms ease-out both;
+}
+
+.wc-np-cover-out {
+  animation: wc-np-cover-out 700ms ease-out forwards;
+}
+
+/* Scoped typography strictly for WaveChord Replay Stories */
+.wc-replay-font,
+.wc-replay-font .font-display {
+  font-family: "Figtree", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
 }
 

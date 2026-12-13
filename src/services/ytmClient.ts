@@ -423,6 +423,13 @@ export interface ResolvedYtmStreamResult {
   mimeType?: string;
   clientUsed?: string;
   deciphered?: boolean;
+  timing?: {
+    sessionLookupMs: number;
+    sessionCacheStatus: string;
+    streamResolveMs: number;
+    cacheHit: boolean;
+    clientResolveMs?: number;
+  };
   error?: string;
 }
 
@@ -434,6 +441,7 @@ export async function resolveYtmAudioStreamUrl(
   if (!cleanVideoId) {
     return { ok: false, error: 'Missing YouTube video ID.' };
   }
+  const clientStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   try {
     const res = await ytmBackendFetch(
       `/api/ytm/resolve/${encodeURIComponent(cleanVideoId)}`,
@@ -447,18 +455,45 @@ export async function resolveYtmAudioStreamUrl(
         error: data?.error || `Unable to resolve YouTube Music audio stream (HTTP ${res.status}).`,
       };
     }
-    return {
+    const clientResolveMs = Number(
+      ((typeof performance !== 'undefined' ? performance.now() : Date.now()) - clientStartMs).toFixed(2)
+    );
+    const serverTiming = data.timing && typeof data.timing === 'object' ? data.timing : null;
+    if (serverTiming) {
+      console.log('[PlaybackTiming] Session lookup:', {
+        videoId: cleanVideoId,
+        cacheStatus: serverTiming.sessionCacheStatus,
+        sessionLookupMs: serverTiming.sessionLookupMs,
+      });
+    }
+    const result: ResolvedYtmStreamResult = {
       ok: true,
       url: buildYtmApiUrl(String(data.url)),
       codec: data.codec === 'AAC' ? 'AAC' : 'OPUS',
       container: data.container === 'MP4' ? 'MP4' : 'WEBM',
-      bitrateKbps: Number(data.bitrateKbps) || 160,
+      bitrateKbps: Number(data.bitrateKbps) || 128,
       sampleRateHz: Number(data.sampleRateHz) || 48000,
       channels: Number(data.channels) || 2,
       mimeType: data.mimeType || 'audio/webm',
       clientUsed: data.clientUsed,
       deciphered: Boolean(data.deciphered),
+      timing: serverTiming
+        ? {
+            sessionLookupMs: Number(serverTiming.sessionLookupMs) || 0,
+            sessionCacheStatus: String(serverTiming.sessionCacheStatus || 'unknown'),
+            streamResolveMs: Number(serverTiming.streamResolveMs) || 0,
+            cacheHit: Boolean(serverTiming.cacheHit),
+            clientResolveMs,
+          }
+        : {
+            sessionLookupMs: 0,
+            sessionCacheStatus: 'unknown',
+            streamResolveMs: clientResolveMs,
+            cacheHit: false,
+            clientResolveMs,
+          },
     };
+    return result;
   } catch (err: any) {
     if (isAbortError(err)) {
       throw err;

@@ -13,9 +13,12 @@ import { searchYtmSongsOnDevice } from '../services/ytmClient';
 import type { SearchPlaylistSummary, SearchResponsePayload, Track } from '../types/music';
 import { AppIcon } from '../components/AppIcon';
 import { Artwork } from '../components/Artwork';
+import { AutoMarqueeText } from '../components/AutoMarqueeText';
 import { PlaylistArtworkCollage } from '../components/playlist/PlaylistArtworkCollage';
 import { PlaylistInteractiveCard } from '../components/playlist/PlaylistInteractiveCard';
 import { TrackRow } from '../components/TrackRow';
+import { WAVECHORD_AI_LOGO } from '../lib/homeHeader';
+import { triggerHaptic } from '../lib/haptics';
 
 type SearchScope = 'catalog' | 'library' | 'sources';
 
@@ -84,6 +87,7 @@ export const SearchView: React.FC = () => {
     navigateToAlbum,
     playTrack,
     pushToast,
+    openAiOverlay,
   } = useWaveChord();
 
   const [scope, setScope] = useState<SearchScope>('catalog');
@@ -281,8 +285,8 @@ export const SearchView: React.FC = () => {
     <div className="space-y-4 wc-dock-clearance pb-28 pt-2 px-4 max-w-4xl mx-auto w-full wc-canvas-bg text-zinc-950 dark:text-white min-h-screen">
       {/* Top Search Bar + Profile Ring */}
       <div className="flex items-center gap-3">
-        <div className="relative flex-1">
-          <AppIcon name="search" className="w-4 h-4 text-zinc-500 dark:text-zinc-400 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="relative flex-1 min-w-0 h-12 rounded-full wc-glass-input flex items-center pl-4 pr-1 gap-1.5">
+          <AppIcon name="search" className="w-4 h-4 text-zinc-500 dark:text-zinc-400 shrink-0 pointer-events-none" />
           <input
             ref={inputRef}
             type="text"
@@ -300,11 +304,13 @@ export const SearchView: React.FC = () => {
             }}
             placeholder="Artists, Songs, Lyrics and More"
             aria-label="Artists, Songs, Lyrics and More"
-            className="w-full h-12 rounded-full wc-glass-input pl-11 pr-11 text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
+            className="flex-1 min-w-0 h-full bg-transparent border-0 outline-none text-[15px] text-zinc-950 dark:text-white placeholder:text-zinc-500 dark:placeholder:text-zinc-400"
             autoFocus
           />
           {loading ? (
-            <Loader2 className="w-4 h-4 text-zinc-500 dark:text-zinc-300 animate-spin absolute right-4 top-1/2 -translate-y-1/2" />
+            <span className="w-8 h-8 flex items-center justify-center shrink-0">
+              <Loader2 className="w-4 h-4 text-zinc-500 dark:text-zinc-300 animate-spin" />
+            </span>
           ) : (
             query && (
               <button
@@ -315,12 +321,30 @@ export const SearchView: React.FC = () => {
                   setPage(1);
                 }}
                 aria-label="Clear search"
-                className="p-1.5 rounded-full text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white absolute right-3 top-1/2 -translate-y-1/2 transition-colors"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white transition-colors shrink-0"
               >
                 <AppIcon name="close" className="w-4 h-4" />
               </button>
             )
           )}
+          <button
+            type="button"
+            onClick={() => {
+              triggerHaptic('selection');
+              inputRef.current?.blur();
+              openAiOverlay();
+            }}
+            aria-label="Open WaveChord AI"
+            title="WaveChord AI"
+            className="w-11 h-11 rounded-full flex items-center justify-center shrink-0 active:scale-90 transition-transform hover:bg-black/[0.05] dark:hover:bg-white/[0.08] cursor-pointer"
+          >
+            <img
+              src={WAVECHORD_AI_LOGO}
+              alt="WaveChord AI"
+              className="w-[26px] h-[24px] object-contain select-none pointer-events-none brightness-0 opacity-85 dark:[filter:none] dark:opacity-95"
+              draggable={false}
+            />
+          </button>
         </div>
 
         <button
@@ -613,11 +637,21 @@ export const SearchView: React.FC = () => {
                         <div className="aspect-video w-full overflow-hidden">
                           <Artwork src={vid.artwork} alt={vid.title} className="w-full h-full" rounded="rounded-none" />
                         </div>
-                        <div className="p-3">
-                          <p className="text-sm font-semibold text-zinc-950 dark:text-white line-clamp-1">
-                            {vid.title}
-                          </p>
-                          <p className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5 truncate">{vid.artist}</p>
+                        <div className="p-3 min-w-0">
+                          <AutoMarqueeText
+                            as="p"
+                            text={vid.title}
+                            resetKey={`search_vid_${vid.id}`}
+                            className="text-sm font-semibold text-zinc-950 dark:text-white"
+                            gapPx={28}
+                          />
+                          <AutoMarqueeText
+                            as="p"
+                            text={vid.artist}
+                            resetKey={`search_vid_art_${vid.id}`}
+                            className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5"
+                            gapPx={28}
+                          />
                         </div>
                       </button>
                     ))}
@@ -645,12 +679,19 @@ export const SearchView: React.FC = () => {
                           >
                             <Artwork src={artist.artwork} alt={artist.name} className="w-20 h-20" rounded="rounded-full" />
                           </button>
-                          <p
+                          <div
                             onClick={() => navigateToArtist({ name: artist.name, artwork: artist.artwork })}
-                            className="text-sm font-semibold text-zinc-950 dark:text-white truncate w-full cursor-pointer hover:underline"
+                            className="w-full min-w-0 cursor-pointer hover:underline"
                           >
-                            {artist.name}
-                          </p>
+                            <AutoMarqueeText
+                              as="p"
+                              text={artist.name}
+                              resetKey={`search_artist_${artist.id}`}
+                              align="center"
+                              className="text-sm font-semibold text-zinc-950 dark:text-white"
+                              gapPx={24}
+                            />
+                          </div>
                           <button
                             type="button"
                             onClick={() => toggleFavoriteArtist(artist)}
@@ -695,10 +736,20 @@ export const SearchView: React.FC = () => {
                               className="min-w-0 flex-1 cursor-pointer"
                               onClick={() => navigateToAlbum({ title: album.title, artist: album.artist, artwork: album.artwork })}
                             >
-                              <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
-                                {album.title}
-                              </p>
-                              <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate">{album.artist}</p>
+                              <AutoMarqueeText
+                                as="p"
+                                text={album.title}
+                                resetKey={`search_alb_${album.id}`}
+                                className="text-sm font-semibold text-zinc-950 dark:text-white"
+                                gapPx={24}
+                              />
+                              <AutoMarqueeText
+                                as="p"
+                                text={album.artist}
+                                resetKey={`search_alb_art_${album.id}`}
+                                className="text-xs text-zinc-600 dark:text-zinc-400"
+                                gapPx={24}
+                              />
                             </div>
                             <button
                               type="button"
@@ -748,12 +799,22 @@ export const SearchView: React.FC = () => {
                                 )}
                               </div>
                               <div className="min-w-0 w-full">
-                                <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">
-                                  {pl.title}
-                                </p>
-                                <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
-                                  {pl.subtitle}
-                                </p>
+                                <AutoMarqueeText
+                                  as="p"
+                                  text={pl.title}
+                                  resetKey={`search_pl_${pl.id}`}
+                                  className="text-sm font-semibold text-zinc-950 dark:text-white"
+                                  gapPx={24}
+                                />
+                                {pl.subtitle && (
+                                  <AutoMarqueeText
+                                    as="p"
+                                    text={pl.subtitle}
+                                    resetKey={`search_pl_sub_${pl.id}`}
+                                    className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5"
+                                    gapPx={24}
+                                  />
+                                )}
                               </div>
                             </button>
                           );
@@ -806,7 +867,13 @@ export const SearchView: React.FC = () => {
                         className="w-full aspect-square shadow-none"
                         roundedClass="rounded-xl"
                       />
-                      <p className="text-sm font-semibold text-zinc-950 dark:text-white truncate">{pl.name}</p>
+                      <AutoMarqueeText
+                        as="p"
+                        text={pl.name}
+                        resetKey={`search_lib_pl_${pl.id}`}
+                        className="text-sm font-semibold text-zinc-950 dark:text-white"
+                        gapPx={24}
+                      />
                       <p className="text-xs text-zinc-600 dark:text-zinc-400 tabular-nums">
                         {displayCount} {displayCount === 1 ? 'track' : 'tracks'}
                       </p>

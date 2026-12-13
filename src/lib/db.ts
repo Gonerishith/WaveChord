@@ -17,6 +17,14 @@ import type {
 } from '../types/music';
 import { DEFAULT_LYRICS_PROVIDER_ORDER, normalizeLyricsProviderOrder } from './lyricsProviders';
 import { DEFAULT_AUDIO_SOURCE_ORDER } from './audioSources';
+import { clampBandDb, EQ_PRESETS, migrateLegacyEqBands } from './audioPresets';
+import {
+  DEFAULT_SONG_CACHE_LIMIT_BYTES,
+  normalizeSongCacheLimitBytes,
+} from './mediaCache';
+import { isValidAccentKey, normalizeAccentKey, readPersistedAccentKey } from './accentColors';
+// Preserve extracted videoId on playlist tracks when loading or persisting playlists
+import { ensureTrackPreservesVideoId } from './audioMetadataExport';
 
 export interface StoredAudioFile {
   id: string;
@@ -64,10 +72,20 @@ export interface PersistedQueueState {
   autoplay?: boolean;
 }
 
+export interface DailyListeningBucket {
+  dateKey: string;
+  totalActiveSeconds: number;
+  countedPlays: number;
+  trackStats: Record<string, { track: Track; plays: number; activeSeconds: number }>;
+  hourlySeconds?: Record<string, number>;
+}
+
 export interface ListeningStats {
   totalActiveSeconds: number;
   countedPlays: number;
   trackStats: Record<string, { track: Track; plays: number; activeSeconds: number }>;
+  dailyStats?: Record<string, DailyListeningBucket>;
+  hourlySeconds?: Record<string, number>;
 }
 
 interface ScopedAudioFileRecord extends StoredAudioFile {
@@ -337,7 +355,7 @@ export const ACCOUNT_SCOPED_PREF_KEYS: ReadonlyArray<keyof UserPreferences> = [
 const ACCOUNT_SCOPED_PREF_SET = new Set<string>(ACCOUNT_SCOPED_PREF_KEYS);
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
-  theme: 'dark',
+  theme: 'system',
   accentColor: 'amber',
   glassIntensity: 'rich',
   glassIntensityLevel: 88,
@@ -349,9 +367,26 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   preferredLanguages: ['Telugu', 'Hindi', 'English', 'Tamil'],
   explicitFilter: false,
   eqEnabled: false,
+  eqMode: 'manual',
   eqPreset: 'Flat',
-  eqBands: [0, 0, 0, 0, 0],
+  eqBands: [0, 0, 0, 0, 0, 0, 0],
+  dynamicToneWarmth: 0,
+  dynamicToneMidrange: 0,
+  dynamicToneSpread: 'broad',
+  stereoBalance: 0,
   bassBoost: 0,
+  outputPrecision: 'float32',
+  preferUsbDac: true,
+  bitPerfectMode: 'off',
+  loudnessNormalization: true,
+  disableNormalizationOnSpeaker: true,
+  automixEnabled: false,
+  artTransitionEnabled: true,
+  miniPlayerArtTransitionEnabled: false,
+  automixPerformance: 'balanced',
+  skipSilenceEnabled: false,
+  fadeOutBeforePausing: true,
+  spatialAudioEnabled: false,
   cloudSyncEnabled: true,
   reduceMotion: false,
   lyricsOffsetMs: 0,
@@ -379,6 +414,44 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   downloadLikedSongs: true,
   showYtmHistoryInRecent: false,
   showYtmLikedSongs: false,
+  preferMusicOnlyVersion: true,
+  hideRecents: false,
+  hideVideosFromHome: false,
+  hideTopPicksForYou: false,
+  hideFindYourMood: false,
+  squareVideoThumbnails: false,
+  fontStyle: 'default',
+  reduceAnimation: false,
+  reduceDynamicBlur: false,
+  disableBlendEffects: false,
+  liquidGlassEnabled: true,
+  betterPerformanceForGlass: false,
+  progressiveBlurEnabled: false,
+  fullScreenCoverArt: true,
+  fullScreenAlbumCover: false,
+  showTotalDuration: false,
+  playerTheme: 'default',
+  animatedCoverArt: false,
+  artistSignaturesEnabled: true,
+  artistSignatureApiUrl: 'https://artistsignature.velixir.run',
+  blurUnfocusedLyrics: true,
+  prioritizeSyllableLyrics: true,
+  translationLanguage: 'en',
+  highPerformanceMode: false,
+  showCachedSongsFolder: false,
+  songCacheLimitBytes: DEFAULT_SONG_CACHE_LIMIT_BYTES,
+  playNextOnSwipe: true,
+  dontRepeatSessionSongs: true,
+  stopMusicOnCloseRecents: false,
+  hideVolumeBar: false,
+  showListenTogetherButton: false,
+  hideStatusBarInPlayer: true,
+  showQueueHistory: true,
+  hideSongStatus: false,
+  smartAudioAlignment: true,
+  bestPartButton: true,
+  showStatsForNerds: true,
+  appIcon: 'Default',
 };
 
 export function stripAccountScopedPreferences(prefs: UserPreferences): UserPreferences {
@@ -393,13 +466,26 @@ export function stripAccountScopedPreferences(prefs: UserPreferences): UserPrefe
   return next as unknown as UserPreferences;
 }
 
-function normalizePreferencesShape(raw: Partial<UserPreferences>): UserPreferences {
+export function normalizePreferencesShape(raw: Partial<UserPreferences>): UserPreferences {
   const merged = { ...DEFAULT_PREFERENCES, ...raw };
   if (!['light', 'dark', 'system', 'amoled'].includes(String(merged.theme))) {
     merged.theme = DEFAULT_PREFERENCES.theme;
   }
+  merged.accentColor = normalizeAccentKey(merged.accentColor, DEFAULT_PREFERENCES.accentColor);
   if (!['subtle', 'balanced', 'rich'].includes(String(merged.glassIntensity))) {
     merged.glassIntensity = DEFAULT_PREFERENCES.glassIntensity;
+  }
+  if (!['default', 'legacy'].includes(String(merged.fontStyle))) {
+    merged.fontStyle = 'default';
+  }
+  if (!['default', 'legacy', 'simple'].includes(String(merged.playerTheme))) {
+    merged.playerTheme = 'default';
+  }
+  if (!merged.translationLanguage || typeof merged.translationLanguage !== 'string') {
+    merged.translationLanguage = 'en';
+  }
+  if (raw.artistSignatureApiUrl !== undefined) {
+    merged.artistSignatureApiUrl = String(raw.artistSignatureApiUrl);
   }
   if (typeof raw.glassIntensityLevel === 'number' && Number.isFinite(raw.glassIntensityLevel)) {
     merged.glassIntensityLevel = Math.max(0, Math.min(100, Math.round(raw.glassIntensityLevel)));
@@ -459,19 +545,169 @@ function normalizePreferencesShape(raw: Partial<UserPreferences>): UserPreferenc
   const rawTol = Number(merged.trackLengthToleranceSec);
   merged.trackLengthToleranceSec =
     Number.isFinite(rawTol) && rawTol >= 1 && rawTol <= 15 ? Math.round(rawTol) : 5;
+
+  // Migrate legacy 5-band EQ to 7-band EQ and normalize new playback/DSP preferences
+  merged.eqBands = migrateLegacyEqBands(raw.eqBands ?? merged.eqBands);
+  if (typeof merged.eqPreset === 'string' && merged.eqPreset in EQ_PRESETS) {
+    // Keep named preset consistent
+  } else if (merged.eqPreset === 'Bass Rich') {
+    merged.eqPreset = 'Bass boost';
+  } else if (merged.eqPreset === 'Vocal Clarity') {
+    merged.eqPreset = 'Vocal';
+  } else if (!merged.eqPreset) {
+    merged.eqPreset = 'Flat';
+  }
+  merged.eqBands = merged.eqBands.map(clampBandDb);
+  merged.eqMode = merged.eqMode === 'dynamic' ? 'dynamic' : 'manual';
+  merged.dynamicToneWarmth = Math.max(-10, Math.min(10, Math.round(Number(merged.dynamicToneWarmth) || 0)));
+  merged.dynamicToneMidrange = Math.max(-10, Math.min(10, Math.round(Number(merged.dynamicToneMidrange) || 0)));
+  merged.dynamicToneSpread = merged.dynamicToneSpread === 'focused' ? 'focused' : 'broad';
+  const rawBal = Number(merged.stereoBalance);
+  merged.stereoBalance = Number.isFinite(rawBal) ? Math.max(-1, Math.min(1, Math.round(rawBal * 100) / 100)) : 0;
+  merged.outputPrecision = merged.outputPrecision === 'pcm16' ? 'pcm16' : 'float32';
+  merged.bitPerfectMode = ['off', 'usb_direct', 'aaudio_exclusive', 'android14_usb'].includes(
+    String(merged.bitPerfectMode)
+  )
+    ? merged.bitPerfectMode
+    : 'off';
+  merged.automixPerformance = ['efficient', 'balanced', 'performance'].includes(
+    String(merged.automixPerformance)
+  )
+    ? merged.automixPerformance
+    : 'balanced';
+  merged.preferUsbDac = merged.preferUsbDac !== false;
+  merged.loudnessNormalization = merged.loudnessNormalization !== false;
+  merged.disableNormalizationOnSpeaker = merged.disableNormalizationOnSpeaker !== false;
+  merged.automixEnabled = Boolean(merged.automixEnabled);
+  merged.artTransitionEnabled = merged.artTransitionEnabled !== false;
+  merged.miniPlayerArtTransitionEnabled = Boolean(merged.miniPlayerArtTransitionEnabled);
+  merged.skipSilenceEnabled =
+    merged.bitPerfectMode === 'off' ? Boolean(merged.skipSilenceEnabled) : false;
+  merged.fadeOutBeforePausing = merged.fadeOutBeforePausing !== false;
+  merged.spatialAudioEnabled = Boolean(merged.spatialAudioEnabled);
+  merged.preferMusicOnlyVersion = merged.preferMusicOnlyVersion !== false;
+  merged.hideRecents = Boolean(merged.hideRecents);
+  merged.hideVideosFromHome = Boolean(merged.hideVideosFromHome);
+  merged.hideTopPicksForYou = Boolean(merged.hideTopPicksForYou);
+  merged.hideFindYourMood = Boolean(merged.hideFindYourMood);
+  merged.squareVideoThumbnails = Boolean(merged.squareVideoThumbnails);
+  merged.highPerformanceMode = Boolean(merged.highPerformanceMode);
+  merged.showCachedSongsFolder = Boolean(merged.showCachedSongsFolder);
+  merged.songCacheLimitBytes = normalizeSongCacheLimitBytes(merged.songCacheLimitBytes);
+
   delete (merged as Record<string, unknown>).listenBrainzToken;
   return merged;
 }
 
+export const PLAYBACK_STORAGE_KEY = 'wc_playback_settings_v1';
+
+const PLAYBACK_PREF_KEYS: ReadonlyArray<keyof UserPreferences> = [
+  'audioQuality',
+  'wifiAudioQuality',
+  'mobileAudioQuality',
+  'directSourceStream',
+  'outputPrecision',
+  'preferUsbDac',
+  'bitPerfectMode',
+  'loudnessNormalization',
+  'disableNormalizationOnSpeaker',
+  'automixEnabled',
+  'artTransitionEnabled',
+  'miniPlayerArtTransitionEnabled',
+  'automixPerformance',
+  'skipSilenceEnabled',
+  'fadeOutBeforePausing',
+  'spatialAudioEnabled',
+  'preferMusicOnlyVersion',
+  'hideRecents',
+  'hideVideosFromHome',
+  'hideTopPicksForYou',
+  'hideFindYourMood',
+  'squareVideoThumbnails',
+  'fontStyle',
+  'reduceAnimation',
+  'reduceDynamicBlur',
+  'disableBlendEffects',
+  'liquidGlassEnabled',
+  'betterPerformanceForGlass',
+  'progressiveBlurEnabled',
+  'fullScreenCoverArt',
+  'fullScreenAlbumCover',
+  'showTotalDuration',
+  'playerTheme',
+  'animatedCoverArt',
+  'artistSignaturesEnabled',
+  'artistSignatureApiUrl',
+  'blurUnfocusedLyrics',
+  'prioritizeSyllableLyrics',
+  'translationLanguage',
+  'highPerformanceMode',
+  'eqEnabled',
+  'eqMode',
+  'eqPreset',
+  'eqBands',
+  'dynamicToneWarmth',
+  'dynamicToneMidrange',
+  'dynamicToneSpread',
+  'stereoBalance',
+  'bassBoost',
+  'crossfadeSeconds',
+  'gaplessPlayback',
+  'autoplay',
+  'showCachedSongsFolder',
+  'songCacheLimitBytes',
+];
+
+export function readPlaybackSettingsFromLocalStorage(): Partial<UserPreferences> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(PLAYBACK_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const patch: Record<string, unknown> = {};
+    for (const key of PLAYBACK_PREF_KEYS) {
+      if (key in parsed) {
+        patch[key] = parsed[key];
+      }
+    }
+    return patch as Partial<UserPreferences>;
+  } catch {
+    return {};
+  }
+}
+
+export function writePlaybackSettingsToLocalStorage(prefs: Partial<UserPreferences>): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    const existing = readPlaybackSettingsFromLocalStorage() as Record<string, unknown>;
+    const payload: Record<string, unknown> = { ...existing };
+    for (const key of PLAYBACK_PREF_KEYS) {
+      if (key in prefs) {
+        payload[key] = (prefs as Record<string, unknown>)[key];
+      }
+    }
+    localStorage.setItem(PLAYBACK_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore localStorage quota / private mode failures
+  }
+}
+
 /**
  * Loads only device-shared preferences (theme, accent, EQ, audio quality, sources, etc.)
- * with account-specific fields cleanly stripped to defaults.
+ * with account-specific fields cleanly stripped to defaults, merging localStorage playback settings.
  */
 export async function loadDevicePreferences(): Promise<UserPreferences> {
+  const localPlayback = readPlaybackSettingsFromLocalStorage();
+  const persistedAccent = readPersistedAccentKey();
   const db = await getDb();
   const row = await db.get('kv', 'preferences');
   if (!row || typeof row.data !== 'object' || !row.data) {
-    return DEFAULT_PREFERENCES;
+    return normalizePreferencesShape({
+      ...DEFAULT_PREFERENCES,
+      ...(persistedAccent ? { accentColor: persistedAccent } : {}),
+      ...localPlayback,
+    });
   }
   const raw = { ...(row.data as Record<string, unknown>) };
   let hadLegacyToken = false;
@@ -485,10 +721,16 @@ export async function loadDevicePreferences(): Promise<UserPreferences> {
       deviceOnly[key] = value;
     }
   }
+  if (!isValidAccentKey(deviceOnly.accentColor) && persistedAccent) {
+    deviceOnly.accentColor = persistedAccent;
+  }
   if (hadLegacyToken) {
     await db.put('kv', { key: 'preferences', data: deviceOnly }).catch(() => {});
   }
-  return normalizePreferencesShape(deviceOnly as Partial<UserPreferences>);
+  return normalizePreferencesShape({
+    ...(deviceOnly as Partial<UserPreferences>),
+    ...localPlayback,
+  });
 }
 
 /**
@@ -521,6 +763,7 @@ export async function savePreferences(
   prefs: UserPreferences,
   ownerUid?: string | null
 ): Promise<void> {
+  writePlaybackSettingsToLocalStorage(prefs);
   const db = await getDb();
   const devicePart: Record<string, unknown> = {};
   const accountPart: Record<string, unknown> = {};
@@ -967,6 +1210,28 @@ export async function saveOfflineSubscribedPlaylistIds(
   });
 }
 
+export async function loadNativeLocalTracks(ownerUid?: string | null): Promise<Track[]> {
+  const safeUid = normalizeVerifiedUid(ownerUid);
+  if (!safeUid) return [];
+  const db = await getDb();
+  const row = await db.get('kv', makeScopedKvKey(safeUid, 'nativeLocalTracks'));
+  if (!row || !Array.isArray(row.data)) return [];
+  return (row.data as Track[]).filter((t) => Boolean(t && t.id && t.playbackRef));
+}
+
+export async function saveNativeLocalTracks(
+  tracks: Track[],
+  ownerUid?: string | null
+): Promise<void> {
+  const safeUid = normalizeVerifiedUid(ownerUid);
+  if (!safeUid) return;
+  const db = await getDb();
+  await db.put('kv', {
+    key: makeScopedKvKey(safeUid, 'nativeLocalTracks'),
+    data: tracks,
+  });
+}
+
 export async function getTrackLyricsSource(
   trackId: string,
   ownerUid?: string | null
@@ -1012,8 +1277,37 @@ function getLegacyScopedPlaylistsKvKey(safeUid: string): string {
   return `playlists_by_uid:${safeUid}`;
 }
 
+// Normalize playlist tracks on load/save so each song keeps its extracted videoId
+// and local playlist trackCount stays accurately synchronized with tracks.length
 function sortPlaylists(list: Playlist[]): Playlist[] {
-  return [...list].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return list
+    .map((pl) => {
+      const tracks = Array.isArray(pl.tracks) ? pl.tracks.map(ensureTrackPreservesVideoId) : [];
+      return {
+        ...pl,
+        tracks,
+        trackCount: tracks.length,
+      };
+    })
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+const playlistWriteQueues = new Map<string, Promise<void>>();
+
+function enqueuePlaylistWrite<T>(safeUid: string, task: () => Promise<T>): Promise<T> {
+  const prev = playlistWriteQueues.get(safeUid) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(task);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  playlistWriteQueues.set(safeUid, tail);
+  void tail.finally(() => {
+    if (playlistWriteQueues.get(safeUid) === tail) {
+      playlistWriteQueues.delete(safeUid);
+    }
+  });
+  return next;
 }
 
 async function readScopedPlaylists(ownerUid?: string | null): Promise<Playlist[]> {
@@ -1069,17 +1363,21 @@ export async function loadPlaylists(ownerUid?: string | null): Promise<Playlist[
   return readScopedPlaylists(ownerUid);
 }
 
+async function writeAllPlaylistsRaw(playlists: Playlist[], safeUid: string): Promise<void> {
+  const sorted = sortPlaylists(playlists);
+  await Preferences.set({
+    key: getPlaylistsPrefsV2Key(safeUid),
+    value: JSON.stringify(sorted),
+  });
+}
+
 export async function saveAllPlaylists(
   playlists: Playlist[],
   ownerUid?: string | null
 ): Promise<void> {
   const safeUid = normalizeVerifiedUid(ownerUid);
   if (!safeUid) return;
-  const sorted = sortPlaylists(playlists);
-  await Preferences.set({
-    key: getPlaylistsPrefsV2Key(safeUid),
-    value: JSON.stringify(sorted),
-  });
+  await enqueuePlaylistWrite(safeUid, () => writeAllPlaylistsRaw(playlists, safeUid));
 }
 
 export async function savePlaylist(
@@ -1088,9 +1386,11 @@ export async function savePlaylist(
 ): Promise<void> {
   const safeUid = normalizeVerifiedUid(ownerUid);
   if (!safeUid) return;
-  const current = await readScopedPlaylists(safeUid);
-  const next = sortPlaylists([playlist, ...current.filter((p) => p.id !== playlist.id)]);
-  await saveAllPlaylists(next, safeUid);
+  await enqueuePlaylistWrite(safeUid, async () => {
+    const current = await readScopedPlaylists(safeUid);
+    const next = sortPlaylists([playlist, ...current.filter((p) => p.id !== playlist.id)]);
+    await writeAllPlaylistsRaw(next, safeUid);
+  });
 }
 
 export async function deletePlaylistLocal(
@@ -1099,9 +1399,11 @@ export async function deletePlaylistLocal(
 ): Promise<void> {
   const safeUid = normalizeVerifiedUid(ownerUid);
   if (!safeUid) return;
-  const current = await readScopedPlaylists(safeUid);
-  const next = current.filter((p) => p.id !== id);
-  await saveAllPlaylists(next, safeUid);
+  await enqueuePlaylistWrite(safeUid, async () => {
+    const current = await readScopedPlaylists(safeUid);
+    const next = current.filter((p) => p.id !== id);
+    await writeAllPlaylistsRaw(next, safeUid);
+  });
 }
 
 // ============================================================================
@@ -1304,10 +1606,20 @@ export async function clearHistoryLocal(ownerUid?: string | null): Promise<void>
 // Listening Statistics (strictly UID-namespaced)
 // ============================================================================
 
+export function getLocalDateKey(timestampMs = Date.now()): string {
+  const d = new Date(timestampMs);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
 export const EMPTY_LISTENING_STATS: ListeningStats = {
   totalActiveSeconds: 0,
   countedPlays: 0,
   trackStats: {},
+  dailyStats: {},
+  hourlySeconds: {},
 };
 
 export async function loadListeningStats(ownerUid?: string | null): Promise<ListeningStats> {
@@ -1323,6 +1635,9 @@ export async function loadListeningStats(ownerUid?: string | null): Promise<List
     totalActiveSeconds: Math.max(0, Number(parsed.totalActiveSeconds) || 0),
     countedPlays: Math.max(0, Number(parsed.countedPlays) || 0),
     trackStats: parsed.trackStats && typeof parsed.trackStats === 'object' ? parsed.trackStats : {},
+    dailyStats: parsed.dailyStats && typeof parsed.dailyStats === 'object' ? parsed.dailyStats : {},
+    hourlySeconds:
+      parsed.hourlySeconds && typeof parsed.hourlySeconds === 'object' ? parsed.hourlySeconds : {},
   };
 }
 
@@ -1337,16 +1652,67 @@ export async function recordActivePlaybackDelta(
   const current = await loadListeningStats(safeUid);
   const safeDelta = Math.max(0, Math.min(30, deltaSeconds));
   const prevEntry = current.trackStats[track.id] || { track, plays: 0, activeSeconds: 0 };
+  const mergedTrack: Track = {
+    ...prevEntry.track,
+    ...track,
+    artwork: track.artwork || prevEntry.track?.artwork || '',
+    album: track.album || prevEntry.track?.album || '',
+    genre: track.genre || prevEntry.track?.genre,
+  };
+
+  const hourKey = String(new Date().getHours()).padStart(2, '0');
+  const todayKey = getLocalDateKey();
+  const cutoffKey = getLocalDateKey(Date.now() - 400 * 24 * 60 * 60 * 1000);
+  const existingDaily = current.dailyStats || {};
+  const nextDaily: Record<string, DailyListeningBucket> = {};
+  for (const [k, bucket] of Object.entries(existingDaily)) {
+    if (k >= cutoffKey && bucket && typeof bucket === 'object') {
+      nextDaily[k] = bucket;
+    }
+  }
+  const prevDay = nextDaily[todayKey] || {
+    dateKey: todayKey,
+    totalActiveSeconds: 0,
+    countedPlays: 0,
+    trackStats: {},
+    hourlySeconds: {},
+  };
+  const prevDayHourly = prevDay.hourlySeconds || {};
+  const prevDayTrack = prevDay.trackStats[track.id] || { track: mergedTrack, plays: 0, activeSeconds: 0 };
+  nextDaily[todayKey] = {
+    dateKey: todayKey,
+    totalActiveSeconds: prevDay.totalActiveSeconds + safeDelta,
+    countedPlays: prevDay.countedPlays + (incrementPlayCount ? 1 : 0),
+    trackStats: {
+      ...prevDay.trackStats,
+      [track.id]: {
+        track: mergedTrack,
+        plays: prevDayTrack.plays + (incrementPlayCount ? 1 : 0),
+        activeSeconds: prevDayTrack.activeSeconds + safeDelta,
+      },
+    },
+    hourlySeconds: {
+      ...prevDayHourly,
+      [hourKey]: Math.max(0, Number(prevDayHourly[hourKey]) || 0) + safeDelta,
+    },
+  };
+
+  const prevGlobalHourly = current.hourlySeconds || {};
   const next: ListeningStats = {
     totalActiveSeconds: current.totalActiveSeconds + safeDelta,
     countedPlays: current.countedPlays + (incrementPlayCount ? 1 : 0),
     trackStats: {
       ...current.trackStats,
       [track.id]: {
-        track,
+        track: mergedTrack,
         plays: prevEntry.plays + (incrementPlayCount ? 1 : 0),
         activeSeconds: prevEntry.activeSeconds + safeDelta,
       },
+    },
+    dailyStats: nextDaily,
+    hourlySeconds: {
+      ...prevGlobalHourly,
+      [hourKey]: Math.max(0, Number(prevGlobalHourly[hourKey]) || 0) + safeDelta,
     },
   };
   const db = await getDb();

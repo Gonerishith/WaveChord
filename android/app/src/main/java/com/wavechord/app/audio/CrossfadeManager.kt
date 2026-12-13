@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /**
- * Coordinates smooth volume ramping for transitions (0–12s) and sleep timer / stop-after-track.
+ * Coordinates smooth volume ramping for transitions (0–12s) and 30-second sleep timer fade-out.
  */
 class CrossfadeManager(private val scope: CoroutineScope) {
     private var fadeJob: Job? = null
@@ -47,10 +47,17 @@ class CrossfadeManager(private val scope: CoroutineScope) {
         }
     }
 
-    fun startSleepTimer(minutes: Int, onExpired: () -> Unit) {
+    fun startSleepTimer(
+        minutes: Int,
+        fadeOutBeforePausing: Boolean = true,
+        targetVolume: () -> Float = { 1f },
+        onFadeVolume: (Float) -> Unit = {},
+        onExpired: () -> Unit,
+    ) {
         sleepJob?.cancel()
         if (minutes <= 0) {
             _sleepTimerRemainingSec.value = null
+            onFadeVolume(targetVolume())
             return
         }
         _sleepTimerRemainingSec.value = minutes * 60
@@ -59,15 +66,21 @@ class CrossfadeManager(private val scope: CoroutineScope) {
                 delay(1_000L)
                 val next = (_sleepTimerRemainingSec.value ?: 1) - 1
                 _sleepTimerRemainingSec.value = next
+                if (fadeOutBeforePausing && next <= 30) {
+                    val ratio = (next / 30f).coerceIn(0.02f, 1f)
+                    onFadeVolume(targetVolume() * ratio * ratio)
+                }
             }
             _sleepTimerRemainingSec.value = null
             onExpired()
+            onFadeVolume(targetVolume())
         }
     }
 
-    fun cancelSleepTimer() {
+    fun cancelSleepTimer(restoreVolume: () -> Unit = {}) {
         sleepJob?.cancel()
         _sleepTimerRemainingSec.value = null
+        restoreVolume()
     }
 
     fun setStopAfterCurrentTrack(enabled: Boolean) {

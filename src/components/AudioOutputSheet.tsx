@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion, useDragControls } from 'motion/react';
 import { AppIcon, type AppIconName } from './AppIcon';
 import { EQ_LABELS, EQ_PRESETS, audioEngine } from '../lib/audioEngine';
+import { detectMatchingEqPreset, formatBandGainDb, migrateLegacyEqBands } from '../lib/audioPresets';
 import { androidAudioBridge } from '../lib/androidAudioBridge';
 import { prefersSystemReducedMotion, triggerHaptic } from '../lib/haptics';
 import type { AtmosphericPalette } from '../lib/blending';
@@ -509,19 +510,19 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                     </label>
                   </div>
 
-                  {/* 5-Band Equalizer (where stream supports DSP) */}
+                  {/* 7-Band Equalizer (where stream supports DSP) */}
                   {currentTrack.capabilities.supportsEqualizer ? (
                     <div
                       onPointerDown={(e) => e.stopPropagation()}
                       className="rounded-[20px] wc-glass-group p-4 space-y-3.5"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-[14px] font-semibold text-zinc-950 dark:text-white">5-Band Equalizer</span>
+                        <span className="text-[14px] font-semibold text-zinc-950 dark:text-white">Equalizer</span>
                         <button
                           type="button"
                           role="switch"
                           aria-checked={preferences.eqEnabled}
-                          aria-label="Toggle 5-Band Equalizer"
+                          aria-label="Toggle Equalizer"
                           data-checked={preferences.eqEnabled ? 'true' : 'false'}
                           onClick={() => {
                             triggerHaptic('selection');
@@ -554,36 +555,45 @@ export const AudioOutputSheet: React.FC<AudioOutputSheetProps> = ({
                         ))}
                       </div>
 
-                      {preferences.eqEnabled && (
-                        <div className="space-y-2.5 pt-1">
-                          {EQ_LABELS.map((label, idx) => (
-                            <div key={label} className="grid grid-cols-12 items-center gap-2.5">
-                              <span className="col-span-3 text-[11px] font-mono text-zinc-600 dark:text-white/65">
-                                {label}
-                              </span>
-                              <input
-                                type="range"
-                                min={-12}
-                                max={12}
-                                step={1}
-                                value={preferences.eqBands[idx] || 0}
-                                onChange={(e) => {
-                                  const next = [...preferences.eqBands];
-                                  next[idx] = Number(e.target.value);
-                                  updatePreferences({ eqEnabled: true, eqPreset: 'Custom', eqBands: next });
-                                }}
-                                aria-label={`${label} band gain`}
-                                className="col-span-7 wc-slider bg-black/15 dark:bg-white/20 rounded-full h-1"
-                              />
-                              <span className="col-span-2 text-right text-[11px] font-mono tabular-nums text-zinc-800 dark:text-white/80">
-                                {preferences.eqBands[idx] > 0
-                                  ? `+${preferences.eqBands[idx]}`
-                                  : preferences.eqBands[idx]}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      )}
+                      {preferences.eqEnabled && (() => {
+                        const eqBands7 = migrateLegacyEqBands(preferences.eqBands);
+                        return (
+                          <div className="space-y-2.5 pt-1">
+                            {EQ_LABELS.map((label, idx) => {
+                              const gainVal = eqBands7[idx] ?? 0;
+                              return (
+                                <div key={label} className="grid grid-cols-12 items-center gap-2.5">
+                                  <span className="col-span-3 text-[11px] font-mono text-zinc-600 dark:text-white/65">
+                                    {label}
+                                  </span>
+                                  <input
+                                    type="range"
+                                    min={-12}
+                                    max={12}
+                                    step={0.5}
+                                    value={gainVal}
+                                    onChange={(e) => {
+                                      const next = migrateLegacyEqBands(preferences.eqBands);
+                                      next[idx] = Number(e.target.value);
+                                      updatePreferences({
+                                        eqEnabled: true,
+                                        eqMode: 'manual',
+                                        eqPreset: detectMatchingEqPreset(next),
+                                        eqBands: next,
+                                      });
+                                    }}
+                                    aria-label={`${label} band gain`}
+                                    className="col-span-7 wc-slider bg-black/15 dark:bg-white/20 rounded-full h-1"
+                                  />
+                                  <span className="col-span-2 text-right text-[11px] font-mono tabular-nums text-zinc-800 dark:text-white/80">
+                                    {formatBandGainDb(gainVal)}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
                   ) : (
                     <p className="text-[12px] text-zinc-600 dark:text-white/55 px-1 leading-relaxed">

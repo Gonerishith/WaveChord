@@ -3,11 +3,16 @@ import {
   Loader2,
   Maximize2,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useWaveChord } from '../context/WaveChordContext';
+import { prefersSystemReducedMotion } from '../lib/haptics';
 import { AppIcon } from './AppIcon';
 import { Artwork } from './Artwork';
+import { AutoMarqueeText } from './AutoMarqueeText';
 import { MarqueeTitle } from './MarqueeTitle';
 import { formatTime } from './TrackRow';
+// Use unified getBestArtworkUrl helper for desktop mini-player artwork
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../lib/audioMetadataExport';
 
 interface PlayerBarProps {
   compact?: boolean;
@@ -45,6 +50,8 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
   if (!currentTrack) return null;
 
   const liked = isTrackLiked(currentTrack.id);
+  const currentArtwork = getBestArtworkUrl(currentTrack);
+  const currentArtworkCandidates = getBestArtworkCandidates(currentTrack);
   const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
   const volumePct = (muted ? 0 : volume) * 100;
   const loadingState = isResolvingPlayback || isBuffering;
@@ -73,9 +80,26 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
               setNowPlayingOpen(true);
             }}
             aria-label="Open Now Playing screen"
-            className="w-12 h-12 rounded-xl overflow-hidden shrink-0 ring-1 ring-black/[0.08] dark:ring-white/[0.14] shadow-sm hover:scale-[1.04] active:scale-95 transition-transform duration-200"
+            className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 ring-1 ring-black/[0.08] dark:ring-white/[0.14] shadow-sm hover:scale-[1.04] active:scale-95 transition-transform duration-200"
           >
-            <Artwork src={currentTrack.artwork} alt={currentTrack.title} className="w-12 h-12" rounded="rounded-xl" iconSize={18} />
+            {preferences.miniPlayerArtTransitionEnabled &&
+            !preferences.reduceMotion &&
+            !prefersSystemReducedMotion() ? (
+              <AnimatePresence mode="sync" initial={false}>
+                <motion.div
+                  key={currentTrack.id}
+                  initial={{ opacity: 0, scale: 1.08 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  transition={{ duration: 0.36, ease: [0.22, 1, 0.36, 1] }}
+                  className="absolute inset-0"
+                >
+                  <Artwork key={currentTrack.id} imgKey={currentTrack.id} src={currentArtwork} fallbackUrls={currentArtworkCandidates} alt={currentTrack.title} className="w-12 h-12" rounded="rounded-xl" iconSize={18} />
+                </motion.div>
+              </AnimatePresence>
+            ) : (
+              <Artwork key={currentTrack.id} imgKey={currentTrack.id} src={currentArtwork} fallbackUrls={currentArtworkCandidates} alt={currentTrack.title} className="w-12 h-12" rounded="rounded-xl" iconSize={18} />
+            )}
           </button>
           <div
             className="min-w-0 flex-1 cursor-pointer"
@@ -99,13 +123,20 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
                 <AppIcon name="lossless" className="w-4 h-3.5 text-zinc-400 shrink-0" title="Lossless" />
               )}
             </div>
-            <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
-              {isResolvingPlayback
-                ? 'Resolving full track...'
-                : isBuffering
-                ? 'Buffering...'
-                : currentTrack.artist}
-            </p>
+            <AutoMarqueeText
+              as="p"
+              text={
+                isResolvingPlayback
+                  ? 'Resolving full track...'
+                  : isBuffering
+                  ? 'Buffering...'
+                  : currentTrack.artist
+              }
+              resetKey={`bar_art_${currentTrack.id}`}
+              className="text-xs text-zinc-600 dark:text-zinc-400 mt-0.5"
+              gapPx={32}
+              reduceMotion={preferences.reduceMotion}
+            />
           </div>
           <button
             type="button"
@@ -206,8 +237,10 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({ compact = false }) => {
                 background: `linear-gradient(to right, var(--wc-accent, #f59e0b) ${progressPct}%, rgba(161, 161, 170, 0.28) ${progressPct}%)`,
               }}
             />
-            <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 w-9">
-              {formatTime(duration)}
+            <span className="text-[11px] font-mono tabular-nums text-zinc-500 dark:text-zinc-400 w-10 text-right">
+              {preferences.showTotalDuration
+                ? formatTime(duration)
+                : `-${formatTime(Math.max(0, duration - currentTime))}`}
             </span>
           </div>
         </div>

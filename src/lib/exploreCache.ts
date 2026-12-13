@@ -4,11 +4,11 @@ import type {
   Track,
 } from '../types/music';
 
-const CATEGORIES_KEY = 'wc_explore_categories_v1';
-const CATEGORY_DETAIL_INDEX_KEY = 'wc_explore_cat_detail_index_v1';
-const CATEGORY_DETAIL_PREFIX = 'wc_explore_cat_detail_v1:';
-const PLAYLIST_INDEX_KEY = 'wc_explore_playlist_index_v1';
-const PLAYLIST_PREFIX = 'wc_explore_playlist_v1:';
+const CATEGORIES_KEY = 'wc_explore_categories_v3';
+const CATEGORY_DETAIL_INDEX_KEY = 'wc_explore_cat_detail_index_v2';
+const CATEGORY_DETAIL_PREFIX = 'wc_explore_cat_detail_v2:';
+const PLAYLIST_INDEX_KEY = 'wc_explore_playlist_index_v2';
+const PLAYLIST_PREFIX = 'wc_explore_playlist_v2:';
 
 const CATEGORIES_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 const CATEGORY_DETAIL_TTL_MS = 30 * 60 * 1000; // 30 minutes

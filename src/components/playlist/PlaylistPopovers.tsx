@@ -17,6 +17,8 @@ import {
   X,
 } from 'lucide-react';
 import { prefersSystemReducedMotion, triggerHaptic } from '../../lib/haptics';
+// Use unified getBestArtworkUrl helper for playlist add-songs rows
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../../lib/audioMetadataExport';
 import { Artwork } from '../Artwork';
 import type { Playlist, Track } from '../../types/music';
 
@@ -782,7 +784,8 @@ export const AddSongsToPlaylistModal: React.FC<AddSongsToPlaylistModalProps> = (
                         className="flex items-center gap-3 px-2.5 py-2 rounded-2xl hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors"
                       >
                         <Artwork
-                          src={track.artwork}
+                          src={getBestArtworkUrl(track)}
+                          fallbackUrls={getBestArtworkCandidates(track)}
                           alt={track.title}
                           className="w-11 h-11 shrink-0"
                           rounded="rounded-[10px]"

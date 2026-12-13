@@ -28,6 +28,7 @@ import { RadioView } from './views/RadioView';
 import { AlbumDetailView } from './views/AlbumDetailView';
 import { ArtistDetailView } from './views/ArtistDetailView';
 import { CategoryDetailView } from './views/CategoryDetailView';
+import { applyBrowserFavicon, useSelectedAppIcon } from './lib/appIcons';
 
 const WaveChordShell: React.FC = () => {
   const {
@@ -41,10 +42,18 @@ const WaveChordShell: React.FC = () => {
     toasts,
     preferences,
     nowPlayingOpen,
+    aiOverlayOpen,
+    closeAiOverlay,
   } = useWaveChord();
 
   const [isMobileScrolled, setIsMobileScrolled] = useState(false);
   const reduceMotion = preferences.reduceMotion || prefersSystemReducedMotion();
+
+  const selectedAppIcon = useSelectedAppIcon(preferences.appIcon);
+
+  useEffect(() => {
+    applyBrowserFavicon(selectedAppIcon.img);
+  }, [selectedAppIcon.img]);
 
   useEffect(() => {
     let rafId = 0;
@@ -78,10 +87,15 @@ const WaveChordShell: React.FC = () => {
 
   if (!authReady) {
     return (
-      <div className="min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white flex items-center justify-center">
-        <div className="w-14 h-14 rounded-full wc-liquid-glass wc-liquid-rim flex items-center justify-center">
-          <div className="w-6 h-6 rounded-full border-2 border-zinc-400/35 border-t-zinc-900 dark:border-t-white animate-spin" />
+      <div className="min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white flex flex-col items-center justify-center gap-4">
+        <div className="w-16 h-16 rounded-2xl wc-liquid-glass wc-liquid-rim p-1.5 flex items-center justify-center overflow-hidden">
+          <img
+            src={selectedAppIcon.img}
+            alt="WaveChord"
+            className="w-full h-full object-contain rounded-xl"
+          />
         </div>
+        <div className="w-5 h-5 rounded-full border-2 border-zinc-400/35 border-t-zinc-900 dark:border-t-white animate-spin" />
       </div>
     );
   }
@@ -110,6 +124,10 @@ const WaveChordShell: React.FC = () => {
         return <LibraryView initialTab="recent" />;
       case 'local':
         return <LibraryView initialTab="local" />;
+      case 'downloads':
+        return <LibraryView initialTab="offline" />;
+      case 'spotify':
+        return <LibraryView initialTab="spotify" />;
       case 'ai':
         return <WaveChordAiView />;
       case 'settings':
@@ -135,6 +153,8 @@ const WaveChordShell: React.FC = () => {
     activeSection === 'playlists' ||
     activeSection === 'recent' ||
     activeSection === 'local' ||
+    activeSection === 'downloads' ||
+    activeSection === 'spotify' ||
     activeSection === 'search' ||
     activeSection === 'settings';
 
@@ -202,6 +222,7 @@ const WaveChordShell: React.FC = () => {
 
         {/* Scrollable Primary Viewport with dynamic safe-area bottom clearance */}
         <main
+          aria-hidden={aiOverlayOpen || undefined}
           className={
             activeSection === 'artist' || activeSection === 'album' || isExplorePureBlack
               ? `flex-1 w-full min-h-screen ${
@@ -211,7 +232,7 @@ const WaveChordShell: React.FC = () => {
                       : 'wc-dock-clearance pb-[calc(96px+env(safe-area-inset-bottom,0px))] md:pb-12'
                     : ''
                 }`
-              : `flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 pt-0 sm:pt-7 ${
+              : `flex-1 w-full max-w-[1360px] mx-auto px-5 sm:px-7 lg:px-10 pt-0 sm:pt-7 ${
                   currentTrack
                     ? 'wc-dock-clearance pb-[calc(172px+env(safe-area-inset-bottom,0px))] md:pb-32'
                     : 'wc-dock-clearance pb-[calc(100px+env(safe-area-inset-bottom,0px))] md:pb-12'
@@ -231,6 +252,24 @@ const WaveChordShell: React.FC = () => {
             </motion.div>
           </AnimatePresence>
         </main>
+
+        {/* WaveChord AI Overlay launched from Search Bar (preserves Search underneath + supports Android back) */}
+        <AnimatePresence>
+          {aiOverlayOpen && (
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-label="WaveChord AI"
+              initial={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={reduceMotion ? { opacity: 1 } : { opacity: 0, y: 18 }}
+              transition={{ duration: reduceMotion ? 0 : 0.2, ease: [0.22, 1, 0.36, 1] }}
+              className="fixed inset-0 md:left-64 z-[35] wc-canvas-bg text-zinc-950 dark:text-white flex flex-col overflow-hidden"
+            >
+              <WaveChordAiView isOverlay onClose={closeAiOverlay} />
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Persistent Global Playback Surfaces & Modals */}

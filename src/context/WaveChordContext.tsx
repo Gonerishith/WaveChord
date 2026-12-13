@@ -1,6 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import { audioEngine, EQ_PRESETS } from '../lib/audioEngine';
+import { computeReplayGainDb, migrateLegacyEqBands } from '../lib/audioPresets';
+import { planAutomixTransition, type AutomixTrackAnalysis } from '../lib/automixAnalyzer';
+import { automixEngine } from '../lib/automixEngine';
+import { automixModelManager } from '../lib/automixModelManager';
 import {
   extractArtworkPalette,
   getCachedArtworkPalette,
@@ -14,6 +18,7 @@ import {
   filterMusicOnlyTracks,
   sanitizeYtMusicLibrarySync,
 } from '../lib/musicFilter';
+import { mediaCache, normalizeSongCacheLimitBytes } from '../lib/mediaCache';
 import {
   checkPersistentStorage,
   clearHistoryLocal,
@@ -38,6 +43,7 @@ import {
   loadHistory,
   loadLikedTracks,
   loadListeningStats,
+  loadNativeLocalTracks,
   loadOfflineSubscribedPlaylistIds,
   loadPlaylists,
   loadPreferences,
@@ -45,15 +51,18 @@ import {
   loadRecentSearches,
   loadSavedAlbums,
   loadYtmLibraryCache,
+  saveNativeLocalTracks,
   loadYtmPlaylistDetailCache,
   normalizeVerifiedUid,
   preserveLegacyDataInRecoveryVault,
+  readPlaybackSettingsFromLocalStorage,
   recordActivePlaybackDelta,
   recordHistoryLocal,
   requestPersistentStorage,
   resetListeningStatsLocal,
   saveAccountIntegrationCache,
   saveAllPlaylists,
+  writePlaybackSettingsToLocalStorage,
   saveAudioFile,
   saveCustomLyrics,
   saveDownloadQueueState,
@@ -74,26 +83,62 @@ import {
   type StorageStatsSummary,
   type StoredAudioFile,
 } from '../lib/db';
+// Import unified artwork helper and playlist videoId preserver
 import {
   canDownloadTrack,
   checkTrackDownloadEligibility,
+  ensureTrackPreservesVideoId,
   evaluateWifiDownloadConstraint,
   extractValidTrackYoutubeVideoId,
+  getBestArtworkUrl,
   prepareAudioBlobForExport,
   resolveSourceDownloadUrlAndQuality,
+  resolveTrackArtwork,
   selectVerifiedDownloadCandidateFromPayload,
   serializeLyricsPayloadToLrc,
   validateStoredAudioAssociation,
   verifyDownloadCandidateMatch,
 } from '../lib/audioMetadataExport';
 import { mergeListeningHistory, mergeUniqueTracks } from '../lib/libraryHelpers';
+import {
+  handleImportAccountSwitch,
+  registerImportRuntimeHooks,
+} from '../lib/importJobManager';
 import { isFirebaseConfigured } from '../lib/firebase';
+import {
+  DEFAULT_SELECTABLE_APP_ICON,
+  isSelectableAppIconId,
+  readPersistedAppIconId,
+  syncAppIconWithNativeAndroid,
+  writePersistedAppIconId,
+} from '../lib/appIcons';
+import {
+  DEFAULT_ACCENT_KEY,
+  LOCAL_STORAGE_ACCENT_KEY,
+  isValidAccentKey,
+  normalizeAccentKey,
+  readPersistedAccentKey,
+} from '../lib/accentColors';
 import {
   getVerifiedFirebaseIdToken,
   signInWithGoogleAccount,
   signOutAppAccount,
   subscribeToAppAuth,
 } from '../services/appAuthService';
+
+function preserveDeviceAppIcon(prefs: UserPreferences): UserPreferences {
+  const persisted = readPersistedAppIconId();
+  if (persisted) {
+    return prefs.appIcon === persisted ? prefs : { ...prefs, appIcon: persisted };
+  }
+  if (isSelectableAppIconId(prefs.appIcon)) {
+    writePersistedAppIconId(prefs.appIcon);
+    return prefs;
+  }
+  return prefs.appIcon === DEFAULT_SELECTABLE_APP_ICON.id
+    ? prefs
+    : { ...prefs, appIcon: DEFAULT_SELECTABLE_APP_ICON.id };
+}
 import {
   cancelYtmPrefetches,
   claimInFlightYtmPrefetch,
@@ -118,6 +163,7 @@ import {
 } from '../services/ytmClient';
 import { parseClientLrc } from '../lib/lrcParser';
 import type {
+  AiConversationTurn,
   AlbumSummary,
   ArtistSummary,
   AudioCodec,
@@ -180,7 +226,9 @@ import {
 import { spotifyPlayer } from '../lib/spotifyPlayer';
 import { LYRICS_PROVIDER_CATALOG } from '../lib/lyricsProviders';
 import { loadCachedExploreCategories, saveCachedExploreCategories } from '../lib/exploreCache';
-import { androidAudioBridge } from '../lib/androidAudioBridge';
+import { androidAudioBridge, type NativeLocalTrackRecord } from '../lib/androidAudioBridge';
+import { extractLocalFolderInfo, parseLocalAudioMetadata } from '../lib/localAudioMetadata';
+import { getPlaylistEditability, removeTrackByIdFromPlaylist } from '../lib/playlistManagement';
 import type { YouTubeController } from '../components/YouTubePlayerSurface';
 
 export type NavSection =
@@ -193,6 +241,8 @@ export type NavSection =
   | 'playlists'
   | 'recent'
   | 'local'
+  | 'downloads'
+  | 'spotify'
   | 'ai'
   | 'settings'
   | 'album'
@@ -243,6 +293,14 @@ interface WaveChordContextValue {
   setPlaylistModalTrack: (track: Track | null) => void;
   quickSearchQuery: string;
   triggerQuickSearch: (q: string) => void;
+  aiOverlayOpen: boolean;
+  openAiOverlay: () => void;
+  closeAiOverlay: () => void;
+  aiMessages: AiConversationTurn[];
+  setAiMessages: React.Dispatch<React.SetStateAction<AiConversationTurn[]>>;
+  aiDraftPrompt: string;
+  setAiDraftPrompt: (prompt: string) => void;
+  clearAiConversation: () => void;
 
   // Auth (Official Firebase Google Authentication — separate from YouTube Music authorization)
   user: User | null;
@@ -436,10 +494,14 @@ interface WaveChordContextValue {
   loadMoreYtmLikedTracks: () => Promise<void>;
   loadMoreYtmHistoryTracks: () => Promise<void>;
   createPlaylist: (name: string, description?: string, initialTracks?: Track[]) => Promise<Playlist>;
+  saveImportedPlaylist: (playlist: Playlist) => Promise<Playlist | null>;
   renamePlaylist: (id: string, name: string, description: string) => Promise<void>;
   deletePlaylist: (id: string) => Promise<void>;
   addTrackToPlaylist: (playlistId: string, track: Track) => Promise<void>;
-  removeTrackFromPlaylist: (playlistId: string, trackId: string) => Promise<void>;
+  removeTrackFromPlaylist: (
+    playlistId: string,
+    trackId: string
+  ) => Promise<{ ok: boolean; error?: string; removedTrackTitle?: string }>;
   reorderPlaylistTracks: (playlistId: string, fromIdx: number, toIdx: number) => Promise<void>;
   replacePlaylistTracks: (playlistId: string, orderedTracks: Track[]) => Promise<void>;
   history: HistoryEntry[];
@@ -454,6 +516,9 @@ interface WaveChordContextValue {
 
   // Local & Offline files + Advanced Download Manager
   localFiles: StoredAudioFile[];
+  nativeLocalTracks: Track[];
+  nativeAudioScanning: boolean;
+  nativeAudioPermissionGranted: boolean | null;
   offlineFiles: StoredAudioFile[];
   downloadProgress: Record<string, number>;
   downloadQueue: DownloadTaskItem[];
@@ -461,6 +526,9 @@ interface WaveChordContextValue {
   storageStats: StorageStatsSummary;
   requestStoragePersistence: () => Promise<boolean>;
   importLocalAudioFiles: (files: FileList | File[]) => Promise<void>;
+  scanNativeLocalAudio: () => Promise<void>;
+  pickNativeLocalAudioFolder: () => Promise<void>;
+  removeNativeLocalTrack: (trackId: string) => Promise<void>;
   downloadTrackForOffline: (
     track: Track,
     options?: { silent?: boolean; batchLabel?: string; batchId?: string }
@@ -627,9 +695,65 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }
 
   // Navigation
-  const [activeSection, setActiveSection] = useState<NavSection>(() =>
+  const [activeSection, setActiveSectionState] = useState<NavSection>(() =>
     initialInviteBootRef.current?.open ? 'settings' : 'home'
   );
+  const [aiOverlayOpen, setAiOverlayOpen] = useState(false);
+  const [aiMessages, setAiMessages] = useState<AiConversationTurn[]>([]);
+  const [aiDraftPrompt, setAiDraftPrompt] = useState('');
+  const aiOverlayOpenRef = useRef(false);
+  const pushedAiHistoryRef = useRef(false);
+  useEffect(() => {
+    aiOverlayOpenRef.current = aiOverlayOpen;
+  }, [aiOverlayOpen]);
+
+  const setActiveSection = useCallback((section: NavSection) => {
+    if (aiOverlayOpenRef.current) {
+      aiOverlayOpenRef.current = false;
+      setAiOverlayOpen(false);
+      if (pushedAiHistoryRef.current && typeof window !== 'undefined') {
+        pushedAiHistoryRef.current = false;
+        try {
+          if (window.history.state && (window.history.state as Record<string, unknown>).wcOverlay === 'ai') {
+            window.history.replaceState(null, '');
+          }
+        } catch {}
+      }
+    }
+    setActiveSectionState(section);
+  }, []);
+
+  const openAiOverlay = useCallback(() => {
+    if (!aiOverlayOpenRef.current) {
+      if (typeof window !== 'undefined' && !pushedAiHistoryRef.current) {
+        try {
+          window.history.pushState({ wcOverlay: 'ai' }, '');
+          pushedAiHistoryRef.current = true;
+        } catch {}
+      }
+      aiOverlayOpenRef.current = true;
+      setAiOverlayOpen(true);
+    }
+  }, []);
+
+  const closeAiOverlay = useCallback(() => {
+    if (!aiOverlayOpenRef.current) return;
+    aiOverlayOpenRef.current = false;
+    setAiOverlayOpen(false);
+    if (pushedAiHistoryRef.current && typeof window !== 'undefined') {
+      pushedAiHistoryRef.current = false;
+      try {
+        if (window.history.state && (window.history.state as Record<string, unknown>).wcOverlay === 'ai') {
+          window.history.back();
+        }
+      } catch {}
+    }
+  }, []);
+
+  const clearAiConversation = useCallback(() => {
+    setAiMessages([]);
+    setAiDraftPrompt('');
+  }, []);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [selectedAlbum, setSelectedAlbum] = useState<{ title: string; artist: string; artwork?: string } | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<{ name: string; artwork?: string } | null>(null);
@@ -723,6 +847,16 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     activePlaybackEngineRef.current = activePlaybackEngine;
   }, [activePlaybackEngine]);
 
+  const nativeMedia3ActiveRef = useRef(false);
+  const [activeRouteType, setActiveRouteType] = useState<string>('phone-speaker');
+  const activeLoudnessGainDbRef = useRef<number>(0);
+  const activeTrackAnalysisRef = useRef<AutomixTrackAnalysis | null>(null);
+  const nextTrackAnalysisRef = useRef<AutomixTrackAnalysis | null>(null);
+  const automixTriggeredTrackIdRef = useRef<string | null>(null);
+  const pendingAutomixTransitionRef = useRef<{ crossfadeSeconds?: number; startTime?: number } | null>(null);
+  const activeTransitionOverrideRef = useRef<{ crossfadeSeconds?: number; startTime?: number } | null>(null);
+  const nextTrackRef = useRef<() => Promise<void>>(async () => {});
+
   // Lyrics
   const [lyrics, setLyrics] = useState<LyricsPayload | null>(null);
   const [lyricsLoading, setLyricsLoading] = useState(false);
@@ -737,6 +871,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [listeningStats, setListeningStats] = useState<ListeningStats>(EMPTY_LISTENING_STATS);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [localFiles, setLocalFiles] = useState<StoredAudioFile[]>([]);
+  const [nativeLocalTracks, setNativeLocalTracks] = useState<Track[]>([]);
+  const [nativeAudioScanning, setNativeAudioScanning] = useState(false);
+  const [nativeAudioPermissionGranted, setNativeAudioPermissionGranted] = useState<boolean | null>(null);
   const [offlineFiles, setOfflineFiles] = useState<StoredAudioFile[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, number>>({});
   const [downloadQueue, setDownloadQueue] = useState<DownloadTaskItem[]>([]);
@@ -754,10 +891,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [legacyRecovery, setLegacyRecovery] = useState<LegacyRecoverySummary | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>(() => {
     try {
+      const localPlayback = readPlaybackSettingsFromLocalStorage();
       const savedTheme = localStorage.getItem('wc_theme');
-      const savedAccent = localStorage.getItem('wc_accent');
+      const savedAccent = readPersistedAccentKey();
       const savedGlass = localStorage.getItem('wc_glass');
       const savedGlassLevelRaw = localStorage.getItem('wc_glass_level');
+      const savedAppIcon = readPersistedAppIconId();
       const validGlass =
         savedGlass === 'subtle' || savedGlass === 'balanced' || savedGlass === 'rich'
           ? savedGlass
@@ -768,20 +907,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           : undefined;
       return {
         ...DEFAULT_PREFERENCES,
+        ...localPlayback,
+        appIcon: savedAppIcon || DEFAULT_SELECTABLE_APP_ICON.id,
         ...(savedTheme === 'light' ||
         savedTheme === 'dark' ||
         savedTheme === 'system' ||
         savedTheme === 'amoled'
           ? { theme: savedTheme }
           : {}),
-        ...(savedAccent &&
-        (savedAccent === 'amber' ||
-          savedAccent === 'crimson' ||
-          savedAccent === 'cobalt' ||
-          savedAccent === 'emerald' ||
-          savedAccent === 'violet')
-          ? { accentColor: savedAccent }
-          : {}),
+        ...(savedAccent ? { accentColor: savedAccent } : {}),
         ...(validGlass ? { glassIntensity: validGlass } : {}),
         ...(typeof parsedLevel === 'number'
           ? { glassIntensityLevel: parsedLevel }
@@ -790,7 +924,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           : {}),
       };
     } catch {
-      return DEFAULT_PREFERENCES;
+      return {
+        ...DEFAULT_PREFERENCES,
+        appIcon: readPersistedAppIconId() || DEFAULT_SELECTABLE_APP_ICON.id,
+      };
     }
   });
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -897,6 +1034,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     title: string;
     tapMs: number;
     resolvedMs: number | null;
+    firstByteMs: number | null;
+    firstByteLogged: boolean;
     firstPlayingLogged: boolean;
     cacheStatus: 'none' | 'cache' | 'prefetch' | 'prefetch-inflight';
   } | null>(null);
@@ -1061,6 +1200,19 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const updatedStats = invalidatedCount > 0 ? await getStorageStats(uid) : stats;
       if (!isActiveAccountSession(uid, gen)) return;
 
+      const hydratedLocals = locals
+        .map((record) =>
+          record.artworkDataUrl
+            ? {
+                ...record,
+                track: {
+                  ...record.track,
+                  artwork: record.artworkDataUrl,
+                },
+              }
+            : record
+        )
+        .sort((a, b) => b.addedAt - a.addedAt);
       const hydratedOfflines = validOfflines
         .map((record) =>
           record.artworkDataUrl
@@ -1074,7 +1226,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             : record
         )
         .sort((a, b) => b.addedAt - a.addedAt);
-      setLocalFiles(locals.sort((a, b) => b.addedAt - a.addedAt));
+      setLocalFiles(hydratedLocals);
       setOfflineFiles(hydratedOfflines);
       setStorageStats(updatedStats);
     },
@@ -1129,16 +1281,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     applyResolvedTheme();
 
+    const safeAccent = normalizeAccentKey(preferences.accentColor, DEFAULT_ACCENT_KEY);
     try {
       localStorage.setItem('wc_theme', preferences.theme);
-      localStorage.setItem('wc_accent', preferences.accentColor);
+      localStorage.setItem(LOCAL_STORAGE_ACCENT_KEY, safeAccent);
       localStorage.setItem('wc_glass', preferences.glassIntensity || 'rich');
       if (typeof preferences.glassIntensityLevel === 'number') {
         localStorage.setItem('wc_glass_level', String(clampGlassLevel(preferences.glassIntensityLevel)));
       }
     } catch {}
 
-    root.setAttribute('data-accent', preferences.accentColor);
+    root.setAttribute('data-accent', safeAccent);
     const applyGlass = () => {
       applyLiquidGlassTokens(
         root,
@@ -1171,7 +1324,26 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       root.style.setProperty('--wc-dynamic2-b', String(sec[2]));
     }
 
-    if (preferences.reduceMotion) {
+    // Appearance Settings: Font, Motion, Blur, Blend & Glass Modifiers
+    root.setAttribute('data-font', preferences.fontStyle || 'default');
+    root.classList.toggle('wc-font-legacy', preferences.fontStyle === 'legacy');
+
+    root.classList.toggle('wc-reduce-animation', Boolean(preferences.reduceAnimation));
+    root.setAttribute('data-reduce-animation', String(Boolean(preferences.reduceAnimation)));
+
+    root.classList.toggle('wc-reduce-dynamic-blur', Boolean(preferences.reduceDynamicBlur));
+    root.setAttribute('data-reduce-dynamic-blur', String(Boolean(preferences.reduceDynamicBlur)));
+
+    root.classList.toggle('wc-disable-blend', Boolean(preferences.disableBlendEffects));
+    root.setAttribute('data-disable-blend', String(Boolean(preferences.disableBlendEffects)));
+
+    root.classList.toggle('wc-no-liquid-glass', preferences.liquidGlassEnabled === false);
+    root.classList.toggle('wc-perf-glass', Boolean(preferences.betterPerformanceForGlass));
+    root.classList.toggle('wc-progressive-blur', Boolean(preferences.progressiveBlurEnabled));
+    root.classList.toggle('wc-high-performance', Boolean(preferences.highPerformanceMode));
+    root.setAttribute('data-high-performance', String(Boolean(preferences.highPerformanceMode)));
+
+    if (preferences.reduceMotion || preferences.reduceAnimation) {
       root.classList.add('reduce-motion');
     } else {
       root.classList.remove('reduce-motion');
@@ -1198,38 +1370,355 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     preferences.glassIntensityLevel,
     preferences.dynamicArtworkColors,
     preferences.reduceMotion,
+    preferences.fontStyle,
+    preferences.reduceAnimation,
+    preferences.reduceDynamicBlur,
+    preferences.disableBlendEffects,
+    preferences.liquidGlassEnabled,
+    preferences.betterPerformanceForGlass,
+    preferences.progressiveBlurEnabled,
     dynamicPalette,
   ]);
 
-  // Keep DSP Equalizer strictly isolated from Appearance state changes so adjusting
-  // Liquid Glass settings never interacts with or interrupts audio playback
+  // Track active audio output route for speaker-aware DSP (e.g., Disable Loudness Normalization on Phone Speaker)
   useEffect(() => {
-    audioEngine.setEqualizer(preferences.eqEnabled, preferences.eqBands, preferences.bassBoost);
-  }, [preferences.eqEnabled, preferences.eqBands, preferences.bassBoost]);
+    let active = true;
+    const refreshRouteType = async () => {
+      try {
+        const nativeInfo = await androidAudioBridge.getAudioOutputRoutes();
+        if (!active) return;
+        if (nativeInfo?.activeRouteType) {
+          setActiveRouteType(nativeInfo.activeRouteType);
+          return;
+        }
+        if (nativeInfo?.routes?.length) {
+          const activeRoute = nativeInfo.routes.find((r) => r.isActive) || nativeInfo.routes[0];
+          if (activeRoute?.routeType) {
+            setActiveRouteType(activeRoute.routeType);
+            return;
+          }
+        }
+        if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          if (!active) return;
+          const outputs = devices.filter((d) => d.kind === 'audiooutput');
+          const primary = outputs.find((d) => d.deviceId === 'default') || outputs[0];
+          const label = (primary?.label || '').toLowerCase();
+          if (/usb|dac|dongle|fiio|moondrop|chord|topping/.test(label)) {
+            setActiveRouteType('usb-dac');
+          } else if (/bluetooth|airpods|buds|wf-|wh-|headset|earbuds/.test(label)) {
+            setActiveRouteType('bluetooth-earbuds');
+          } else if (/headphone|wired|aux|3\.5mm|line out/.test(label)) {
+            setActiveRouteType('wired-headphones');
+          } else if (outputs.length > 0 && /hdmi|display|bose|sonos|marshall/.test(label)) {
+            setActiveRouteType('external-speaker');
+          } else {
+            setActiveRouteType('phone-speaker');
+          }
+        }
+      } catch {
+        // Keep current route type if enumeration is restricted
+      }
+    };
 
-  // Boot: hydrate device-shared preferences only (theme, accent, EQ, sources)
+    refreshRouteType();
+    const unsubscribeNativeRoutes = androidAudioBridge.subscribeAudioRouteChanges(() => {
+      void refreshRouteType();
+    });
+    const onDeviceChange = () => {
+      void refreshRouteType();
+    };
+    navigator.mediaDevices?.addEventListener?.('devicechange', onDeviceChange);
+    return () => {
+      active = false;
+      unsubscribeNativeRoutes();
+      navigator.mediaDevices?.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, []);
+
+  // Sync full DSP graph & native Kotlin Media3 DSP processor whenever audio settings or active route change
+  useEffect(() => {
+    const normalizedBands = migrateLegacyEqBands(preferences.eqBands);
+    const bitPerfect = preferences.bitPerfectMode || 'off';
+    const precision = preferences.outputPrecision || 'float32';
+    const eqMode = preferences.eqMode || 'manual';
+    const dynWarmth = preferences.dynamicToneWarmth ?? 0;
+    const dynMid = preferences.dynamicToneMidrange ?? 0;
+    const dynSpread = preferences.dynamicToneSpread || 'broad';
+    const balance = preferences.stereoBalance ?? 0;
+
+    audioEngine.setDspConfig({
+      eqEnabled: Boolean(preferences.eqEnabled),
+      eqMode,
+      eqGains: normalizedBands,
+      dynamicToneWarmth: dynWarmth,
+      dynamicToneMidrange: dynMid,
+      dynamicToneSpread: dynSpread,
+      stereoBalance: balance,
+      bassBoostDb: Math.max(0, Math.min(12, preferences.bassBoost || 0)),
+      spatialAudioEnabled: Boolean(preferences.spatialAudioEnabled),
+      loudnessNormalization: preferences.loudnessNormalization !== false,
+      disableNormalizationOnSpeaker: preferences.disableNormalizationOnSpeaker !== false,
+      activeRouteType,
+      loudnessGainDb: activeLoudnessGainDbRef.current,
+      bitPerfectMode: bitPerfect,
+      outputPrecision: precision,
+      skipSilenceEnabled: Boolean(preferences.skipSilenceEnabled),
+    });
+
+    androidAudioBridge
+      .setDspSettings({
+        outputPrecision: precision,
+        preferUsbDac: Boolean(preferences.preferUsbDac),
+        bitPerfectMode: bitPerfect,
+        loudnessNormalization: preferences.loudnessNormalization !== false,
+        disableNormalizationOnSpeaker: preferences.disableNormalizationOnSpeaker !== false,
+        loudnessGainDb: activeLoudnessGainDbRef.current,
+        automixEnabled: Boolean(preferences.automixEnabled),
+        automixPerformance: preferences.automixPerformance || 'balanced',
+        skipSilenceEnabled: Boolean(preferences.skipSilenceEnabled),
+        fadeOutBeforePausing: preferences.fadeOutBeforePausing !== false,
+        spatialAudioEnabled: Boolean(preferences.spatialAudioEnabled),
+        eqEnabled: Boolean(preferences.eqEnabled),
+        eqMode,
+        eqPreset: preferences.eqPreset || 'Flat',
+        eqBands: normalizedBands,
+        dynamicToneWarmth: dynWarmth,
+        dynamicToneMidrange: dynMid,
+        dynamicToneSpread: dynSpread,
+        stereoBalance: balance,
+        bassBoost: Math.max(0, Math.min(12, preferences.bassBoost || 0)),
+        crossfadeSeconds: preferences.crossfadeSeconds || 0,
+      })
+      .catch(() => {});
+
+    androidAudioBridge.setCrossfadeNative(preferences.crossfadeSeconds || 0).catch(() => {});
+  }, [
+    preferences.eqEnabled,
+    preferences.eqMode,
+    preferences.eqPreset,
+    preferences.eqBands,
+    preferences.dynamicToneWarmth,
+    preferences.dynamicToneMidrange,
+    preferences.dynamicToneSpread,
+    preferences.stereoBalance,
+    preferences.bassBoost,
+    preferences.spatialAudioEnabled,
+    preferences.loudnessNormalization,
+    preferences.disableNormalizationOnSpeaker,
+    preferences.bitPerfectMode,
+    preferences.outputPrecision,
+    preferences.preferUsbDac,
+    preferences.automixEnabled,
+    preferences.automixPerformance,
+    preferences.skipSilenceEnabled,
+    preferences.fadeOutBeforePausing,
+    preferences.crossfadeSeconds,
+    activeRouteType,
+  ]);
+
+  // Keep Automix thread-pool limit and model manager hydrated
+  useEffect(() => {
+    automixModelManager.init().catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    automixEngine.setPerformanceMode(preferences.automixPerformance || 'balanced');
+  }, [preferences.automixPerformance]);
+
+  // Analyze current & upcoming tracks for LUFS loudness normalization, Skip Silence, and AutoMix transition planning
+  useEffect(() => {
+    activeTrackAnalysisRef.current = null;
+    nextTrackAnalysisRef.current = null;
+    automixTriggeredTrackIdRef.current = null;
+    activeLoudnessGainDbRef.current = 0;
+    audioEngine.setTrackLoudnessLufs(null);
+    audioEngine.setSilenceIntervals([]);
+
+    const cur = currentTrack;
+    if (!cur || activePlaybackEngine !== 'audio') return;
+
+    const needsAnalysis =
+      Boolean(preferences.automixEnabled) ||
+      Boolean(preferences.skipSilenceEnabled) ||
+      preferences.loudnessNormalization !== false;
+    if (!needsAnalysis) return;
+
+    const currentUrl =
+      resolvedSource?.trackId === cur.id && resolvedSource.playbackRef
+        ? resolvedSource.playbackRef
+        : cur.playbackRef;
+    const isAnalyzeableUrl =
+      Boolean(currentUrl) &&
+      (currentUrl.startsWith('http://') ||
+        currentUrl.startsWith('https://') ||
+        currentUrl.startsWith('/') ||
+        currentUrl.startsWith('blob:'));
+    if (!isAnalyzeableUrl) return;
+
+    let cancelled = false;
+    const analysisAbort = new AbortController();
+    const perfMode = preferences.automixPerformance || 'balanced';
+
+    const analyzeUrl = async (trackId: string, url: string) => {
+      if (androidAudioBridge.isNativeAndroidMedia3Available() && !url.startsWith('blob:')) {
+        const resolved = url.startsWith('/') && typeof window !== 'undefined'
+          ? `${window.location.origin}${url}`
+          : url;
+        const nativeAnalysis = await androidAudioBridge.analyzeTrackNativeForAutomix(trackId, resolved, perfMode);
+        if (nativeAnalysis) return nativeAnalysis;
+      }
+      return automixEngine.analyzeTrack(trackId, url, analysisAbort.signal);
+    };
+
+    void analyzeUrl(cur.id, currentUrl).then((analysis) => {
+      if (cancelled || !analysis) return;
+      activeTrackAnalysisRef.current = analysis;
+      const gainDb = computeReplayGainDb(analysis.integratedLufs);
+      activeLoudnessGainDbRef.current = gainDb;
+      audioEngine.setTrackLoudnessLufs(analysis.integratedLufs);
+      audioEngine.setSilenceIntervals(analysis.silentSegments);
+      if (androidAudioBridge.isNativeAndroidMedia3Available()) {
+        const p = prefsRef.current;
+        androidAudioBridge
+          .setDspSettings({
+            outputPrecision: p.outputPrecision || 'float32',
+            preferUsbDac: Boolean(p.preferUsbDac),
+            bitPerfectMode: p.bitPerfectMode || 'off',
+            loudnessNormalization: p.loudnessNormalization !== false,
+            disableNormalizationOnSpeaker: p.disableNormalizationOnSpeaker !== false,
+            loudnessGainDb: gainDb,
+            automixEnabled: Boolean(p.automixEnabled),
+            automixPerformance: p.automixPerformance || 'balanced',
+            skipSilenceEnabled: Boolean(p.skipSilenceEnabled),
+            fadeOutBeforePausing: p.fadeOutBeforePausing !== false,
+            spatialAudioEnabled: Boolean(p.spatialAudioEnabled),
+            eqEnabled: Boolean(p.eqEnabled),
+            eqMode: p.eqMode || 'manual',
+            eqPreset: p.eqPreset || 'Flat',
+            eqBands: migrateLegacyEqBands(p.eqBands),
+            dynamicToneWarmth: p.dynamicToneWarmth ?? 0,
+            dynamicToneMidrange: p.dynamicToneMidrange ?? 0,
+            dynamicToneSpread: p.dynamicToneSpread || 'broad',
+            stereoBalance: p.stereoBalance ?? 0,
+            bassBoost: Math.max(0, Math.min(12, p.bassBoost || 0)),
+            crossfadeSeconds: p.crossfadeSeconds || 0,
+          })
+          .catch(() => {});
+      }
+    });
+
+    if (preferences.automixEnabled && currentIndex >= 0 && currentIndex + 1 < queue.length) {
+      const nextItem = queue[currentIndex + 1];
+      const nextYtId = nextItem ? extractValidTrackYoutubeVideoId(nextItem) : null;
+      const cachedEntry = nextYtId ? getCachedYtmStreamUrl(nextYtId) : null;
+      const cachedNextYtUrl = cachedEntry?.result?.ok ? cachedEntry.result.url : undefined;
+      const nextAnalyzableUrl =
+        nextItem?.playbackRef &&
+        (nextItem.playbackRef.startsWith('http://') ||
+          nextItem.playbackRef.startsWith('https://') ||
+          nextItem.playbackRef.startsWith('/') ||
+          nextItem.playbackRef.startsWith('blob:'))
+          ? nextItem.playbackRef
+          : cachedNextYtUrl;
+      if (nextItem && nextAnalyzableUrl) {
+        audioEngine.preloadTrack(nextAnalyzableUrl).catch(() => {});
+        void analyzeUrl(nextItem.id, nextAnalyzableUrl).then((nextAnalysis) => {
+          if (cancelled || !nextAnalysis) return;
+          nextTrackAnalysisRef.current = nextAnalysis;
+        });
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      analysisAbort.abort();
+    };
+  }, [
+    currentTrack,
+    currentIndex,
+    queue,
+    resolvedSource?.trackId,
+    resolvedSource?.playbackRef,
+    activePlaybackEngine,
+    preferences.automixEnabled,
+    preferences.automixPerformance,
+    preferences.skipSilenceEnabled,
+    preferences.loudnessNormalization,
+  ]);
+
+  // Boot: hydrate device-shared preferences only (theme, accent, EQ, sources) + native Android DataStore settings
   // Personal library data is strictly hydrated per verified Firebase UID after authReady.
   useEffect(() => {
     let active = true;
     (async () => {
       try {
-        const [devicePrefs] = await Promise.all([
+        const [devicePrefs, nativeAudioPrefs] = await Promise.all([
           loadDevicePreferences(),
+          androidAudioBridge.loadNativeAudioSettings(),
           preserveLegacyDataInRecoveryVault().catch(() => null),
         ]);
         if (!active) return;
+        const mergedDevicePrefs: UserPreferences = nativeAudioPrefs
+          ? {
+              ...devicePrefs,
+              ...(nativeAudioPrefs.outputPrecision ? { outputPrecision: nativeAudioPrefs.outputPrecision } : {}),
+              ...(typeof nativeAudioPrefs.preferUsbDac === 'boolean' ? { preferUsbDac: nativeAudioPrefs.preferUsbDac } : {}),
+              ...(nativeAudioPrefs.bitPerfectMode ? { bitPerfectMode: nativeAudioPrefs.bitPerfectMode } : {}),
+              ...(typeof nativeAudioPrefs.loudnessNormalization === 'boolean'
+                ? { loudnessNormalization: nativeAudioPrefs.loudnessNormalization }
+                : {}),
+              ...(typeof nativeAudioPrefs.disableNormalizationOnSpeaker === 'boolean'
+                ? { disableNormalizationOnSpeaker: nativeAudioPrefs.disableNormalizationOnSpeaker }
+                : {}),
+              ...(typeof nativeAudioPrefs.automixEnabled === 'boolean' ? { automixEnabled: nativeAudioPrefs.automixEnabled } : {}),
+              ...(nativeAudioPrefs.automixPerformance ? { automixPerformance: nativeAudioPrefs.automixPerformance } : {}),
+              ...(typeof nativeAudioPrefs.skipSilenceEnabled === 'boolean'
+                ? { skipSilenceEnabled: nativeAudioPrefs.skipSilenceEnabled }
+                : {}),
+              ...(typeof nativeAudioPrefs.fadeOutBeforePausing === 'boolean'
+                ? { fadeOutBeforePausing: nativeAudioPrefs.fadeOutBeforePausing }
+                : {}),
+              ...(typeof nativeAudioPrefs.spatialAudioEnabled === 'boolean'
+                ? { spatialAudioEnabled: nativeAudioPrefs.spatialAudioEnabled }
+                : {}),
+              ...(typeof nativeAudioPrefs.eqEnabled === 'boolean' ? { eqEnabled: nativeAudioPrefs.eqEnabled } : {}),
+              ...(nativeAudioPrefs.eqMode ? { eqMode: nativeAudioPrefs.eqMode } : {}),
+              ...(nativeAudioPrefs.eqPreset ? { eqPreset: nativeAudioPrefs.eqPreset } : {}),
+              ...(Array.isArray(nativeAudioPrefs.eqBands) && nativeAudioPrefs.eqBands.length > 0
+                ? { eqBands: migrateLegacyEqBands(nativeAudioPrefs.eqBands) }
+                : {}),
+              ...(typeof nativeAudioPrefs.dynamicToneWarmth === 'number'
+                ? { dynamicToneWarmth: nativeAudioPrefs.dynamicToneWarmth }
+                : {}),
+              ...(typeof nativeAudioPrefs.dynamicToneMidrange === 'number'
+                ? { dynamicToneMidrange: nativeAudioPrefs.dynamicToneMidrange }
+                : {}),
+              ...(nativeAudioPrefs.dynamicToneSpread ? { dynamicToneSpread: nativeAudioPrefs.dynamicToneSpread } : {}),
+              ...(typeof nativeAudioPrefs.stereoBalance === 'number' ? { stereoBalance: nativeAudioPrefs.stereoBalance } : {}),
+              ...(typeof nativeAudioPrefs.bassBoost === 'number' ? { bassBoost: nativeAudioPrefs.bassBoost } : {}),
+            }
+          : devicePrefs;
         // Only apply device preferences before an account has hydrated its merged preferences
+        const syncedDevicePrefs = preserveDeviceAppIcon(mergedDevicePrefs);
         if (!hydratedUidRef.current) {
-          setPreferences(devicePrefs);
+          setPreferences(syncedDevicePrefs);
         }
         try {
-          localStorage.setItem('wc_theme', devicePrefs.theme);
-          localStorage.setItem('wc_accent', devicePrefs.accentColor);
-          localStorage.setItem('wc_glass', devicePrefs.glassIntensity || 'rich');
-          if (typeof devicePrefs.glassIntensityLevel === 'number') {
-            localStorage.setItem('wc_glass_level', String(clampGlassLevel(devicePrefs.glassIntensityLevel)));
+          localStorage.setItem('wc_theme', syncedDevicePrefs.theme);
+          localStorage.setItem('wc_accent', syncedDevicePrefs.accentColor);
+          localStorage.setItem('wc_glass', syncedDevicePrefs.glassIntensity || 'rich');
+          if (typeof syncedDevicePrefs.glassIntensityLevel === 'number') {
+            localStorage.setItem('wc_glass_level', String(clampGlassLevel(syncedDevicePrefs.glassIntensityLevel)));
           }
         } catch {}
+        // Reconcile native Android launcher icon alias with WebView storage independently of auth
+        const nativeIconId = await syncAppIconWithNativeAndroid();
+        if (active && nativeIconId && isSelectableAppIconId(nativeIconId)) {
+          setPreferences((prev) =>
+            prev.appIcon === nativeIconId ? prev : { ...prev, appIcon: nativeIconId }
+          );
+        }
       } catch (err) {
         console.warn('Device preferences hydration warning:', err);
       }
@@ -1418,6 +1907,76 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  // Support Android hardware back / browser popstate / Escape key to close the WaveChord AI overlay cleanly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleAiPopState = () => {
+      if (aiOverlayOpenRef.current) {
+        const state = window.history.state as Record<string, unknown> | null;
+        if (!state || state.wcOverlay !== 'ai') {
+          pushedAiHistoryRef.current = false;
+          aiOverlayOpenRef.current = false;
+          setAiOverlayOpen(false);
+        }
+      }
+    };
+
+    const handleAndroidBackButton = (e?: Event) => {
+      if (!aiOverlayOpenRef.current) return;
+      if (e && typeof (e as Event).preventDefault === 'function') {
+        (e as Event).preventDefault();
+      }
+      closeAiOverlay();
+    };
+
+    window.addEventListener('popstate', handleAiPopState);
+    document.addEventListener('backbutton', handleAndroidBackButton);
+
+    let capAppHandle: { remove: () => void | Promise<void> } | null = null;
+    const capApp = (
+      window as Window & {
+        Capacitor?: {
+          Plugins?: {
+            App?: {
+              addListener?: (
+                eventName: 'backButton',
+                cb: () => void
+              ) => { remove: () => void | Promise<void> } | Promise<{ remove: () => void | Promise<void> }>;
+            };
+          };
+        };
+      }
+    ).Capacitor?.Plugins?.App;
+
+    if (capApp?.addListener) {
+      try {
+        const maybeHandle = capApp.addListener('backButton', () => {
+          if (aiOverlayOpenRef.current) {
+            closeAiOverlay();
+          }
+        });
+        if (maybeHandle && typeof (maybeHandle as Promise<{ remove: () => void | Promise<void> }>).then === 'function') {
+          (maybeHandle as Promise<{ remove: () => void | Promise<void> }>)
+            .then((h) => {
+              capAppHandle = h;
+            })
+            .catch(() => {});
+        } else if (maybeHandle) {
+          capAppHandle = maybeHandle as { remove: () => void | Promise<void> };
+        }
+      } catch {}
+    }
+
+    return () => {
+      window.removeEventListener('popstate', handleAiPopState);
+      document.removeEventListener('backbutton', handleAndroidBackButton);
+      try {
+        capAppHandle?.remove?.();
+      } catch {}
+    };
+  }, [closeAiOverlay]);
+
   // Persist queue/player state strictly under the active verified UID after hydration
   useEffect(() => {
     const uid = normalizeVerifiedUid(user?.uid);
@@ -1463,6 +2022,76 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [isActiveAccountSession]
+  );
+
+  const stopAudioEngineAndNative = useCallback(() => {
+    audioEngine.stop();
+    if (nativeMedia3ActiveRef.current) {
+      nativeMedia3ActiveRef.current = false;
+      androidAudioBridge.stopNative().catch(() => {});
+    }
+  }, []);
+
+  const playResolvedAudioUrl = useCallback(
+    async (
+      track: Track,
+      src: string,
+      options: { isBlob?: boolean; crossfadeSeconds?: number; startTime?: number; autoplay?: boolean }
+    ) => {
+      const transitionOverride = activeTransitionOverrideRef.current;
+      activeTransitionOverrideRef.current = null;
+      const isResumeOrFailover = typeof options.startTime === 'number' && options.startTime > 0;
+      const effectiveCrossfadeSeconds = isResumeOrFailover
+        ? options.crossfadeSeconds || 0
+        : transitionOverride?.crossfadeSeconds ?? options.crossfadeSeconds ?? 0;
+      const effectiveStartTime = isResumeOrFailover
+        ? options.startTime || 0
+        : transitionOverride?.startTime ?? options.startTime ?? 0;
+
+      const resolvedUrl =
+        !options.isBlob && src.startsWith('/') && typeof window !== 'undefined'
+          ? `${window.location.origin}${src}`
+          : src;
+      const canUseNative =
+        androidAudioBridge.isNativeAndroidMedia3Available() &&
+        !options.isBlob &&
+        Boolean(resolvedUrl) &&
+        !resolvedUrl.startsWith('blob:');
+
+      if (canUseNative) {
+        audioEngine.stop();
+        nativeMedia3ActiveRef.current = true;
+        await androidAudioBridge.setCrossfadeNative(effectiveCrossfadeSeconds);
+        const started = await androidAudioBridge.loadAndPlayNative({
+          trackId: track.id,
+          streamUrl: resolvedUrl,
+          title: track.title,
+          artist: track.artist,
+          album: track.album || '',
+          artworkUrl: getBestArtworkUrl(track),
+          durationSeconds: track.duration || 0,
+          startTimeSeconds: effectiveStartTime,
+          crossfadeSeconds: effectiveCrossfadeSeconds,
+          autoplay: options.autoplay !== false,
+        });
+        if (started) return;
+        nativeMedia3ActiveRef.current = false;
+      }
+
+      if (nativeMedia3ActiveRef.current) {
+        nativeMedia3ActiveRef.current = false;
+        androidAudioBridge.stopNative().catch(() => {});
+      }
+      await audioEngine.loadAndPlay(src, {
+        ...options,
+        crossfadeSeconds: effectiveCrossfadeSeconds,
+        startTime: effectiveStartTime,
+      });
+      if (!options.isBlob && resolvedUrl) {
+        mediaCache.cacheAudioStreamInBackground(track, resolvedUrl);
+      }
+    },
+    []
   );
 
   useEffect(() => {
@@ -1932,6 +2561,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (playbackTimingRef.current?.attemptId === attemptId) {
               const resolvedMs = performance.now();
               playbackTimingRef.current.resolvedMs = resolvedMs;
+              playbackTimingRef.current.firstByteMs = null;
+              playbackTimingRef.current.firstByteLogged = false;
+              playbackTimingRef.current.firstPlayingLogged = false;
               playbackTimingRef.current.cacheStatus = 'none';
               console.log('[PlaybackTiming] Tap -> Resolved URL:', {
                 trackId: originalTrack.id,
@@ -1945,7 +2577,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             }
 
             spotifyPlayer.pause().catch(() => {});
-            await audioEngine.loadAndPlay(cand.track.playbackRef, {
+            await playResolvedAudioUrl(originalTrack, cand.track.playbackRef, {
               isBlob: false,
               startTime: resumePos,
               crossfadeSeconds: resumePos > 0 ? 0 : prefsRef.current.crossfadeSeconds,
@@ -2029,6 +2661,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (playbackTimingRef.current?.attemptId === attemptId) {
             const resolvedMs = performance.now();
             playbackTimingRef.current.resolvedMs = resolvedMs;
+            playbackTimingRef.current.firstByteMs = null;
+            playbackTimingRef.current.firstByteLogged = false;
             playbackTimingRef.current.cacheStatus = 'none';
             playbackTimingRef.current.firstPlayingLogged = false;
             console.log('[PlaybackTiming] Tap -> Resolved URL:', {
@@ -2184,6 +2818,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const startTrackAtIndex = useCallback(
     async (targetIndex: number, list: Track[]) => {
+      activeTransitionOverrideRef.current = pendingAutomixTransitionRef.current;
+      pendingAutomixTransitionRef.current = null;
       const tapMs = performance.now();
       const initialTrack = list[targetIndex];
       if (!initialTrack) return;
@@ -2230,6 +2866,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         title: initialTrack.title,
         tapMs,
         resolvedMs: null,
+        firstByteMs: null,
+        firstByteLogged: false,
         firstPlayingLogged: false,
         cacheStatus: 'none',
       };
@@ -2517,7 +3155,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 payload.track.provider === 'youtube' ||
                 Boolean(payload.track.capabilities?.requiresVisibleVideo);
 
-              // Preserve the catalog presentation metadata (title, artist, artwork) selected by the user
+              // Preserve the catalog presentation metadata (title, artist, artwork) selected by the user,
+              // while ensuring missing or mismatched YouTube thumbnails match the resolved playback videoId
+              const resolvedVideoId =
+                initialTrack.videoId ||
+                payload.officialVideoCandidate?.videoId ||
+                payload.track.videoId;
               const mergedTrack: Track = {
                 ...initialTrack,
                 provider: payload.track.provider || initialTrack.provider,
@@ -2540,10 +3183,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 },
                 duration:
                   payload.track.duration > 40 ? payload.track.duration : initialTrack.duration,
-                videoId:
-                  initialTrack.videoId ||
-                  payload.officialVideoCandidate?.videoId ||
-                  payload.track.videoId,
+                videoId: resolvedVideoId,
+                artwork:
+                  resolveTrackArtwork({ ...initialTrack, videoId: resolvedVideoId }) ||
+                  payload.track.artwork ||
+                  initialTrack.artwork,
               };
               track = mergedTrack;
               setActiveAudioInfo(activeAudioInfo);
@@ -2573,6 +3217,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   const videoTrack: Track = {
                     ...initialTrack,
                     videoId: videoCand.videoId,
+                    artwork:
+                      resolveTrackArtwork({ ...initialTrack, videoId: videoCand.videoId }) ||
+                      videoCand.artwork ||
+                      initialTrack.artwork,
                     playbackRef: videoCand.videoId,
                     provider: 'youtube',
                     playbackStatus: 'official-video',
@@ -2716,7 +3364,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       // Dedicated YouTube-first playback flow with 5-second startup watchdog and strict parallel fallback.
       // Preserves currentTrack & queue completely unmodified and stores resolved stream in resolvedSource.
       if (useYoutubeFirstWithStrictFallback && knownYtVideoId) {
-        audioEngine.stop();
+        stopAudioEngineAndNative();
         spotifyPlayer.pause().catch(() => {});
         try {
           ytControllerRef.current?.pause();
@@ -2847,14 +3495,23 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const resolvedMs = performance.now();
           if (playbackTimingRef.current?.attemptId === attemptId) {
             playbackTimingRef.current.resolvedMs = resolvedMs;
+            playbackTimingRef.current.firstByteMs = null;
+            playbackTimingRef.current.firstByteLogged = false;
             playbackTimingRef.current.cacheStatus = originTag;
             playbackTimingRef.current.firstPlayingLogged = false;
           }
-          console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+          console.log('[PlaybackTiming] Stream URL resolve:', {
             trackId: initialTrack.id,
             videoId: knownYtVideoId,
             title: initialTrack.title,
             tapToResolvedMs: Math.round(resolvedMs - tapMs),
+            sessionLookupMs: stream.timing?.sessionLookupMs ?? null,
+            sessionCacheStatus: stream.timing?.sessionCacheStatus ?? null,
+            serverResolveMs: stream.timing?.streamResolveMs ?? null,
+            clientResolveMs: stream.timing?.clientResolveMs ?? null,
+            codec: stream.codec || 'OPUS',
+            bitrateKbps: stream.bitrateKbps || 128,
+            clientUsed: stream.clientUsed,
             source: 'youtube_music',
             cacheUsed: originTag !== 'none',
             cacheOrigin: originTag,
@@ -2864,7 +3521,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const ytmAudioInfo: AudioStreamInfo = {
             codec: stream.codec || 'AAC',
             container: stream.container || 'M4A/MP4',
-            bitrateKbps: stream.bitrateKbps || 160,
+            bitrateKbps: stream.bitrateKbps || 128,
             sampleRateHz: stream.sampleRateHz || 44100,
             channels: stream.channels || 2,
             isLossless: false,
@@ -2897,7 +3554,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             playbackRef: stream.url,
           });
 
-          await audioEngine.loadAndPlay(stream.url!, {
+          await playResolvedAudioUrl(initialTrack, stream.url!, {
             isBlob: false,
             crossfadeSeconds: prefsRef.current.crossfadeSeconds,
             autoplay: true,
@@ -2906,7 +3563,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             return;
           }
           // If the audio element is already playing immediately on play() resolve, confirm right away
-          if (audioEngine.isPlayingNative()) {
+          if (nativeMedia3ActiveRef.current || audioEngine.isPlayingNative()) {
             confirmYoutubePlaybackStarted(attemptId);
           }
         };
@@ -3040,6 +3697,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             ...track,
             provider: 'youtube',
             videoId: targetYtVideoId,
+            artwork: resolveTrackArtwork({ ...track, videoId: targetYtVideoId }),
             playbackRef: ytmStream.url,
             sourceId: 'youtube_music',
             sourceName: 'YouTube Music',
@@ -3079,7 +3737,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           (track.capabilities.requiresVisibleVideo || track.videoId || track.playbackRef)) ||
           track.playbackStatus === 'official-video')
       ) {
-        audioEngine.stop();
+        stopAudioEngineAndNative();
         spotifyPlayer.pause().catch(() => {});
         setActivePlaybackEngine('youtube');
         activePlaybackEngineRef.current = 'youtube';
@@ -3126,7 +3784,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               cacheOrigin: 'none',
             });
           }
-          await audioEngine.loadAndPlay(blobUrl, {
+          await playResolvedAudioUrl(initialTrack, blobUrl, {
             isBlob: true,
             crossfadeSeconds: prefsRef.current.crossfadeSeconds,
             autoplay: true,
@@ -3135,7 +3793,31 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
 
         if (track.provider === 'local') {
-          setPlayerError('Local audio file is no longer in browser storage. Please re-import it.');
+          const isNativeLocalUri =
+            Boolean(track.playbackRef) &&
+            (track.playbackRef.startsWith('content://') || track.playbackRef.startsWith('file://'));
+          if (isNativeLocalUri && androidAudioBridge.isNativeAndroidMedia3Available()) {
+            spotifyPlayer.pause().catch(() => {});
+            setActiveAudioInfo(
+              track.audioInfo || {
+                codec: 'UNKNOWN',
+                isLossless: false,
+                sourceId: 'local',
+                sourceName: 'Local Device Library',
+              }
+            );
+            await playResolvedAudioUrl(track, track.playbackRef, {
+              isBlob: false,
+              crossfadeSeconds: prefsRef.current.crossfadeSeconds,
+              autoplay: true,
+            });
+            return;
+          }
+          setPlayerError(
+            isNativeLocalUri
+              ? 'Native Android audio playback is required for device content URIs.'
+              : 'Local audio file is no longer in browser storage. Please re-import it.'
+          );
           setIsPlaying(false);
           return;
         }
@@ -3209,7 +3891,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (attemptId !== playbackAttemptRef.current) return;
           try {
             if (candTrack.provider === 'spotify' && candTrack.playbackRef.startsWith('spotify:track:')) {
-              audioEngine.stop();
+              stopAudioEngineAndNative();
               setActivePlaybackEngine('spotify');
               activePlaybackEngineRef.current = 'spotify';
               await spotifyPlayer.playUri(candTrack.playbackRef, 0);
@@ -3230,7 +3912,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   cacheOrigin: 'none',
                 });
               }
-              await audioEngine.loadAndPlay(candTrack.playbackRef, {
+              await playResolvedAudioUrl(candTrack, candTrack.playbackRef, {
                 isBlob: false,
                 crossfadeSeconds: prefsRef.current.crossfadeSeconds,
                 autoplay: true,
@@ -3269,6 +3951,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             const embedTrack: Track = {
               ...initialTrack,
               videoId: fallbackVideoId,
+              artwork: resolveTrackArtwork({ ...initialTrack, videoId: fallbackVideoId }),
               playbackRef: fallbackVideoId,
               provider: 'youtube',
               playbackStatus: 'official-video',
@@ -3284,7 +3967,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             setQueue((prev) =>
               prev.map((qItem, idx) => (idx === targetIndex ? embedTrack : qItem))
             );
-            audioEngine.stop();
+            stopAudioEngineAndNative();
             spotifyPlayer.pause().catch(() => {});
             setActivePlaybackEngine('youtube');
             activePlaybackEngineRef.current = 'youtube';
@@ -3316,6 +3999,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const playTrack = useCallback(
     async (track: Track, newQueue?: Track[]) => {
+      if (track.importStatus === 'not_found' && !extractValidTrackYoutubeVideoId(track)) {
+        pushToast(
+          `"${track.title}" was not found on YouTube Music. Use Retry unmatched to search again.`,
+          'info'
+        );
+        return;
+      }
       let targetQueue = queueRef.current;
       let targetIdx = targetQueue.findIndex((t) => t.id === track.id);
 
@@ -3476,6 +4166,18 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       return;
     }
 
+    if (nativeMedia3ActiveRef.current) {
+      if (isPlaying) {
+        await androidAudioBridge.pauseNative();
+      } else {
+        const ok = await androidAudioBridge.playNative();
+        if (!ok) {
+          await startTrackAtIndex(indexRef.current, queueRef.current);
+        }
+      }
+      return;
+    }
+
     if (isPlaying) {
       audioEngine.pause();
     } else {
@@ -3498,6 +4200,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         currentTrackRef.current.playbackRef.startsWith('spotify:track:'))
     ) {
       spotifyPlayer.seek(seconds).catch(() => {});
+    } else if (nativeMedia3ActiveRef.current) {
+      androidAudioBridge.seekNative(seconds).catch(() => {});
     } else {
       audioEngine.seek(seconds);
     }
@@ -3508,6 +4212,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setVolumeState(clamped);
     setMuted(clamped === 0);
     audioEngine.setVolume(clamped);
+    androidAudioBridge.setVolumeNative(clamped).catch(() => {});
     spotifyPlayer.setVolume(clamped).catch(() => {});
     try {
       ytControllerRef.current?.setVolume(clamped);
@@ -3521,6 +4226,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const effVol = nextMuted ? 0 : volume || 0.7;
     setMuted(nextMuted);
     audioEngine.setVolume(effVol);
+    androidAudioBridge.setVolumeNative(effVol).catch(() => {});
     spotifyPlayer.setVolume(effVol).catch(() => {});
     try {
       ytControllerRef.current?.setVolume(effVol);
@@ -3549,6 +4255,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     const clamped = Math.max(0.5, Math.min(2, rate));
     setPlaybackSpeedState(clamped);
     audioEngine.setPlaybackSpeed(clamped);
+    androidAudioBridge.setPlaybackSpeedNative(clamped).catch(() => {});
     try {
       ytControllerRef.current?.setPlaybackRate(clamped);
     } catch {
@@ -3558,6 +4265,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
   const pauseAllEnginesForSleep = useCallback(() => {
     audioEngine.pause();
+    audioEngine.cancelSleepFadeOut(true);
+    androidAudioBridge.pauseNative().catch(() => {});
+    androidAudioBridge.setSleepFadeOutNative(999_999, false).catch(() => {});
     ytControllerRef.current?.pause();
     spotifyPlayer.pause().catch(() => {});
     setIsPlaying(false);
@@ -3568,6 +4278,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSleepTimerEndOfTrackState(false);
       sleepTimerEndOfTrackRef.current = false;
       if (minutes === null || minutes <= 0) {
+        audioEngine.cancelSleepFadeOut(true);
+        androidAudioBridge.setSleepFadeOutNative(999_999, false).catch(() => {});
         setSleepTimerMinutes(null);
         setSleepTimerEndsAt(null);
         pushToast('Sleep timer cancelled.');
@@ -3584,6 +4296,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setSleepTimerEndOfTrack = useCallback(
     (enabled: boolean) => {
       if (enabled) {
+        audioEngine.cancelSleepFadeOut(true);
+        androidAudioBridge.setSleepFadeOutNative(999_999, false).catch(() => {});
         setSleepTimerMinutes(null);
         setSleepTimerEndsAt(null);
         setSleepTimerEndOfTrackState(true);
@@ -3615,17 +4329,28 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [pushToast]
   );
 
-  // Sleep timer tick
+  // Sleep timer tick (with smooth 30s perceptual fade-out when enabled)
   useEffect(() => {
-    if (!sleepTimerEndsAt) return;
+    if (!sleepTimerEndsAt) {
+      audioEngine.cancelSleepFadeOut(true);
+      androidAudioBridge.setSleepFadeOutNative(999_999, false).catch(() => {});
+      return;
+    }
     const id = window.setInterval(() => {
-      if (Date.now() >= sleepTimerEndsAt) {
+      const remainingMs = sleepTimerEndsAt - Date.now();
+      const fadeEnabled = prefsRef.current.fadeOutBeforePausing !== false;
+      if (remainingMs <= 0) {
         pauseAllEnginesForSleep();
         setSleepTimerMinutes(null);
         setSleepTimerEndsAt(null);
         setSleepTimerEndOfTrackState(false);
         sleepTimerEndOfTrackRef.current = false;
         pushToast('Sleep timer finished — playback paused.', 'info');
+      } else {
+        audioEngine.updateSleepTimerFade(remainingMs, fadeEnabled);
+        if (nativeMedia3ActiveRef.current) {
+          androidAudioBridge.setSleepFadeOutNative(remainingMs, fadeEnabled).catch(() => {});
+        }
       }
     }, 500);
     return () => window.clearInterval(id);
@@ -3716,13 +4441,20 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (playbackTimingRef.current?.attemptId === attemptId) {
               const resolvedMs = performance.now();
               playbackTimingRef.current.resolvedMs = resolvedMs;
+              playbackTimingRef.current.firstByteMs = null;
+              playbackTimingRef.current.firstByteLogged = false;
               playbackTimingRef.current.cacheStatus = 'none';
               playbackTimingRef.current.firstPlayingLogged = false;
-              console.log('[PlaybackTiming] Tap -> Resolved URL:', {
+              console.log('[PlaybackTiming] Stream URL resolve:', {
                 trackId: cur.id,
                 videoId: curYtVideoId,
                 title: cur.title,
                 tapToResolvedMs: Math.round(resolvedMs - playbackTimingRef.current.tapMs),
+                sessionLookupMs: freshStream.timing?.sessionLookupMs ?? null,
+                sessionCacheStatus: freshStream.timing?.sessionCacheStatus ?? null,
+                serverResolveMs: freshStream.timing?.streamResolveMs ?? null,
+                codec: freshStream.codec || 'OPUS',
+                bitrateKbps: freshStream.bitrateKbps || 128,
                 source: 'youtube_music',
                 cacheUsed: false,
                 cacheOrigin: 'none',
@@ -3730,13 +4462,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               });
             }
 
-            await audioEngine.loadAndPlay(freshStream.url, {
+            await playResolvedAudioUrl(cur, freshStream.url, {
               isBlob: false,
               startTime: resumePos,
               crossfadeSeconds: 0,
               autoplay: true,
             });
-            if (attemptId === playbackAttemptRef.current && audioEngine.isPlayingNative()) {
+            if (attemptId === playbackAttemptRef.current && (nativeMedia3ActiveRef.current || audioEngine.isPlayingNative())) {
               confirmYoutubePlaybackStarted(attemptId);
             }
             isFailingOverRef.current = false;
@@ -3848,11 +4580,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (attemptId !== playbackAttemptRef.current) return;
           try {
             if (cand.track.provider === 'spotify' && cand.track.playbackRef.startsWith('spotify:track:')) {
-              audioEngine.stop();
+              stopAudioEngineAndNative();
               await spotifyPlayer.playUri(cand.track.playbackRef, resumePos);
             } else {
               spotifyPlayer.pause().catch(() => {});
-              await audioEngine.loadAndPlay(cand.track.playbackRef, {
+              await playResolvedAudioUrl(cur, cand.track.playbackRef, {
                 isBlob: false,
                 startTime: resumePos,
                 crossfadeSeconds: 0,
@@ -3897,7 +4629,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             if (ytmFallbackStream.ok && ytmFallbackStream.url) {
               try {
                 spotifyPlayer.pause().catch(() => {});
-                await audioEngine.loadAndPlay(ytmFallbackStream.url, {
+                await playResolvedAudioUrl(cur, ytmFallbackStream.url, {
                   isBlob: false,
                   startTime: resumePos,
                   crossfadeSeconds: 0,
@@ -3917,6 +4649,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                   ...cur,
                   provider: 'youtube',
                   videoId: fallbackVideoId,
+                  artwork: resolveTrackArtwork({ ...cur, videoId: fallbackVideoId }),
                   playbackRef: ytmFallbackStream.url,
                   sourceId: 'youtube_music',
                   sourceName: 'YouTube Music',
@@ -3950,6 +4683,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           const embedTrack: Track = {
             ...cur,
             videoId: fallbackVideoId,
+            artwork: resolveTrackArtwork({ ...cur, videoId: fallbackVideoId }),
             playbackRef: fallbackVideoId,
             provider: 'youtube',
             playbackStatus: 'official-video',
@@ -3963,7 +4697,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           };
           sessionTrackRef.current = embedTrack;
           setQueue((prev) => prev.map((qItem, idx) => (idx === curIdx ? embedTrack : qItem)));
-          audioEngine.stop();
+          stopAudioEngineAndNative();
           spotifyPlayer.pause().catch(() => {});
           setActivePlaybackEngine('youtube');
           activePlaybackEngineRef.current = 'youtube';
@@ -3990,6 +4724,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [confirmYoutubePlaybackStarted, isActiveAccountSession, pushToast, runStrictYoutubeFallback]
   );
 
+  useEffect(() => {
+    nextTrackRef.current = nextTrack;
+  }, [nextTrack]);
+
   // Wire audio engine & official Spotify SDK callbacks once
   useEffect(() => {
     audioEngine.setCallbacks({
@@ -3998,6 +4736,31 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (dur > 0) setDuration(dur);
         if (cur > 0 && resolvedSourceRef.current?.provider === 'youtube') {
           confirmYoutubePlaybackStarted(playbackAttemptRef.current);
+        }
+        const activeTrack = currentTrackRef.current;
+        if (
+          activeTrack &&
+          dur > 18 &&
+          prefsRef.current.automixEnabled &&
+          (prefsRef.current.bitPerfectMode || 'off') === 'off' &&
+          !sleepTimerEndOfTrackRef.current &&
+          repeatRef.current !== 'track' &&
+          automixTriggeredTrackIdRef.current !== activeTrack.id &&
+          activeTrackAnalysisRef.current
+        ) {
+          const plan = planAutomixTransition(
+            activeTrackAnalysisRef.current,
+            nextTrackAnalysisRef.current,
+            prefsRef.current.crossfadeSeconds || 4
+          );
+          if (dur - cur <= plan.triggerAtRemainingSec) {
+            automixTriggeredTrackIdRef.current = activeTrack.id;
+            pendingAutomixTransitionRef.current = {
+              crossfadeSeconds: plan.crossfadeDurationSec,
+              startTime: plan.incomingStartSec,
+            };
+            nextTrackRef.current().catch(() => {});
+          }
         }
       },
       onEnded: () => {
@@ -4013,17 +4776,37 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       onPlayStateChange: (playing) => {
         setIsPlaying(playing);
       },
+      onFirstAudioData: ({ loadedDataAtMs, networkTtfbMs }) => {
+        const timing = playbackTimingRef.current;
+        if (timing && timing.attemptId === playbackAttemptRef.current && !timing.firstByteLogged) {
+          timing.firstByteLogged = true;
+          timing.firstByteMs = loadedDataAtMs;
+          console.log('[PlaybackTiming] Time to first byte:', {
+            trackId: timing.trackId,
+            videoId: timing.videoId,
+            title: timing.title,
+            networkTtfbMs,
+            resolvedToFirstAudioDataMs:
+              timing.resolvedMs !== null ? Math.round(loadedDataAtMs - timing.resolvedMs) : null,
+            tapToFirstAudioDataMs: Math.round(loadedDataAtMs - timing.tapMs),
+            cacheUsed: timing.cacheStatus !== 'none',
+            cacheOrigin: timing.cacheStatus,
+          });
+        }
+      },
       onPlaying: () => {
         const timing = playbackTimingRef.current;
         if (timing && timing.attemptId === playbackAttemptRef.current && !timing.firstPlayingLogged) {
           timing.firstPlayingLogged = true;
           const playingMs = performance.now();
-          console.log('[PlaybackTiming] Resolved URL -> First "playing" event:', {
+          console.log('[PlaybackTiming] First "playing" event:', {
             trackId: timing.trackId,
             videoId: timing.videoId,
             title: timing.title,
             resolvedToPlayingMs:
               timing.resolvedMs !== null ? Math.round(playingMs - timing.resolvedMs) : null,
+            firstAudioDataToPlayingMs:
+              timing.firstByteMs !== null ? Math.round(playingMs - timing.firstByteMs) : null,
             tapToPlayingMs: Math.round(playingMs - timing.tapMs),
             cacheUsed: timing.cacheStatus !== 'none',
             cacheOrigin: timing.cacheStatus,
@@ -4065,16 +4848,29 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   }, [nextTrack, triggerRuntimeFallback, pauseAllEnginesForSleep, pushToast, confirmYoutubePlaybackStarted]);
 
-  // Media Session API (lock-screen & OS hardware controls)
+  // Log active track id, title, and resolved thumbnail on every track change via getBestArtworkUrl
+  useEffect(() => {
+    if (!currentTrack) return;
+    const thumbnail = getBestArtworkUrl(currentTrack);
+    console.log('[TrackChange]', {
+      id: currentTrack.id,
+      title: currentTrack.title,
+      thumbnail,
+      videoId: extractValidTrackYoutubeVideoId(currentTrack) || currentTrack.videoId || null,
+    });
+  }, [currentTrack?.id, currentTrack?.title, currentTrack?.artwork, currentTrack?.videoId]);
+
+  // Media Session API (lock-screen & OS hardware controls) using unified getBestArtworkUrl
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator) || !currentTrack) return;
     try {
+      const resolvedArtwork = getBestArtworkUrl(currentTrack);
       navigator.mediaSession.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
         album: currentTrack.album || 'WaveChord',
-        artwork: currentTrack.artwork
-          ? [{ src: currentTrack.artwork, sizes: '512x512', type: 'image/jpeg' }]
+        artwork: resolvedArtwork
+          ? [{ src: resolvedArtwork, sizes: '512x512', type: 'image/jpeg' }]
           : [{ src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png' }],
       });
       navigator.mediaSession.playbackState = isPlaying ? 'playing' : 'paused';
@@ -4156,6 +4952,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       if (effectivePrefs.disabledLyricsProviders && effectivePrefs.disabledLyricsProviders.length > 0) {
         params.set('disabled', effectivePrefs.disabledLyricsProviders.join(','));
+      }
+      if (effectivePrefs.prioritizeSyllableLyrics !== undefined) {
+        params.set('prioritizeSyllable', String(effectivePrefs.prioritizeSyllableLyrics));
       }
       const res = await fetch(`/api/lyrics?${params.toString()}`, { signal });
       if (!res.ok) throw new Error('Lyrics lookup failed');
@@ -4456,12 +5255,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setCurrentIndex((ci) => Math.max(0, ci - 1));
       } else if (idx === indexRef.current && next.length === 0) {
         setCurrentIndex(-1);
-        audioEngine.stop();
+        stopAudioEngineAndNative();
         setIsPlaying(false);
       }
       return next;
     });
-  }, []);
+  }, [stopAudioEngineAndNative]);
 
   const removeQueueIndices = useCallback((indices: number[]) => {
     const removeSet = new Set(indices);
@@ -4471,7 +5270,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const next = prev.filter((_, i) => !removeSet.has(i));
       if (next.length === 0) {
         setCurrentIndex(-1);
-        audioEngine.stop();
+        stopAudioEngineAndNative();
         setIsPlaying(false);
         return next;
       }
@@ -4483,7 +5282,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setCurrentIndex(adjustedCur);
       return next;
     });
-  }, []);
+  }, [stopAudioEngineAndNative]);
 
   const reorderQueue = useCallback((fromIdx: number, toIdx: number) => {
     setQueue((prev) => {
@@ -4503,7 +5302,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   }, []);
 
   const clearQueue = useCallback(() => {
-    audioEngine.stop();
+    stopAudioEngineAndNative();
     spotifyPlayer.pause().catch(() => {});
     ytControllerRef.current?.pause();
     setQueue([]);
@@ -4511,7 +5310,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setIsPlaying(false);
     setCurrentTime(0);
     setDuration(0);
-  }, []);
+  }, [stopAudioEngineAndNative]);
 
   // Combine device-local likes/albums/artists with read-only synced YouTube Music library
   // scoped strictly to (verifiedUid, activeProfileId) and sanitized to music-only history/recs
@@ -4701,12 +5500,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const now = Date.now();
       const ownerUid = getAccountOwnerKey();
       const gen = accountSessionGenRef.current;
+      // Preserve extracted videoId on newly created playlist tracks
+      const normalizedTracks = initialTracks.slice(0, 100).map(ensureTrackPreservesVideoId);
       const playlist: Playlist = {
         id: `pl_${now}_${Math.random().toString(36).slice(2, 7)}`,
         name: name.trim().slice(0, 120) || 'Untitled Playlist',
         description: description.trim().slice(0, 500),
-        artwork: initialTracks[0]?.artwork,
-        tracks: initialTracks.slice(0, 100),
+        artwork: normalizedTracks[0]?.artwork,
+        tracks: normalizedTracks,
+        trackCount: normalizedTracks.length,
         createdAt: now,
         updatedAt: now,
         source: 'local',
@@ -4723,6 +5525,51 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     },
     [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
+
+  const saveImportedPlaylist = useCallback(
+    async (playlist: Playlist, explicitOwnerUid?: string): Promise<Playlist | null> => {
+      const ownerUid = normalizeVerifiedUid(explicitOwnerUid ?? getAccountOwnerKey());
+      const gen = accountSessionGenRef.current;
+      if (!ownerUid) return null;
+      const normalizedTracks = playlist.tracks.slice(0, 500).map(ensureTrackPreservesVideoId);
+      const persisted: Playlist = {
+        ...playlist,
+        tracks: normalizedTracks,
+        trackCount: normalizedTracks.length,
+        source: 'imported',
+        ownerUid,
+        updatedAt: Date.now(),
+      };
+      await savePlaylist(persisted, ownerUid);
+      if (isActiveAccountSession(ownerUid, gen)) {
+        const exists = playlistsRef.current.some((p) => p.id === persisted.id);
+        const nextList = exists
+          ? playlistsRef.current.map((p) => (p.id === persisted.id ? persisted : p))
+          : [persisted, ...playlistsRef.current];
+        playlistsRef.current = nextList;
+        setPlaylists(nextList);
+      }
+      return persisted;
+    },
+    [getAccountOwnerKey, isActiveAccountSession]
+  );
+
+  useEffect(() => {
+    registerImportRuntimeHooks({
+      getAuthHeaders: () => buildIntegrationHeaders(true),
+      onSaveImportedPlaylist: async (pl, ownerUid) => {
+        await saveImportedPlaylist(pl, ownerUid);
+      },
+      onToast: pushToast,
+    });
+    return () => {
+      registerImportRuntimeHooks(null);
+    };
+  }, [buildIntegrationHeaders, saveImportedPlaylist, pushToast]);
+
+  useEffect(() => {
+    handleImportAccountSwitch(user?.uid ?? null);
+  }, [user?.uid]);
 
   const renamePlaylist = useCallback(
     async (id: string, name: string, description: string) => {
@@ -4774,50 +5621,124 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const ownerUid = getAccountOwnerKey();
       const gen = accountSessionGenRef.current;
       if (!ownerUid) return;
-      const target = playlists.find((p) => p.id === playlistId);
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
       if (!target) {
         if (playlistId.startsWith('ytm_lib_pl_')) {
-          pushToast('Imported YouTube Music playlists are read-only.', 'info');
+          pushToast('YouTube Music playlists are read-only in WaveChord.', 'info');
         }
+        return;
+      }
+      const editability = getPlaylistEditability(target);
+      if (!editability.editable) {
+        pushToast(editability.reason || 'This playlist is read-only.', 'info');
         return;
       }
       if (target.tracks.some((t) => t.id === track.id)) {
         pushToast(`"${track.title}" is already in ${target.name}.`);
         return;
       }
+      // Keep extracted videoId on added playlist track so best artwork can be rebuilt on play
+      const normalizedTrack = ensureTrackPreservesVideoId(track);
+      const nextTracks = [...target.tracks, normalizedTrack].slice(0, 100);
       const updated: Playlist = {
         ...target,
-        tracks: [...target.tracks, track].slice(0, 100),
-        artwork: target.artwork || track.artwork,
+        tracks: nextTracks,
+        trackCount: nextTracks.length,
+        artwork: target.artwork || normalizedTrack.artwork,
         updatedAt: Date.now(),
         ownerUid,
       };
       await savePlaylist(updated, ownerUid);
       if (!isActiveAccountSession(ownerUid, gen)) return;
+      playlistsRef.current = playlistsRef.current.map((p) => (p.id === playlistId ? updated : p));
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
       pushToast(`Added "${track.title}" to ${target.name}.`, 'success');
     },
-    [getAccountOwnerKey, isActiveAccountSession, playlists, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   const removeTrackFromPlaylist = useCallback(
-    async (playlistId: string, trackId: string) => {
+    async (
+      playlistId: string,
+      trackId: string
+    ): Promise<{ ok: boolean; error?: string; removedTrackTitle?: string }> => {
       const ownerUid = getAccountOwnerKey();
       const gen = accountSessionGenRef.current;
-      if (!ownerUid) return;
-      const target = playlists.find((p) => p.id === playlistId);
-      if (!target) return;
-      const updated: Playlist = {
-        ...target,
-        tracks: target.tracks.filter((t) => t.id !== trackId),
-        updatedAt: Date.now(),
+
+      if (playlistId.startsWith('ytm_lib_pl_')) {
+        const msg = 'YouTube Music playlists are read-only in WaveChord.';
+        pushToast(msg, 'info');
+        return { ok: false, error: msg };
+      }
+
+      if (!ownerUid) {
+        const msg = 'Sign in to edit playlists.';
+        pushToast(msg, 'error');
+        return { ok: false, error: msg };
+      }
+
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!target) {
+        const msg = 'This playlist cannot be edited.';
+        pushToast(msg, 'info');
+        return { ok: false, error: msg };
+      }
+
+      const editability = getPlaylistEditability(target);
+      if (!editability.editable) {
+        const msg = editability.reason || 'This playlist is read-only.';
+        pushToast(msg, 'info');
+        return { ok: false, error: msg };
+      }
+
+      const { changed, removedTrack, updatedPlaylist } = removeTrackByIdFromPlaylist(
+        target,
+        trackId
+      );
+      if (!changed || !removedTrack) {
+        return { ok: false, error: 'Song was not found in this playlist.' };
+      }
+
+      const persistedTarget: Playlist = {
+        ...updatedPlaylist,
         ownerUid,
       };
-      await savePlaylist(updated, ownerUid);
-      if (!isActiveAccountSession(ownerUid, gen)) return;
-      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+
+      // Update immediately so track list and track count reflect removal without lag
+      const previousSnapshot = target;
+      playlistsRef.current = playlistsRef.current.map((p) =>
+        p.id === playlistId ? persistedTarget : p
+      );
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? persistedTarget : p)));
+
+      try {
+        await savePlaylist(persistedTarget, ownerUid);
+        if (isActiveAccountSession(ownerUid, gen)) {
+          pushToast(`Removed "${removedTrack.title}" from "${target.name}".`, 'info');
+        }
+        return { ok: true, removedTrackTitle: removedTrack.title };
+      } catch (err) {
+        // Restore song if persistence failed so UI never lies about a failed removal
+        if (isActiveAccountSession(ownerUid, gen)) {
+          playlistsRef.current = playlistsRef.current.map((p) =>
+            p.id === playlistId ? previousSnapshot : p
+          );
+          setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? previousSnapshot : p)));
+          pushToast(
+            `Could not remove "${removedTrack.title}" from "${target.name}". Restored to playlist.`,
+            'error'
+          );
+        }
+        return {
+          ok: false,
+          error:
+            err instanceof Error && err.message
+              ? err.message
+              : 'Failed to persist playlist changes.',
+        };
+      }
     },
-    [getAccountOwnerKey, isActiveAccountSession, playlists]
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   const reorderPlaylistTracks = useCallback(
@@ -4825,18 +5746,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const ownerUid = getAccountOwnerKey();
       const gen = accountSessionGenRef.current;
       if (!ownerUid) return;
-      const target = playlists.find((p) => p.id === playlistId);
-      if (!target) return;
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!target || !getPlaylistEditability(target).editable) return;
       if (fromIdx < 0 || toIdx < 0 || fromIdx >= target.tracks.length || toIdx >= target.tracks.length) return;
       const tracks = [...target.tracks];
       const [moved] = tracks.splice(fromIdx, 1);
       tracks.splice(toIdx, 0, moved);
-      const updated: Playlist = { ...target, tracks, updatedAt: Date.now(), ownerUid };
+      const updated: Playlist = {
+        ...target,
+        tracks,
+        trackCount: tracks.length,
+        updatedAt: Date.now(),
+        ownerUid,
+      };
       await savePlaylist(updated, ownerUid);
       if (!isActiveAccountSession(ownerUid, gen)) return;
+      playlistsRef.current = playlistsRef.current.map((p) => (p.id === playlistId ? updated : p));
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
     },
-    [getAccountOwnerKey, isActiveAccountSession, playlists]
+    [getAccountOwnerKey, isActiveAccountSession]
   );
 
   const replacePlaylistTracks = useCallback(
@@ -4844,25 +5772,29 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const ownerUid = getAccountOwnerKey();
       const gen = accountSessionGenRef.current;
       if (!ownerUid) return;
-      const target = playlists.find((p) => p.id === playlistId);
-      if (!target || target.readOnly) {
+      const target = playlistsRef.current.find((p) => p.id === playlistId);
+      if (!target || !getPlaylistEditability(target).editable) {
         if (playlistId.startsWith('ytm_lib_pl_') || target?.readOnly) {
           pushToast('Imported playlists are read-only.', 'info');
         }
         return;
       }
+      // Keep extracted videoId on reordered playlist tracks
+      const normalized = orderedTracks.map(ensureTrackPreservesVideoId);
       const updated: Playlist = {
         ...target,
-        tracks: [...orderedTracks],
+        tracks: normalized,
+        trackCount: normalized.length,
         updatedAt: Date.now(),
         ownerUid,
       };
       await savePlaylist(updated, ownerUid);
       if (!isActiveAccountSession(ownerUid, gen)) return;
+      playlistsRef.current = playlistsRef.current.map((p) => (p.id === playlistId ? updated : p));
       setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
       pushToast('Playlist order saved.', 'success');
     },
-    [getAccountOwnerKey, isActiveAccountSession, playlists, pushToast]
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   const clearHistory = useCallback(async () => {
@@ -4935,20 +5867,35 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!file.type.startsWith('audio/') && !/\.(mp3|wav|flac|ogg|m4a|aac|opus|webm)$/i.test(file.name)) {
           continue;
         }
-        const durationSec = await readAudioDuration(file);
+        const [durationSec, parsedTags, headerInfo] = await Promise.all([
+          readAudioDuration(file),
+          parseLocalAudioMetadata(file),
+          inspectLocalAudioBlob(file, file.name, 0),
+        ]);
         if (!isActiveAccountSession(reqUid, reqGen)) return;
         const meta = parseFilenameMetadata(file.name);
+        const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+        const folderInfo = extractLocalFolderInfo(relPath);
         const id = `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const ext = file.name.split('.').pop()?.toUpperCase() || 'AUDIO';
         const track: Track = {
           id,
           provider: 'local',
-          title: meta.title,
-          artist: meta.artist,
-          album: 'Local Files',
-          artwork: '',
+          title: parsedTags.title || meta.title,
+          artist: parsedTags.artist || meta.artist,
+          album: parsedTags.album || 'Local Files',
+          artwork: parsedTags.artworkDataUrl || '',
           duration: durationSec,
           playbackRef: id,
+          folderPath: folderInfo.folderPath,
+          folderName: folderInfo.folderName,
+          audioInfo: {
+            ...headerInfo,
+            bitrateKbps:
+              durationSec > 1 && file.size > 0
+                ? Math.round((file.size * 8) / (durationSec * 1000))
+                : headerInfo.bitrateKbps,
+          },
           isDownloadable: false,
           isOfflineCached: true,
           capabilities: {
@@ -4960,7 +5907,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             supportsPlaybackSpeed: true,
             supportsOfflineDownload: false,
             isPreviewOnly: false,
-            qualityLabel: `${ext} · Local Lossless/Direct`,
+            qualityLabel: `${ext} · ${headerInfo.isLossless ? 'Lossless Local' : 'Local Audio'}`,
           },
         };
         await saveAudioFile(
@@ -4968,6 +5915,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             id,
             track,
             blob: file,
+            artworkDataUrl: parsedTags.artworkDataUrl,
+            actualCodec: headerInfo.codec,
+            isLossless: headerInfo.isLossless,
             sizeBytes: file.size,
             addedAt: Date.now(),
             kind: 'local',
@@ -4986,6 +5936,163 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
     },
     [getAccountOwnerKey, isActiveAccountSession, refreshStorageState, pushToast]
+  );
+
+  const mapNativeLocalRecordToTrack = useCallback((rec: NativeLocalTrackRecord): Track => {
+    const codecRaw = (rec.codec || '').toUpperCase();
+    const validCodec: AudioCodec =
+      codecRaw === 'FLAC' ||
+      codecRaw === 'ALAC' ||
+      codecRaw === 'WAV' ||
+      codecRaw === 'AAC' ||
+      codecRaw === 'MP3' ||
+      codecRaw === 'OPUS' ||
+      codecRaw === 'OGG'
+        ? codecRaw
+        : 'UNKNOWN';
+    const isLossless = validCodec === 'FLAC' || validCodec === 'ALAC' || validCodec === 'WAV';
+    return {
+      id: rec.id,
+      provider: 'local',
+      title: rec.title || 'Audio Track',
+      artist: rec.artist || 'Unknown Artist',
+      album: rec.album || 'Device Music',
+      artwork: rec.artwork || '',
+      duration: Math.max(0, Math.round(rec.durationSec || 0)),
+      playbackRef: rec.playbackRef,
+      folderPath: rec.folderPath || 'Device Music',
+      folderName: rec.folderName || 'Device Music',
+      audioInfo: {
+        codec: validCodec,
+        bitrateKbps: rec.bitrateKbps || undefined,
+        isLossless,
+        sourceId: 'local',
+        sourceName: 'Local Device Library',
+      },
+      isDownloadable: false,
+      isOfflineCached: true,
+      capabilities: {
+        audioOnly: true,
+        requiresVisibleVideo: false,
+        supportsEqualizer: true,
+        supportsVisualizer: true,
+        supportsCrossfade: true,
+        supportsPlaybackSpeed: true,
+        supportsOfflineDownload: false,
+        isPreviewOnly: false,
+        qualityLabel: rec.qualityLabel || (isLossless ? 'Local Lossless' : 'Local Audio'),
+      },
+    };
+  }, []);
+
+  const mergeNativeLocalTracksForUid = useCallback(
+    async (incoming: Track[], replaceMediaStoreEntries: boolean, reqUid: string, reqGen: number) => {
+      let nextTracks: Track[] = [];
+      setNativeLocalTracks((prev) => {
+        const preserved = replaceMediaStoreEntries
+          ? prev.filter((t) => !t.id.startsWith('local:'))
+          : prev;
+        const byKey = new Map<string, Track>();
+        for (const item of preserved) {
+          byKey.set(item.playbackRef || item.id, item);
+        }
+        for (const item of incoming) {
+          byKey.set(item.playbackRef || item.id, item);
+        }
+        nextTracks = Array.from(byKey.values());
+        return nextTracks;
+      });
+      if (isActiveAccountSession(reqUid, reqGen)) {
+        await saveNativeLocalTracks(nextTracks, reqUid).catch(() => {});
+      }
+    },
+    [isActiveAccountSession]
+  );
+
+  const scanNativeLocalAudio = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    if (!reqUid) return;
+    if (!androidAudioBridge.isNativeAndroidMedia3Available()) {
+      pushToast('Device storage scan is available in the Android app. Select files or a folder here.', 'info');
+      return;
+    }
+    setNativeAudioScanning(true);
+    try {
+      let perm = await androidAudioBridge.checkNativeAudioPermission();
+      if (!perm.granted) {
+        perm = await androidAudioBridge.requestNativeAudioPermission();
+      }
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
+      setNativeAudioPermissionGranted(perm.granted);
+      if (!perm.granted) {
+        pushToast('Audio library permission is needed to scan music stored on your device.', 'info');
+        return;
+      }
+      const res = await androidAudioBridge.scanNativeDeviceAudio();
+      if (!isActiveAccountSession(reqUid, reqGen)) return;
+      if (!res.permissionGranted) {
+        setNativeAudioPermissionGranted(false);
+        pushToast(res.reason || 'Audio library permission was denied.', 'info');
+        return;
+      }
+      const mapped = res.tracks.map(mapNativeLocalRecordToTrack);
+      await mergeNativeLocalTracksForUid(mapped, true, reqUid, reqGen);
+      pushToast(
+        mapped.length > 0
+          ? `Found ${mapped.length} audio ${mapped.length === 1 ? 'track' : 'tracks'} on device.`
+          : 'No music files found in Android MediaStore.',
+        mapped.length > 0 ? 'success' : 'info'
+      );
+    } finally {
+      if (isActiveAccountSession(reqUid, reqGen)) {
+        setNativeAudioScanning(false);
+      }
+    }
+  }, [getAccountOwnerKey, isActiveAccountSession, mapNativeLocalRecordToTrack, mergeNativeLocalTracksForUid, pushToast]);
+
+  const pickNativeLocalAudioFolder = useCallback(async () => {
+    const reqUid = getAccountOwnerKey();
+    const reqGen = accountSessionGenRef.current;
+    if (!reqUid) return;
+    if (!androidAudioBridge.isNativeAndroidMedia3Available()) {
+      return;
+    }
+    setNativeAudioScanning(true);
+    try {
+      const res = await androidAudioBridge.pickNativeAudioFolder();
+      if (!isActiveAccountSession(reqUid, reqGen) || res.cancelled) return;
+      const mapped = res.tracks.map(mapNativeLocalRecordToTrack);
+      await mergeNativeLocalTracksForUid(mapped, false, reqUid, reqGen);
+      pushToast(
+        mapped.length > 0
+          ? `Imported ${mapped.length} tracks from ${res.folderPath || 'folder'}.`
+          : 'No supported audio files found in the selected folder.',
+        mapped.length > 0 ? 'success' : 'info'
+      );
+    } finally {
+      if (isActiveAccountSession(reqUid, reqGen)) {
+        setNativeAudioScanning(false);
+      }
+    }
+  }, [getAccountOwnerKey, isActiveAccountSession, mapNativeLocalRecordToTrack, mergeNativeLocalTracksForUid, pushToast]);
+
+  const removeNativeLocalTrack = useCallback(
+    async (trackId: string) => {
+      const reqUid = getAccountOwnerKey();
+      const reqGen = accountSessionGenRef.current;
+      if (!reqUid) return;
+      let nextTracks: Track[] = [];
+      setNativeLocalTracks((prev) => {
+        nextTracks = prev.filter((t) => t.id !== trackId);
+        return nextTracks;
+      });
+      await saveNativeLocalTracks(nextTracks, reqUid).catch(() => {});
+      if (isActiveAccountSession(reqUid, reqGen)) {
+        pushToast('Removed track from Local Music.', 'info');
+      }
+    },
+    [getAccountOwnerKey, isActiveAccountSession, pushToast]
   );
 
   // ============================================================================
@@ -6312,8 +7419,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (!name) continue;
         const rawId = String((item as any).id || '').trim();
         const id = rawId || `pl_${now}_${Math.random().toString(36).slice(2, 7)}`;
+        // Preserve videoId on imported JSON playlist tracks
         const tracks = Array.isArray((item as any).tracks)
-          ? ((item as any).tracks as Track[]).filter((t) => Boolean(t && t.id && t.title)).slice(0, 100)
+          ? ((item as any).tracks as Track[])
+              .filter((t) => Boolean(t && t.id && t.title))
+              .slice(0, 100)
+              .map(ensureTrackPreservesVideoId)
           : [];
         importedPlaylists.push({
           id,
@@ -6321,6 +7432,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           description: String((item as any).description || '').slice(0, 500),
           artwork: (item as any).artwork || tracks[0]?.artwork,
           tracks,
+          trackCount: tracks.length,
           createdAt: Number((item as any).createdAt) || now,
           updatedAt: Number((item as any).updatedAt) || now,
           source: 'local',
@@ -6446,10 +7558,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       if (payload.preferences && typeof payload.preferences === 'object') {
-        const nextPrefs: UserPreferences = {
+        const nextPrefs: UserPreferences = preserveDeviceAppIcon({
           ...prefsRef.current,
           ...payload.preferences,
-        };
+          accentColor: normalizeAccentKey(
+            payload.preferences.accentColor,
+            normalizeAccentKey(prefsRef.current.accentColor, DEFAULT_ACCENT_KEY)
+          ),
+        });
         if (isActiveAccountSession(ownerUid, gen)) setPreferences(nextPrefs);
         await savePreferences(nextPrefs, ownerUid);
         restoredItems++;
@@ -6503,25 +7619,50 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const updatePreferences = useCallback(
     async (patch: Partial<UserPreferences>) => {
       const ownerUid = getAccountOwnerKey();
-      const next = { ...prefsRef.current, ...patch };
+      const sanitizedPatch: Partial<UserPreferences> =
+        patch.accentColor !== undefined
+          ? {
+              ...patch,
+              accentColor: isValidAccentKey(patch.accentColor)
+                ? patch.accentColor
+                : normalizeAccentKey(prefsRef.current.accentColor, DEFAULT_ACCENT_KEY),
+            }
+          : patch;
+      const next = { ...prefsRef.current, ...sanitizedPatch };
       setPreferences(next);
+      writePlaybackSettingsToLocalStorage(next);
       try {
-        if (patch.theme !== undefined) localStorage.setItem('wc_theme', next.theme);
-        if (patch.accentColor !== undefined) localStorage.setItem('wc_accent', next.accentColor);
+        if (sanitizedPatch.theme !== undefined) localStorage.setItem('wc_theme', next.theme);
+        if (sanitizedPatch.accentColor !== undefined) {
+          localStorage.setItem(LOCAL_STORAGE_ACCENT_KEY, next.accentColor);
+        }
+        if (isSelectableAppIconId(sanitizedPatch.appIcon)) writePersistedAppIconId(sanitizedPatch.appIcon);
       } catch {}
       await savePreferences(next, ownerUid);
+      if (patch.songCacheLimitBytes !== undefined) {
+        void mediaCache.setSongCacheLimit(normalizeSongCacheLimitBytes(next.songCacheLimitBytes));
+      }
+      if (patch.showCachedSongsFolder !== undefined) {
+        void mediaCache.syncShowCachedSongsFolderPreference(Boolean(next.showCachedSongsFolder));
+      }
     },
     [getAccountOwnerKey]
   );
+
+  useEffect(() => {
+    const limit = normalizeSongCacheLimitBytes(preferences.songCacheLimitBytes);
+    void mediaCache.setSongCacheLimit(limit);
+  }, [preferences.songCacheLimitBytes]);
 
   const applyEqPreset = useCallback(
     async (presetName: string) => {
       const bands = EQ_PRESETS[presetName];
       if (!bands) return;
       await updatePreferences({
-        eqEnabled: presetName !== 'Flat',
+        eqEnabled: true,
+        eqMode: 'manual',
         eqPreset: presetName,
-        eqBands: [...bands],
+        eqBands: migrateLegacyEqBands(bands),
       });
     },
     [updatePreferences]
@@ -6552,11 +7693,13 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ) {
           timing.firstPlayingLogged = true;
           const now = performance.now();
-          console.log('[PlaybackTiming] Resolved URL -> First "playing" event:', {
+          console.log('[PlaybackTiming] First "playing" event:', {
             trackId: timing.trackId,
             videoId: timing.videoId,
             title: timing.title,
             resolvedToPlayingMs: Math.round(now - timing.resolvedMs),
+            firstAudioDataToPlayingMs:
+              timing.firstByteMs !== null ? Math.round(now - timing.firstByteMs) : null,
             tapToPlayingMs: Math.round(now - timing.tapMs),
             cacheUsed: timing.cacheStatus !== 'none',
             cacheOrigin: timing.cacheStatus,
@@ -6592,7 +7735,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     (msg: string) => {
       failedSourceIdsRef.current.add('youtube_iframe');
       if (resolvedSourceRef.current?.sourceId === 'youtube_iframe') {
-        audioEngine.stop();
+        stopAudioEngineAndNative();
         spotifyPlayer.pause().catch(() => {});
         try {
           ytControllerRef.current?.pause();
@@ -6618,7 +7761,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
       void triggerRuntimeFallback(msg);
     },
-    [pushToast, triggerRuntimeFallback]
+    [pushToast, stopAudioEngineAndNative, triggerRuntimeFallback]
   );
 
   // Synchronous account-switch cleanup: stops playback, cancels pending requests, clears previous account memory
@@ -6680,7 +7823,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     activeDownloadIdsRef.current.clear();
 
     // 4. Stop all playback engines immediately
-    audioEngine.stop();
+    stopAudioEngineAndNative();
     spotifyPlayer.pause().catch(() => {});
     spotifyPlayer.disconnect();
     try {
@@ -6727,6 +7870,10 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setLyricsLoading(false);
     setTrackLyricsSource('auto');
     setNowPlayingOpen(false);
+    setAiOverlayOpen(false);
+    pushedAiHistoryRef.current = false;
+    setAiMessages([]);
+    setAiDraftPrompt('');
     setSelectedPlaylistId(null);
     setSleepTimerMinutes(null);
     setSleepTimerEndsAt(null);
@@ -6740,6 +7887,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setListeningStats(EMPTY_LISTENING_STATS);
     setRecentSearches([]);
     setLocalFiles([]);
+    setNativeLocalTracks([]);
+    setNativeAudioScanning(false);
+    setNativeAudioPermissionGranted(null);
     setOfflineFiles([]);
     setDownloadProgress({});
     setDownloadQueue([]);
@@ -6783,8 +7933,8 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     setDiscordStatus(null);
     setDiscordConnecting(false);
 
-    // Strip account-scoped preference fields while preserving shared device settings (theme, accent, EQ)
-    setPreferences((prev) => stripAccountScopedPreferences(prev));
+    // Strip account-scoped preference fields while preserving shared device settings (theme, accent, EQ, appIcon)
+    setPreferences((prev) => preserveDeviceAppIcon(stripAccountScopedPreferences(prev)));
   }, []);
 
   // Sync Spotify Library (Playlists + Saved Songs + Saved Albums)
@@ -7114,7 +8264,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
         const detailCacheKey = `${verifiedUid}:${activeProfileScope}:${remoteId}`;
         const hydrated = ytmPlaylistDetailsByKey[detailCacheKey];
-        const tracks = hydrated?.tracks || (Array.isArray(remotePl.tracks) ? remotePl.tracks : []);
+        const tracks = (hydrated?.tracks || (Array.isArray(remotePl.tracks) ? remotePl.tracks : [])).map(
+          ensureTrackPreservesVideoId
+        );
         const trackCount =
           hydrated
             ? Math.max(hydrated.trackCount, tracks.length, typeof remotePl.trackCount === 'number' ? remotePl.trackCount : 0)
@@ -7213,17 +8365,25 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           ) {
             setYtmPlaylistDetailsByKey((prev) => ({
               ...prev,
-              [detailCacheKey]: cachedDetail,
+              [detailCacheKey]: {
+                ...cachedDetail,
+                tracks: (cachedDetail.tracks || []).map(ensureTrackPreservesVideoId),
+              },
             }));
             return;
           }
         }
 
-        const detail = await getYtmPlaylistDetails(remoteId, {
+        const rawDetail = await getYtmPlaylistDetails(remoteId, {
           limit: 150,
           forceRefresh,
           signal,
         });
+        // Preserve videoId across all loaded remote playlist tracks
+        const detail: YouTubeMusicPlaylistDetail = {
+          ...rawDetail,
+          tracks: (rawDetail.tracks || []).map(ensureTrackPreservesVideoId),
+        };
         // Guard against stale async completion after account/profile switch
         if (
           !isActiveAccountSession(verifiedUid, reqGen) ||
@@ -7311,7 +8471,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         ) {
           return;
         }
-        const mergedTracks = mergeUniqueTracks(existing.tracks, nextPage.tracks);
+        const mergedTracks = mergeUniqueTracks(existing.tracks, nextPage.tracks).map(
+          ensureTrackPreservesVideoId
+        );
         const addedCount = mergedTracks.length - existing.tracks.length;
         const nextHasMore =
           addedCount > 0 &&
@@ -7550,6 +8712,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           legacySummary,
           persistedDownloadQueue,
           persistedOfflinePlIds,
+          persistedNativeLocalTracks,
         ] = await Promise.all([
           loadPreferences(verifiedUid),
           loadPlaylists(verifiedUid),
@@ -7567,15 +8730,17 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           inspectLegacyRecoveryArchive(verifiedUid),
           loadDownloadQueueState(verifiedUid),
           loadOfflineSubscribedPlaylistIds(verifiedUid),
+          loadNativeLocalTracks(verifiedUid),
         ]);
 
         if (cancelled || !isActiveAccountSession(verifiedUid, sessionGen)) return;
 
-        // Hydrate strictly this account's device-local library & state
-        setPreferences(mergedPrefs);
+        // Hydrate strictly this account's device-local library & state (never overwrite device-level appIcon)
+        const hydratedPrefs = preserveDeviceAppIcon(mergedPrefs);
+        setPreferences(hydratedPrefs);
         try {
-          localStorage.setItem('wc_theme', mergedPrefs.theme);
-          localStorage.setItem('wc_accent', mergedPrefs.accentColor);
+          localStorage.setItem('wc_theme', hydratedPrefs.theme);
+          localStorage.setItem('wc_accent', hydratedPrefs.accentColor);
         } catch {}
         setPlaylists(userPlaylists);
         setLikedTracks(userLiked);
@@ -7584,8 +8749,34 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         setHistory(userHistory);
         setListeningStats(userStats);
         setRecentSearches(userSearches);
-        setLocalFiles(userLocalFiles.sort((a, b) => b.addedAt - a.addedAt));
-        const hydratedOfflines = userOfflineFiles
+        setNativeLocalTracks(persistedNativeLocalTracks);
+        const hydratedLocals = userLocalFiles
+          .map((record) =>
+            record.artworkDataUrl
+              ? {
+                  ...record,
+                  track: {
+                    ...record.track,
+                    artwork: record.artworkDataUrl,
+                  },
+                }
+              : record
+          )
+          .sort((a, b) => b.addedAt - a.addedAt);
+        setLocalFiles(hydratedLocals);
+
+        const validOfflines: StoredAudioFile[] = [];
+        for (const record of userOfflineFiles) {
+          const check = validateStoredAudioAssociation(record);
+          if (!check.valid) {
+            await deleteAudioFile(record.id, verifiedUid).catch(() => {});
+            continue;
+          }
+          validOfflines.push(record);
+        }
+        if (cancelled || !isActiveAccountSession(verifiedUid, sessionGen)) return;
+
+        const hydratedOfflines = validOfflines
           .map((record) =>
             record.artworkDataUrl
               ? {
@@ -7599,7 +8790,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           )
           .sort((a, b) => b.addedAt - a.addedAt);
         setOfflineFiles(hydratedOfflines);
-        setStorageStats(userStorageStats);
+        setStorageStats(
+          validOfflines.length !== userOfflineFiles.length
+            ? await getStorageStats(verifiedUid)
+            : userStorageStats
+        );
         setLegacyRecovery(legacySummary);
         setDownloadQueue(persistedDownloadQueue);
         downloadQueueRef.current = persistedDownloadQueue;
@@ -7939,7 +9134,19 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
       if (!res.ok) return [];
       const data = (await res.json()) as { tracks?: Track[] };
-      return Array.isArray(data.tracks) ? data.tracks : [];
+      const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+      if (tracks.length > 0) {
+        setSpotifyLibrary((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            playlists: prev.playlists.map((p) =>
+              p.id === playlistId ? { ...p, tracks, tracksLoaded: true } : p
+            ),
+          };
+        });
+      }
+      return tracks;
     },
     [buildIntegrationHeaders, spotifyLibrary]
   );
@@ -7954,7 +9161,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
     if (!res.ok) return [];
     const data = (await res.json()) as { tracks?: Track[] };
-    return Array.isArray(data.tracks) ? data.tracks : [];
+    const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+    if (tracks.length > 0) {
+      setSpotifyLibrary((prev) => (prev ? { ...prev, savedTracks: tracks } : prev));
+    }
+    return tracks;
   }, [buildIntegrationHeaders, spotifyLibrary]);
 
   const importPlaylistToLibrary = useCallback(
@@ -7962,12 +9173,15 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const now = Date.now();
       const ownerUid = getAccountOwnerKey();
       const gen = accountSessionGenRef.current;
+      // Preserve extracted videoId on playlists imported into Library
+      const normalizedTracks = tracks.slice(0, 100).map(ensureTrackPreservesVideoId);
       const playlist: Playlist = {
         id: `pl_${now}_${Math.random().toString(36).slice(2, 7)}`,
         name: name.trim().slice(0, 120) || 'Imported Playlist',
         description: description.trim().slice(0, 500),
-        artwork: artwork || tracks[0]?.artwork,
-        tracks: tracks.slice(0, 100),
+        artwork: artwork || normalizedTracks[0]?.artwork,
+        tracks: normalizedTracks,
+        trackCount: normalizedTracks.length,
         createdAt: now,
         updatedAt: now,
         source: 'local',
@@ -8343,8 +9557,76 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       onSeekTo: (sec) => {
         seekTo(sec);
       },
+      onNativeTimeUpdate: (cur, dur) => {
+        if (!nativeMedia3ActiveRef.current) return;
+        setCurrentTime(cur);
+        if (dur > 0) setDuration(dur);
+        if (cur > 0 && resolvedSourceRef.current?.provider === 'youtube') {
+          confirmYoutubePlaybackStarted(playbackAttemptRef.current);
+        }
+        const activeTrack = currentTrackRef.current;
+        if (
+          activeTrack &&
+          dur > 18 &&
+          prefsRef.current.automixEnabled &&
+          (prefsRef.current.bitPerfectMode || 'off') === 'off' &&
+          !sleepTimerEndOfTrackRef.current &&
+          repeatRef.current !== 'track' &&
+          automixTriggeredTrackIdRef.current !== activeTrack.id &&
+          activeTrackAnalysisRef.current
+        ) {
+          const plan = planAutomixTransition(
+            activeTrackAnalysisRef.current,
+            nextTrackAnalysisRef.current,
+            prefsRef.current.crossfadeSeconds || 4
+          );
+          if (dur - cur <= plan.triggerAtRemainingSec) {
+            automixTriggeredTrackIdRef.current = activeTrack.id;
+            pendingAutomixTransitionRef.current = {
+              crossfadeSeconds: plan.crossfadeDurationSec,
+              startTime: plan.incomingStartSec,
+            };
+            nextTrackRef.current().catch(() => {});
+          }
+        }
+      },
+      onNativePlayStateChange: (playing) => {
+        if (!nativeMedia3ActiveRef.current) return;
+        setIsPlaying(playing);
+        if (playing) {
+          setIsBuffering(false);
+          if (resolvedSourceRef.current?.provider === 'youtube') {
+            confirmYoutubePlaybackStarted(playbackAttemptRef.current);
+          }
+        }
+      },
+      onNativeEnded: () => {
+        if (!nativeMedia3ActiveRef.current) return;
+        if (sleepTimerEndOfTrackRef.current) {
+          pauseAllEnginesForSleep();
+          setSleepTimerEndOfTrackState(false);
+          sleepTimerEndOfTrackRef.current = false;
+          pushToast('Sleep timer finished — playback paused.', 'info');
+          return;
+        }
+        nextTrack();
+      },
+      onNativeError: (msg) => {
+        if (!nativeMedia3ActiveRef.current) return;
+        triggerRuntimeFallback(msg);
+      },
     });
-  }, [isPlaying, togglePlayPause, prevTrack, nextTrack, seekTo]);
+  }, [
+    isPlaying,
+    togglePlayPause,
+    prevTrack,
+    nextTrack,
+    seekTo,
+    pauseAllEnginesForSleep,
+    pushToast,
+    triggerRuntimeFallback,
+    confirmYoutubePlaybackStarted,
+  ]);
 
   useEffect(() => {
     androidAudioBridge.updateTrackMetadata(currentTrack, activeAudioInfo);
@@ -8522,11 +9804,11 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       try {
         if (candidate.track.provider === 'spotify' && candidate.track.playbackRef.startsWith('spotify:track:')) {
-          audioEngine.stop();
+          stopAudioEngineAndNative();
           await spotifyPlayer.playUri(candidate.track.playbackRef, resumePosition);
         } else {
           spotifyPlayer.pause().catch(() => {});
-          await audioEngine.loadAndPlay(candidate.track.playbackRef, {
+          await playResolvedAudioUrl(cur, candidate.track.playbackRef, {
             isBlob: false,
             startTime: resumePosition,
             crossfadeSeconds: 0,
@@ -8567,6 +9849,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       audioEngine.pause();
+      if (nativeMedia3ActiveRef.current) {
+        androidAudioBridge.pauseNative().catch(() => {});
+      }
       spotifyPlayer.pause().catch(() => {});
       setIsPlaying(false);
       setOfficialVideoModal({
@@ -8674,6 +9959,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 }
                 if (!remote.isPlaying) {
                   audioEngine.pause();
+                  if (nativeMedia3ActiveRef.current) androidAudioBridge.pauseNative().catch(() => {});
                   ytControllerRef.current?.pause();
                   setIsPlaying(false);
                 }
@@ -8692,9 +9978,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               seekTo(targetPos);
             }
             if (remote.isPlaying && !audioEngine.isPlayingNative() && activePlaybackEngineRef.current === 'audio') {
-              audioEngine.play().catch(() => {});
+              if (nativeMedia3ActiveRef.current) {
+                androidAudioBridge.playNative().catch(() => {});
+              } else {
+                audioEngine.play().catch(() => {});
+              }
             } else if (!remote.isPlaying) {
               audioEngine.pause();
+              if (nativeMedia3ActiveRef.current) androidAudioBridge.pauseNative().catch(() => {});
               ytControllerRef.current?.pause();
             }
             window.setTimeout(() => {
@@ -8939,6 +10230,14 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setPlaylistModalTrack,
       quickSearchQuery,
       triggerQuickSearch,
+      aiOverlayOpen,
+      openAiOverlay,
+      closeAiOverlay,
+      aiMessages,
+      setAiMessages,
+      aiDraftPrompt,
+      setAiDraftPrompt,
+      clearAiConversation,
       user,
       authReady,
       authSigningIn,
@@ -9105,6 +10404,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       loadMoreYtmLikedTracks,
       loadMoreYtmHistoryTracks,
       createPlaylist,
+      saveImportedPlaylist,
       renamePlaylist,
       deletePlaylist,
       addTrackToPlaylist,
@@ -9121,6 +10421,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       removeRecentSearch,
       clearRecentSearches,
       localFiles,
+      nativeLocalTracks,
+      nativeAudioScanning,
+      nativeAudioPermissionGranted,
       offlineFiles,
       downloadProgress,
       downloadQueue,
@@ -9128,6 +10431,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       storageStats,
       requestStoragePersistence,
       importLocalAudioFiles,
+      scanNativeLocalAudio,
+      pickNativeLocalAudioFolder,
+      removeNativeLocalTrack,
       downloadTrackForOffline,
       downloadPlaylistForOffline,
       downloadAlbumForOffline,
@@ -9161,6 +10467,12 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       playlistModalTrack,
       quickSearchQuery,
       triggerQuickSearch,
+      aiOverlayOpen,
+      openAiOverlay,
+      closeAiOverlay,
+      aiMessages,
+      aiDraftPrompt,
+      clearAiConversation,
       user,
       authReady,
       authSigningIn,
@@ -9320,6 +10632,7 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       loadMoreYtmLikedTracks,
       loadMoreYtmHistoryTracks,
       createPlaylist,
+      saveImportedPlaylist,
       renamePlaylist,
       deletePlaylist,
       addTrackToPlaylist,
@@ -9336,6 +10649,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       removeRecentSearch,
       clearRecentSearches,
       localFiles,
+      nativeLocalTracks,
+      nativeAudioScanning,
+      nativeAudioPermissionGranted,
       offlineFiles,
       downloadProgress,
       downloadQueue,
@@ -9343,6 +10659,9 @@ export const WaveChordProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       storageStats,
       requestStoragePersistence,
       importLocalAudioFiles,
+      scanNativeLocalAudio,
+      pickNativeLocalAudioFolder,
+      removeNativeLocalTrack,
       downloadTrackForOffline,
       downloadPlaylistForOffline,
       downloadAlbumForOffline,

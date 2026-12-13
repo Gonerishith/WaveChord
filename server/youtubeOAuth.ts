@@ -9,6 +9,7 @@ import type {
 } from '../src/types/music.ts';
 import { getInnertubePlaylistTracks, getInnertubeUpNextTracks } from './innertube.ts';
 import { getOwnerKeyFromRequest, getRequestOrigin, parseCookieValue } from './spotify.ts';
+import { filterGenuineMusicArtists } from '../src/lib/musicFilter.ts';
 
 const GOOGLE_YOUTUBE_SCOPES = [
   'openid',
@@ -1074,7 +1075,7 @@ export async function syncYouTubeMusicLibrary(req: Request): Promise<{
       likedTracks,
       playlists,
       savedAlbums: [],
-      followedArtists,
+      followedArtists: filterGenuineMusicArtists(followedArtists, likedTracks),
       historyTracks: [],
       recommendations,
       mixes,

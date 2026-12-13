@@ -1,9 +1,10 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Clock,
   Compass,
   Download,
+  EyeOff,
   FileAudio,
   FolderPlus,
   Gauge,
@@ -14,7 +15,9 @@ import {
   Info,
   Keyboard,
   Languages,
+  LayoutGrid,
   Library,
+  Loader2,
   Palette,
   Pause,
   Play,
@@ -25,15 +28,32 @@ import {
   SkipForward,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Trash2,
   Upload,
+  Video,
+  Users,
+  Volume2,
   Watch,
   Wifi,
   X,
 } from 'lucide-react';
 import { useWaveChord } from '../../context/WaveChordContext';
+import {
+  SELECTABLE_APP_ICONS,
+  applySelectableAppIcon,
+  getNativeAndroidAppIconStatus,
+  isAndroidNativeAppIconSupported,
+  isSelectableAppIconId,
+  readPersistedAppIconId,
+  subscribeAppIconChange,
+  writePersistedAppIconId,
+  type SelectableAppIcon,
+} from '../../lib/appIcons';
 import { EQ_LABELS, EQ_PRESETS } from '../../lib/audioEngine';
+import { detectMatchingEqPreset } from '../../lib/audioPresets';
 import { evaluateWifiDownloadConstraint } from '../../lib/audioMetadataExport';
+import { StorageSettingsSubpage } from './StorageSettingsSubpage';
 import {
   LIQUID_GLASS_PRESETS,
   clampGlassLevel,
@@ -41,7 +61,7 @@ import {
   getPresetDefaultLevel,
   inferPresetFromLevel,
 } from '../../lib/liquidGlass';
-import type { AccentKey, AudioQualityPreference, GlassIntensity, ThemeMode } from '../../types/music';
+import type { AudioQualityPreference, GlassIntensity, ThemeMode } from '../../types/music';
 import { GlassSegmentedControl } from '../LiquidGlass';
 import {
   SettingsGroup,
@@ -83,7 +103,11 @@ export const AudioQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
   const handleBandChange = async (idx: number, gain: number) => {
     const nextBands = [...preferences.eqBands];
     nextBands[idx] = gain;
-    await updatePreferences({ eqEnabled: true, eqPreset: 'Custom', eqBands: nextBands });
+    await updatePreferences({
+      eqEnabled: true,
+      eqPreset: detectMatchingEqPreset(nextBands),
+      eqBands: nextBands,
+    });
   };
 
   return (
@@ -141,7 +165,7 @@ export const AudioQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
         <SettingsSectionTitle>Equalizer</SettingsSectionTitle>
         <SettingsGroup>
           <SettingsToggleRow
-            title="Enable 5-band equalizer"
+            title="Enable 7-band equalizer"
             checked={preferences.eqEnabled}
             onChange={(val) => updatePreferences({ eqEnabled: val })}
           />
@@ -152,25 +176,27 @@ export const AudioQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
             showChevron
           />
           <div className="px-4 py-4 space-y-4">
-            <div className="grid grid-cols-5 gap-2">
+            <div className="grid grid-cols-7 gap-1.5">
               {EQ_LABELS.map((label, idx) => {
                 const gain = preferences.eqBands[idx] ?? 0;
                 return (
                   <div key={label} className="flex flex-col items-center gap-1.5">
-                    <span className="text-[11px] font-mono text-zinc-600 dark:text-zinc-400 tabular-nums">
-                      {gain > 0 ? `+${gain}` : gain} dB
+                    <span className="text-[10.5px] font-mono text-zinc-600 dark:text-zinc-400 tabular-nums">
+                      {gain > 0 ? `+${gain}` : gain}
                     </span>
                     <input
                       type="range"
                       min={-12}
                       max={12}
-                      step={1}
+                      step={0.5}
                       value={gain}
                       aria-label={`${label} gain`}
                       onChange={(e) => handleBandChange(idx, Number(e.target.value))}
-                      className="w-full accent-[#1ed760] cursor-pointer"
+                      className="w-full wc-accent-range cursor-pointer"
                     />
-                    <span className="text-[11px] text-zinc-600 dark:text-zinc-400">{label}</span>
+                    <span className="text-[10px] text-zinc-600 dark:text-zinc-400 truncate max-w-full">
+                      {label.replace(' Hz', '').replace(' kHz', 'k')}
+                    </span>
                   </div>
                 );
               })}
@@ -187,11 +213,11 @@ export const AudioQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
                 type="range"
                 min={0}
                 max={12}
-                step={1}
+                step={0.5}
                 value={preferences.bassBoost}
                 aria-label="Bass boost"
                 onChange={(e) => updatePreferences({ bassBoost: Number(e.target.value) })}
-                className="w-full accent-[#1ed760] cursor-pointer"
+                className="w-full wc-accent-range cursor-pointer"
               />
             </div>
           </div>
@@ -688,116 +714,16 @@ export const DownloadQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
   );
 };
 
-/* 3. Playback */
-export const PlaybackSubpage: React.FC<SubpageProps> = ({ onBack }) => {
-  const {
-    preferences,
-    updatePreferences,
-    autoplay,
-    toggleAutoplay,
-    playbackSpeed,
-    setPlaybackSpeed,
-    sleepTimerMinutes,
-    setSleepTimer,
-  } = useWaveChord();
-
-  const [picker, setPicker] = useState<'speed' | 'sleep' | null>(null);
-
-  return (
-    <SettingsPageShell title="Playback" onBack={onBack}>
-      <div>
-        <SettingsSectionTitle>Transitions & queue</SettingsSectionTitle>
-        <SettingsGroup>
-          <div className="px-4 py-3.5 space-y-2">
-            <div className="flex items-center justify-between">
-              <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100">Crossfade</p>
-              <span className="text-[13px] font-mono text-zinc-600 dark:text-zinc-400 tabular-nums">
-                {preferences.crossfadeSeconds === 0 ? 'Off' : `${preferences.crossfadeSeconds}s`}
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={12}
-              step={1}
-              value={preferences.crossfadeSeconds}
-              aria-label="Crossfade duration"
-              onChange={(e) => updatePreferences({ crossfadeSeconds: Number(e.target.value) })}
-              className="w-full accent-[#1ed760] cursor-pointer"
-            />
-          </div>
-
-          <SettingsToggleRow
-            title="Gapless playback"
-            subtitle="Eliminate silence between consecutive tracks"
-            checked={preferences.gaplessPlayback}
-            onChange={(val) => updatePreferences({ gaplessPlayback: val })}
-          />
-
-          <SettingsToggleRow
-            title="Autoplay similar music"
-            subtitle="Continue playing related tracks after queue finishes"
-            checked={autoplay}
-            onChange={() => toggleAutoplay()}
-          />
-        </SettingsGroup>
-      </div>
-
-      <div>
-        <SettingsSectionTitle>Controls</SettingsSectionTitle>
-        <SettingsGroup>
-          <SettingsRow
-            icon={<Gauge className="w-5 h-5" />}
-            title="Playback speed"
-            value={`${playbackSpeed}×`}
-            onClick={() => setPicker('speed')}
-            showChevron
-          />
-          <SettingsRow
-            icon={<Clock className="w-5 h-5" />}
-            title="Sleep timer"
-            value={sleepTimerMinutes ? `${sleepTimerMinutes} min` : 'Off'}
-            onClick={() => setPicker('sleep')}
-            showChevron
-          />
-        </SettingsGroup>
-      </div>
-
-      <SettingsPickerSheet<number>
-        open={picker === 'speed'}
-        title="Playback speed"
-        selectedValue={playbackSpeed}
-        onSelect={(val) => setPlaybackSpeed(val)}
-        onClose={() => setPicker(null)}
-        options={[
-          { value: 0.75, label: '0.75×' },
-          { value: 0.9, label: '0.9×' },
-          { value: 1, label: '1.0× (Normal)' },
-          { value: 1.15, label: '1.15×' },
-          { value: 1.25, label: '1.25×' },
-          { value: 1.5, label: '1.5×' },
-          { value: 2, label: '2.0×' },
-        ]}
-      />
-
-      <SettingsPickerSheet<number>
-        open={picker === 'sleep'}
-        title="Sleep timer"
-        selectedValue={sleepTimerMinutes ?? 0}
-        onSelect={(val) => setSleepTimer(val === 0 ? null : val)}
-        onClose={() => setPicker(null)}
-        options={[
-          { value: 0, label: 'Off' },
-          { value: 15, label: '15 minutes' },
-          { value: 30, label: '30 minutes' },
-          { value: 45, label: '45 minutes' },
-          { value: 60, label: '60 minutes' },
-          { value: 90, label: '90 minutes' },
-        ]}
-      />
-    </SettingsPageShell>
-  );
-};
+/* 3. Playback, Bit-Perfect, Automix Performance, Equalizer & Presets */
+export {
+  AutomixPerformanceSubpage,
+  BitPerfectOutputSubpage,
+  PlaybackSubpage,
+} from './PlaybackSettingsSubpage';
+export {
+  EqualizerPresetSubpage,
+  EqualizerSubpage,
+} from './EqualizerSettingsSubpage';
 
 /* 4. Content Preferences */
 const MUSIC_LANGUAGES = [
@@ -829,7 +755,51 @@ export const ContentPreferencesSubpage: React.FC<SubpageProps> = ({ onBack }) =>
   };
 
   return (
-    <SettingsPageShell title="Content preferences" onBack={onBack}>
+    <SettingsPageShell title="Content Preferences" onBack={onBack}>
+      <div>
+        <SettingsGroup>
+          <SettingsToggleRow
+            icon={<Video className="w-5 h-5" />}
+            title="Prefer music-only version"
+            subtitle="Music videos play as their audio version, and the next track in the queue is converted ahead of time so Automix and crossfade work"
+            checked={preferences.preferMusicOnlyVersion !== false}
+            onChange={(val) => updatePreferences({ preferMusicOnlyVersion: val })}
+          />
+          <SettingsToggleRow
+            icon={<EyeOff className="w-5 h-5" />}
+            title="Hide Recents"
+            checked={Boolean(preferences.hideRecents)}
+            onChange={(val) => updatePreferences({ hideRecents: val })}
+          />
+          <SettingsToggleRow
+            icon={<EyeOff className="w-5 h-5" />}
+            title="Hide videos from Home"
+            subtitle="Shelves of only videos go too. Search, artists and playlists still show them"
+            checked={Boolean(preferences.hideVideosFromHome)}
+            onChange={(val) => updatePreferences({ hideVideosFromHome: val })}
+          />
+          <SettingsToggleRow
+            icon={<Sparkles className="w-5 h-5" />}
+            title="Hide Top Picks for You"
+            checked={Boolean(preferences.hideTopPicksForYou)}
+            onChange={(val) => updatePreferences({ hideTopPicksForYou: val })}
+          />
+          <SettingsToggleRow
+            icon={<Star className="w-5 h-5" />}
+            title="Hide Find Your Mood"
+            checked={Boolean(preferences.hideFindYourMood)}
+            onChange={(val) => updatePreferences({ hideFindYourMood: val })}
+          />
+          <SettingsToggleRow
+            icon={<LayoutGrid className="w-5 h-5" />}
+            title="Square video thumbnails"
+            subtitle="Show music videos as squares everywhere, including the player"
+            checked={Boolean(preferences.squareVideoThumbnails)}
+            onChange={(val) => updatePreferences({ squareVideoThumbnails: val })}
+          />
+        </SettingsGroup>
+      </div>
+
       <div>
         <SettingsSectionTitle>YouTube Music integration display</SettingsSectionTitle>
         <SettingsGroup>
@@ -888,7 +858,7 @@ export const ContentPreferencesSubpage: React.FC<SubpageProps> = ({ onBack }) =>
                 title={lang}
                 onClick={() => toggleLanguage(lang)}
                 rightElement={
-                  active ? <Check className="w-4 h-4 text-emerald-600 dark:text-[#1ed760]" /> : undefined
+                  active ? <Check className="w-4 h-4 wc-accent-text" /> : undefined
                 }
               />
             );
@@ -909,271 +879,7 @@ export const ContentPreferencesSubpage: React.FC<SubpageProps> = ({ onBack }) =>
 };
 
 /* 5. Appearance */
-export const AppearanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
-  const { preferences, updatePreferences, currentTrack } = useWaveChord();
-  const [picker, setPicker] = useState<'theme' | 'accent' | null>(null);
-
-  const themeLabel =
-    preferences.theme === 'system'
-      ? 'System'
-      : preferences.theme === 'amoled'
-      ? 'AMOLED Black'
-      : preferences.theme === 'light'
-      ? 'Light'
-      : 'Dark';
-
-  const currentPreset: GlassIntensity = preferences.glassIntensity || 'rich';
-  const currentLevel = clampGlassLevel(
-    preferences.glassIntensityLevel,
-    getPresetDefaultLevel(currentPreset)
-  );
-  const activePresetDef =
-    LIQUID_GLASS_PRESETS.find((p) => p.id === currentPreset) ?? LIQUID_GLASS_PRESETS[2];
-  const presetLabel = getGlassPresetLabel(currentPreset);
-
-  const handleSelectPreset = (presetId: GlassIntensity) => {
-    const level = getPresetDefaultLevel(presetId);
-    const syncedBlur = presetId === 'subtle' ? 10 : presetId === 'balanced' ? 18 : 16;
-    updatePreferences({
-      glassIntensity: presetId,
-      glassIntensityLevel: level,
-      blurIntensity: syncedBlur,
-    });
-  };
-
-  const handleIntensitySliderChange = (nextLevel: number) => {
-    const clamped = clampGlassLevel(nextLevel);
-    const inferredPreset = inferPresetFromLevel(clamped);
-    const syncedBlur = Math.round(6 + (clamped / 100) * 14);
-    updatePreferences({
-      glassIntensity: inferredPreset,
-      glassIntensityLevel: clamped,
-      blurIntensity: syncedBlur,
-    });
-  };
-
-  const previewTitle = currentTrack?.title || 'Blest';
-  const previewArtist = currentTrack?.artist || 'Yuno';
-
-  return (
-    <SettingsPageShell title="Appearance" onBack={onBack}>
-      <div>
-        <SettingsSectionTitle>Theme & color</SettingsSectionTitle>
-        <SettingsGroup>
-          <SettingsRow
-            icon={<Palette className="w-5 h-5" />}
-            title="Theme"
-            value={themeLabel}
-            onClick={() => setPicker('theme')}
-            showChevron
-          />
-          <SettingsRow
-            title="Accent color"
-            value={preferences.accentColor.charAt(0).toUpperCase() + preferences.accentColor.slice(1)}
-            onClick={() => setPicker('accent')}
-            showChevron
-          />
-          <SettingsToggleRow
-            icon={<Sparkles className="w-5 h-5" />}
-            title="Dynamic artwork colors"
-            subtitle="Tint Now Playing and glass highlights from current album art"
-            checked={preferences.dynamicArtworkColors}
-            onChange={(val) => updatePreferences({ dynamicArtworkColors: val })}
-          />
-        </SettingsGroup>
-      </div>
-
-      <div>
-        <SettingsSectionTitle>Liquid Glass</SettingsSectionTitle>
-        <SettingsGroup>
-          {/* Live optical Liquid Glass preview */}
-          <div className="p-4">
-            <div className="relative rounded-[24px] overflow-hidden border border-black/[0.06] dark:border-white/[0.08] bg-zinc-100 dark:bg-zinc-950 p-3.5 select-none">
-              {/* Vivid layered artwork tiles underneath so refraction, transparency & edge highlights are unmistakable */}
-              <div className="grid grid-cols-2 gap-2.5 pointer-events-none" aria-hidden="true">
-                <div
-                  className="h-[136px] rounded-[18px] relative overflow-hidden"
-                  style={{
-                    background:
-                      'radial-gradient(circle at 24% 28%, #8b5cf6 0%, #3b82f6 34%, #10b981 66%, #f59e0b 100%)',
-                  }}
-                >
-                  <div
-                    className="absolute inset-0 opacity-85"
-                    style={{
-                      background:
-                        'conic-gradient(from 210deg at 64% 48%, rgba(251,146,60,0.92), rgba(236,72,153,0.85), rgba(56,189,248,0.85), rgba(250,204,21,0.9), rgba(251,146,60,0.92))',
-                    }}
-                  />
-                  <div className="absolute -bottom-5 -left-4 w-24 h-24 rounded-full bg-zinc-950/75" />
-                  <div className="absolute top-3 left-3 text-[11px] font-bold tracking-tight text-white/95 drop-shadow">
-                    Recently Added
-                  </div>
-                </div>
-                <div
-                  className="h-[136px] rounded-[18px] relative overflow-hidden"
-                  style={{
-                    background:
-                      'linear-gradient(135deg, #f43f5e 0%, #fb7185 38%, #fde047 72%, #38bdf8 100%)',
-                  }}
-                >
-                  <div className="absolute inset-x-3 top-4 h-7 rounded-full bg-white/30 rotate-[-8deg]" />
-                  <div className="absolute -right-4 bottom-2 w-24 h-24 rounded-full bg-indigo-600/75" />
-                  <div className="absolute top-3 right-3 text-[11px] font-bold tracking-tight text-white/95 drop-shadow">
-                    Mix
-                  </div>
-                </div>
-              </div>
-
-              {/* Floating Liquid Glass mini-player & navigation capsules rendered with real optical tokens */}
-              <div className="absolute inset-x-3.5 bottom-3.5 flex flex-col gap-2 pointer-events-none">
-                <div className="wc-liquid-glass wc-liquid-refract-pill wc-liquid-rim rounded-full px-3 py-2 flex items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div
-                      className="w-7 h-7 rounded-lg shrink-0 shadow-sm overflow-hidden"
-                      style={{
-                        background:
-                          'linear-gradient(135deg, #f472b6 0%, #fb923c 55%, #facc15 100%)',
-                      }}
-                    >
-                      {currentTrack?.artwork && (
-                        <img
-                          src={currentTrack.artwork}
-                          alt=""
-                          className="w-full h-full object-cover"
-                        />
-                      )}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-[11.5px] font-semibold text-zinc-950 dark:text-white truncate leading-tight">
-                        {previewTitle}
-                      </p>
-                      <p className="text-[10px] text-zinc-700 dark:text-zinc-300 truncate leading-tight">
-                        {previewArtist}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 pr-0.5 text-zinc-950 dark:text-white shrink-0">
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <SkipForward className="w-3.5 h-3.5 fill-current" />
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 wc-liquid-nav-dock wc-liquid-refract-pill wc-liquid-rim rounded-full px-1.5 py-1 grid grid-cols-4 items-center">
-                    <div className="flex flex-col items-center justify-center py-1 text-zinc-900 dark:text-zinc-100">
-                      <Home className="w-3.5 h-3.5" strokeWidth={2.1} />
-                      <span className="text-[8.5px] font-medium mt-0.5">Home</span>
-                    </div>
-                    <div className="flex flex-col items-center justify-center py-1 text-zinc-900 dark:text-zinc-100">
-                      <Compass className="w-3.5 h-3.5" strokeWidth={2.1} />
-                      <span className="text-[8.5px] font-medium mt-0.5">Explore</span>
-                    </div>
-                    <div className="flex flex-col items-center justify-center py-1 text-zinc-900 dark:text-zinc-100">
-                      <Radio className="w-3.5 h-3.5" strokeWidth={2.1} />
-                      <span className="text-[8.5px] font-medium mt-0.5">Radio</span>
-                    </div>
-                    <div className="wc-liquid-resting-bubble rounded-full flex flex-col items-center justify-center py-1 wc-accent-text">
-                      <Library className="w-3.5 h-3.5" strokeWidth={2.3} />
-                      <span className="text-[8.5px] font-semibold mt-0.5">Library</span>
-                    </div>
-                  </div>
-                  <div className="w-10 h-10 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim flex items-center justify-center text-zinc-950 dark:text-white shrink-0">
-                    <Search className="w-4 h-4" strokeWidth={2.1} />
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Soft / Balanced / Rich preset switcher */}
-          <div className="px-4 py-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100">
-                Glass style
-              </p>
-              <span className="text-[13px] font-medium text-zinc-600 dark:text-zinc-400">
-                {presetLabel}
-              </span>
-            </div>
-            <GlassSegmentedControl<GlassIntensity>
-              ariaLabel="Liquid Glass style preset"
-              layoutId="wc-appearance-glass-preset"
-              value={currentPreset}
-              onChange={handleSelectPreset}
-              options={LIQUID_GLASS_PRESETS.map((p) => ({
-                value: p.id,
-                label: p.label,
-              }))}
-            />
-            <p className="text-[12.5px] text-zinc-500 dark:text-zinc-400 leading-snug">
-              {activePresetDef.summary}
-            </p>
-          </div>
-
-          {/* Continuous 0% - 100% Liquid Glass intensity slider */}
-          <div className="px-4 py-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[15px] font-medium text-zinc-950 dark:text-zinc-100">
-                Glass intensity
-              </p>
-              <span className="text-[13px] font-mono font-semibold text-zinc-700 dark:text-zinc-300 tabular-nums">
-                {currentLevel}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={1}
-              value={currentLevel}
-              aria-label="Glass intensity"
-              onChange={(e) => handleIntensitySliderChange(Number(e.target.value))}
-              className="w-full wc-ios-glass-slider"
-              style={{
-                background: `linear-gradient(90deg, var(--wc-accent) 0%, var(--wc-accent) ${currentLevel}%, rgba(120,120,128,0.22) ${currentLevel}%, rgba(120,120,128,0.22) 100%)`,
-              }}
-            />
-            <div className="flex items-center justify-between text-[11px] font-medium text-zinc-500 dark:text-zinc-400 px-0.5">
-              <span>0% Subtle</span>
-              <span>Balanced</span>
-              <span>100% Crystal</span>
-            </div>
-          </div>
-        </SettingsGroup>
-      </div>
-
-      <SettingsPickerSheet<ThemeMode>
-        open={picker === 'theme'}
-        title="Theme"
-        selectedValue={preferences.theme}
-        onSelect={(val) => updatePreferences({ theme: val })}
-        onClose={() => setPicker(null)}
-        options={[
-          { value: 'light', label: 'Light' },
-          { value: 'dark', label: 'Dark' },
-          { value: 'amoled', label: 'AMOLED Black' },
-          { value: 'system', label: 'System', subtitle: 'Match device appearance' },
-        ]}
-      />
-
-      <SettingsPickerSheet<AccentKey>
-        open={picker === 'accent'}
-        title="Accent color"
-        selectedValue={preferences.accentColor}
-        onSelect={(val) => updatePreferences({ accentColor: val })}
-        onClose={() => setPicker(null)}
-        options={[
-          { value: 'amber', label: 'Amber' },
-          { value: 'emerald', label: 'Emerald' },
-          { value: 'cobalt', label: 'Cobalt' },
-          { value: 'crimson', label: 'Crimson' },
-          { value: 'violet', label: 'Violet' },
-        ]}
-      />
-    </SettingsPageShell>
-  );
-};
+export { AppearanceSubpage } from './AppearanceSubpage';
 
 /* 6. Performance */
 export const PerformanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
@@ -1186,6 +892,19 @@ export const PerformanceSubpage: React.FC<SubpageProps> = ({ onBack }) => {
 
   return (
     <SettingsPageShell title="Performance" onBack={onBack}>
+      <div>
+        <SettingsSectionTitle>High performance mode</SettingsSectionTitle>
+        <SettingsGroup>
+          <SettingsToggleRow
+            icon={<Gauge className="w-5 h-5" />}
+            title="High performance mode"
+            subtitle="Uses full animations and blur, and requests a higher display refresh rate"
+            checked={Boolean(preferences.highPerformanceMode)}
+            onChange={(val) => updatePreferences({ highPerformanceMode: val })}
+          />
+        </SettingsGroup>
+      </div>
+
       <div>
         <SettingsSectionTitle>Rendering & motion</SettingsSectionTitle>
         <SettingsGroup>
@@ -1303,213 +1022,9 @@ export const LocalMusicSubpage: React.FC<SubpageProps> = ({ onBack }) => {
 };
 
 /* 8. Storage */
-export const StorageSubpage: React.FC<SubpageProps> = ({ onBack }) => {
-  const {
-    storageStats,
-    offlineFiles,
-    downloadQueue,
-    history,
-    recentSearches,
-    playTrack,
-    removeStoredAudio,
-    clearOfflineDownloads,
-    clearHistory,
-    clearRecentSearches,
-    resetListeningStats,
-    requestStoragePersistence,
-  } = useWaveChord();
-
-  const [confirmClearOffline, setConfirmClearOffline] = useState(false);
-
-  const quotaRatio =
-    storageStats.quotaBytes && storageStats.usageBytes
-      ? Math.min(100, Math.round((storageStats.usageBytes / storageStats.quotaBytes) * 100))
-      : 0;
-
-  const activeDownloadsCount = downloadQueue.filter(
-    (t) => t.status === 'downloading' || t.status === 'queued' || t.status === 'paused'
-  ).length;
-  const failedDownloadsCount = downloadQueue.filter((t) => t.status === 'failed').length;
-  const artworkAndLyricsBytes =
-    (storageStats.artworkBytes || 0) + (storageStats.lyricsBytes || 0);
-
-  return (
-    <SettingsPageShell title="Storage" onBack={onBack}>
-      <div>
-        <SettingsSectionTitle>Usage breakdown</SettingsSectionTitle>
-        <SettingsGroup>
-          <div className="px-4 py-4 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[14px] font-medium text-zinc-950 dark:text-white">
-                Total local download size
-              </span>
-              <span className="text-[13px] font-mono text-zinc-600 dark:text-zinc-400">
-                {formatBytes(storageStats.totalBytes)}
-              </span>
-            </div>
-            {storageStats.quotaBytes ? (
-              <>
-                <div className="h-1.5 w-full rounded-full bg-black/[0.08] dark:bg-white/[0.08] overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-[#1ed760]"
-                    style={{ width: `${Math.max(2, quotaRatio)}%` }}
-                  />
-                </div>
-                <p className="text-[12px] text-zinc-600 dark:text-zinc-400">
-                  {formatBytes(storageStats.usageBytes || 0)} used of{' '}
-                  {formatBytes(storageStats.quotaBytes)} browser quota
-                </p>
-              </>
-            ) : null}
-          </div>
-          <SettingsRow
-            icon={<HardDrive className="w-5 h-5" />}
-            title="Downloaded tracks"
-            subtitle="Offline catalog tracks stored for this account"
-            value={`${storageStats.offlineCount} ${storageStats.offlineCount === 1 ? 'track' : 'tracks'}`}
-          />
-          <SettingsRow
-            icon={<FileAudio className="w-5 h-5" />}
-            title="Audio storage usage"
-            subtitle={
-              storageStats.localCount > 0
-                ? `${formatBytes(storageStats.offlineAudioBytes || 0)} downloads · ${formatBytes(storageStats.localAudioBytes || 0)} imported (${storageStats.localCount} files)`
-                : 'Downloaded audio blobs in IndexedDB'
-            }
-            value={formatBytes(storageStats.audioBytes ?? storageStats.totalBytes)}
-          />
-          <SettingsRow
-            icon={<Sparkles className="w-5 h-5" />}
-            title="Artwork & lyrics storage"
-            subtitle={`${formatBytes(storageStats.artworkBytes || 0)} cover art · ${formatBytes(storageStats.lyricsBytes || 0)} cached lyrics`}
-            value={formatBytes(artworkAndLyricsBytes)}
-          />
-          <SettingsRow
-            icon={<Gauge className="w-5 h-5" />}
-            title="Available browser storage"
-            subtitle="Remaining origin storage estimated by browser"
-            value={
-              typeof storageStats.availableBytes === 'number'
-                ? formatBytes(storageStats.availableBytes)
-                : 'Managed by browser'
-            }
-          />
-          <SettingsRow
-            icon={<ShieldAlert className="w-5 h-5" />}
-            title="Persistent storage status"
-            subtitle={
-              storageStats.isPersisted
-                ? 'Protected against automatic browser storage eviction'
-                : 'Best-effort storage — tap to request browser persistence'
-            }
-            value={storageStats.isPersisted ? 'Granted' : 'Best-effort'}
-            onClick={storageStats.isPersisted ? undefined : () => void requestStoragePersistence()}
-          />
-          <SettingsRow
-            icon={<Download className="w-5 h-5" />}
-            title="Active & failed downloads"
-            subtitle="Current session download queue status"
-            value={`${activeDownloadsCount} active · ${failedDownloadsCount} failed`}
-          />
-        </SettingsGroup>
-      </div>
-
-      {offlineFiles.length > 0 && (
-        <div>
-          <SettingsSectionTitle>Downloaded tracks ({offlineFiles.length})</SettingsSectionTitle>
-          <SettingsGroup>
-            {offlineFiles.map((item) => (
-              <div key={item.id} className="px-4 py-2.5 flex items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => playTrack(item.track)}
-                  className="min-w-0 flex-1 text-left"
-                >
-                  <p className="text-[13.5px] font-medium text-zinc-950 dark:text-white truncate">
-                    {item.track.title}
-                  </p>
-                  <p className="text-[12px] text-zinc-500 dark:text-zinc-400 truncate">
-                    {item.track.artist} · {formatBytes(item.sizeBytes)}
-                    {item.actualQualityLabel ? ` · ${item.actualQualityLabel}` : ''}
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`Delete ${item.track.title}`}
-                  onClick={() => removeStoredAudio(item.id)}
-                  className="p-2 rounded-lg text-zinc-500 hover:text-rose-600 dark:text-zinc-400 dark:hover:text-rose-400 hover:bg-black/[0.05] dark:hover:bg-white/[0.05] shrink-0"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </SettingsGroup>
-        </div>
-      )}
-
-      <div>
-        <SettingsSectionTitle>Clear data</SettingsSectionTitle>
-        <SettingsGroup>
-          {!confirmClearOffline ? (
-            <SettingsRow
-              title="Clear offline downloads"
-              value={`${offlineFiles.length}`}
-              onClick={() => setConfirmClearOffline(true)}
-              disabled={offlineFiles.length === 0}
-            />
-          ) : (
-            <div className="px-4 py-3.5 flex items-center justify-between gap-3 bg-rose-500/5">
-              <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-semibold text-rose-600 dark:text-rose-400">
-                  Delete all {offlineFiles.length} offline downloads?
-                </p>
-                <p className="text-[12px] text-zinc-600 dark:text-zinc-400">
-                  Removes downloaded audio, artwork, and offline lyrics for this account.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearOffline(false)}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setConfirmClearOffline(false);
-                    await clearOfflineDownloads();
-                  }}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 text-white hover:bg-rose-500"
-                >
-                  Confirm
-                </button>
-              </div>
-            </div>
-          )}
-          <SettingsRow
-            title="Clear listening history"
-            value={`${history.length}`}
-            onClick={clearHistory}
-            disabled={history.length === 0}
-          />
-          <SettingsRow
-            title="Clear recent searches"
-            value={`${recentSearches.length}`}
-            onClick={clearRecentSearches}
-            disabled={recentSearches.length === 0}
-          />
-          <SettingsRow
-            title="Reset listening statistics"
-            onClick={resetListeningStats}
-            destructive
-          />
-        </SettingsGroup>
-      </div>
-    </SettingsPageShell>
-  );
-};
+export const StorageSubpage: React.FC<SubpageProps> = ({ onBack }) => (
+  <StorageSettingsSubpage onBack={onBack} />
+);
 
 /* 9. Backup and Restore */
 export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
@@ -1728,37 +1243,223 @@ export const BackupRestoreSubpage: React.FC<SubpageProps> = ({ onBack }) => {
 
 /* 10. Miscellaneous */
 export const MiscSubpage: React.FC<SubpageProps> = ({ onBack }) => {
+  const { preferences, updatePreferences, pushToast } = useWaveChord();
+  const isNativeAndroid = isAndroidNativeAppIconSupported();
+
+  const persistedIconId = readPersistedAppIconId();
+  const resolvedSavedIconId =
+    persistedIconId ||
+    (isSelectableAppIconId(preferences.appIcon)
+      ? preferences.appIcon
+      : SELECTABLE_APP_ICONS[0].id);
+
+  const [selectedIconId, setSelectedIconId] = useState<string>(resolvedSavedIconId);
+  const [applyingIconId, setApplyingIconId] = useState<string | null>(null);
+
+  useEffect(() => {
+    return subscribeAppIconChange((nextId) => {
+      if (nextId && isSelectableAppIconId(nextId)) {
+        setSelectedIconId(nextId);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeAndroid) return;
+    let active = true;
+    void getNativeAndroidAppIconStatus().then((status) => {
+      if (!active || !status) return;
+      if (!status.isDefault && isSelectableAppIconId(status.activeIconId)) {
+        setSelectedIconId(status.activeIconId);
+        writePersistedAppIconId(status.activeIconId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [isNativeAndroid]);
+
+  const handleSelectIcon = async (item: SelectableAppIcon) => {
+    if (applyingIconId) return;
+    const previousId = selectedIconId;
+    setSelectedIconId(item.id);
+    setApplyingIconId(item.id);
+    try {
+      const result = await applySelectableAppIcon(item.id);
+      await updatePreferences({ appIcon: item.id });
+      if (result.appliedNative) {
+        pushToast(
+          result.changed
+            ? `App icon updated to ${item.label}. Your launcher may briefly refresh.`
+            : `${item.label} is already your active Android launcher icon.`,
+          'success'
+        );
+      } else {
+        pushToast(
+          `${item.label} applied. Android launcher icon switching applies in the installed Android app.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      setSelectedIconId(previousId);
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not update the app icon on this device.';
+      pushToast(message, 'error');
+    } finally {
+      setApplyingIconId(null);
+    }
+  };
+
   return (
     <SettingsPageShell title="Miscellaneous" onBack={onBack}>
       <div>
-        <SettingsSectionTitle>Application</SettingsSectionTitle>
+        <SettingsSectionTitle>Playback & behavior</SettingsSectionTitle>
         <SettingsGroup>
-          <SettingsRow icon={<Info className="w-5 h-5" />} title="WaveChord" value="Web 1.0" />
+          <SettingsToggleRow
+            icon={<SkipForward className="w-5 h-5" />}
+            title="Play next on swipe"
+            subtitle="Swiping a song plays it next"
+            checked={preferences.playNextOnSwipe !== false}
+            onChange={(val) => updatePreferences({ playNextOnSwipe: val })}
+          />
+          <SettingsToggleRow
+            icon={<Clock className="w-5 h-5" />}
+            title="Don't repeat songs in current session"
+            subtitle="AutoPlay won't suggest a song already played or suggested this session"
+            checked={preferences.dontRepeatSessionSongs !== false}
+            onChange={(val) => updatePreferences({ dontRepeatSessionSongs: val })}
+          />
+          <SettingsToggleRow
+            icon={<RotateCcw className="w-5 h-5" />}
+            title="Stop music on close from recents"
+            subtitle="Stops playback when swiped away from recent apps"
+            checked={Boolean(preferences.stopMusicOnCloseRecents)}
+            onChange={(val) => updatePreferences({ stopMusicOnCloseRecents: val })}
+          />
         </SettingsGroup>
       </div>
 
       <div>
-        <SettingsSectionTitle>Keyboard shortcuts</SettingsSectionTitle>
+        <SettingsSectionTitle>Player interface</SettingsSectionTitle>
         <SettingsGroup>
-          <SettingsRow icon={<Keyboard className="w-5 h-5" />} title="Play / Pause" value="Space" />
-          <SettingsRow title="Next / Previous track" value="Shift + → / ←" />
-          <SettingsRow title="Volume up / down" value="↑ / ↓" />
+          <SettingsToggleRow
+            icon={<Volume2 className="w-5 h-5" />}
+            title="Hide volume bar"
+            subtitle="Removes the volume slider from the main player"
+            checked={Boolean(preferences.hideVolumeBar)}
+            onChange={(val) => updatePreferences({ hideVolumeBar: val })}
+          />
+          <SettingsToggleRow
+            icon={<Users className="w-5 h-5" />}
+            title="Show Listen Together button"
+            subtitle="Off, the player shows only the audio output button between lyrics and the queue"
+            checked={Boolean(preferences.showListenTogetherButton)}
+            onChange={(val) => updatePreferences({ showListenTogetherButton: val })}
+          />
+          <SettingsToggleRow
+            icon={<Sparkles className="w-5 h-5" />}
+            title="Hide status bar in player"
+            subtitle="Hides the clock, battery and notification icons while the main player is open"
+            checked={preferences.hideStatusBarInPlayer !== false}
+            onChange={(val) => updatePreferences({ hideStatusBarInPlayer: val })}
+          />
+          <SettingsToggleRow
+            icon={<Clock className="w-5 h-5" />}
+            title="Show queue history"
+            subtitle="Show up to 25 previously played songs above Now playing in the queue"
+            checked={preferences.showQueueHistory !== false}
+            onChange={(val) => updatePreferences({ showQueueHistory: val })}
+          />
+          <SettingsToggleRow
+            icon={<EyeOff className="w-5 h-5" />}
+            title="Hide Song Status"
+            subtitle='Hides the "Playing from" or "Played by" text in the main player'
+            checked={Boolean(preferences.hideSongStatus)}
+            onChange={(val) => updatePreferences({ hideSongStatus: val })}
+          />
         </SettingsGroup>
       </div>
 
       <div>
-        <SettingsSectionTitle>Legal & provider acknowledgements</SettingsSectionTitle>
+        <SettingsSectionTitle>Advanced audio</SettingsSectionTitle>
         <SettingsGroup>
-          <div className="px-4 py-3.5 text-[12.5px] text-zinc-600 dark:text-zinc-400 leading-relaxed space-y-1.5">
-            <p className="text-zinc-950 dark:text-zinc-200 font-medium">Catalog & Audio Integrations</p>
-            <p>
-              Music metadata, artwork, lyrics, and streams are provided through licensed APIs and
-              open catalogs including YouTube Music, Spotify Web API/SDK, Audius, Jamendo, JioSaavn,
-              LRCLIB, and ListenBrainz. All trademarks remain the property of their respective
-              owners.
-            </p>
+          <SettingsToggleRow
+            icon={<SlidersHorizontal className="w-5 h-5" />}
+            title="Smart audio alignment"
+            subtitle="Analyze audio waveforms to match the exact corresponding playback moment"
+            checked={preferences.smartAudioAlignment !== false}
+            onChange={(val) => updatePreferences({ smartAudioAlignment: val })}
+          />
+          <SettingsToggleRow
+            icon={<Star className="w-5 h-5" />}
+            title="Best Part button"
+            subtitle="A button on the artwork that skips to the part of the song people replay most"
+            checked={preferences.bestPartButton !== false}
+            onChange={(val) => updatePreferences({ bestPartButton: val })}
+          />
+          <SettingsToggleRow
+            icon={<Gauge className="w-5 h-5" />}
+            title="Show stats for nerds"
+            subtitle="Codec, bitrate and sample rate on the player"
+            checked={preferences.showStatsForNerds !== false}
+            onChange={(val) => updatePreferences({ showStatsForNerds: val })}
+          />
+        </SettingsGroup>
+      </div>
+
+      <div>
+        <SettingsSectionTitle>App Icon</SettingsSectionTitle>
+        <div className="px-4 py-3">
+          <div className="flex gap-4 overflow-x-auto no-scrollbar pb-2 -mx-2 px-2 snap-x">
+            {SELECTABLE_APP_ICONS.map((item) => {
+              const selected = selectedIconId === item.id;
+              const isApplying = applyingIconId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={Boolean(applyingIconId)}
+                  aria-pressed={selected}
+                  onClick={() => handleSelectIcon(item)}
+                  className="group flex flex-col items-center shrink-0 snap-start text-center focus-visible:outline-none disabled:opacity-70"
+                >
+                  <div
+                    className={`relative w-20 h-20 sm:w-24 sm:h-24 rounded-[22px] overflow-hidden bg-black/40 flex items-center justify-center shadow-md transition-all ${
+                      selected ? 'ring-2 ring-emerald-500 dark:ring-[#1ed760] scale-105' : 'hover:scale-102 opacity-85 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={item.img}
+                      alt={item.label}
+                      loading="lazy"
+                      className="w-full h-full object-cover"
+                    />
+                    {selected && (
+                      <div className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-emerald-500 dark:bg-[#1ed760] text-zinc-950 flex items-center justify-center shadow">
+                        <Check className="w-3.5 h-3.5 stroke-[3]" />
+                      </div>
+                    )}
+                    {isApplying && (
+                      <div className="absolute inset-0 bg-black/35 flex items-center justify-center">
+                        <Loader2 className="w-5 h-5 text-white animate-spin" />
+                      </div>
+                    )}
+                  </div>
+                  <span className={`mt-2 text-[13px] font-medium transition-colors ${selected ? 'text-emerald-600 dark:text-[#1ed760]' : 'text-zinc-700 dark:text-zinc-300'}`}>
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </SettingsGroup>
+          <p className="mt-2 text-[11.5px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+            {isNativeAndroid
+              ? 'Updates the WaveChord Android launcher icon. Some launchers may take a few seconds or briefly refresh after switching.'
+              : 'Your choice is saved locally. Changing the device home-screen icon applies in the installed Android app.'}
+          </p>
+        </div>
       </div>
     </SettingsPageShell>
   );
@@ -1812,7 +1513,7 @@ export const LanguageSubpage: React.FC<SubpageProps> = ({ onBack }) => {
               title={lang}
               onClick={() => handleSelectPrimaryLanguage(lang)}
               rightElement={
-                selectedLang === lang ? <Check className="w-4 h-4 text-emerald-600 dark:text-[#1ed760]" /> : undefined
+                selectedLang === lang ? <Check className="w-4 h-4 wc-accent-text" /> : undefined
               }
             />
           ))}
@@ -1851,7 +1552,7 @@ export const WifiQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
               onClick={() => updatePreferences({ wifiAudioQuality: opt.value })}
               rightElement={
                 current === opt.value ? (
-                  <Check className="w-4 h-4 text-emerald-600 dark:text-[#1ed760]" />
+                  <Check className="w-4 h-4 wc-accent-text" />
                 ) : undefined
               }
             />
@@ -1881,7 +1582,7 @@ export const MobileQualitySubpage: React.FC<SubpageProps> = ({ onBack }) => {
               onClick={() => updatePreferences({ mobileAudioQuality: opt.value })}
               rightElement={
                 current === opt.value ? (
-                  <Check className="w-4 h-4 text-emerald-600 dark:text-[#1ed760]" />
+                  <Check className="w-4 h-4 wc-accent-text" />
                 ) : undefined
               }
             />

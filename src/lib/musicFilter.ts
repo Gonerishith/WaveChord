@@ -682,6 +682,10 @@ export function sanitizeYtMusicLibrarySync(
 
   const filterOpts: MusicFilterOptions = { knownMusicIds };
 
+  const cleanFollowedArtists = filterGenuineMusicArtists(
+    lib.followedArtists,
+    lib.likedTracks
+  );
   const cleanHistory = filterMusicOnlyTracks(
     lib.historyTracks,
     'history',
@@ -709,8 +713,147 @@ export function sanitizeYtMusicLibrarySync(
 
   return {
     ...lib,
+    followedArtists: cleanFollowedArtists,
     historyTracks: cleanHistory,
     recommendations: cleanRecommendations,
     mixes: cleanMixes,
   };
 }
+
+const NON_MUSIC_CREATOR_KEYWORDS = [
+  'vlog',
+  'vlogger',
+  'gaming',
+  'gamer',
+  'esports',
+  'gameplay',
+  'walkthrough',
+  'playthrough',
+  'let\'s play',
+  'speedrun',
+  'tech',
+  'technology',
+  'unboxing',
+  'review',
+  'benchmark',
+  'comparison',
+  'news',
+  'politics',
+  'podcast',
+  'interview',
+  'comedy',
+  'prank',
+  'challenge',
+  'reaction',
+  'cooking',
+  'recipe',
+  'kitchen',
+  'fitness',
+  'workout',
+  'gym',
+  'finance',
+  'crypto',
+  'stock market',
+  'tutorial',
+  'how to',
+  'course',
+  'coding',
+  'programming',
+  'science',
+  'motors',
+  'motovlog',
+  'carwow',
+  'top gear',
+  'vlogs',
+];
+
+const NON_MUSIC_CREATOR_REGEX = new RegExp(
+  `\\b(${NON_MUSIC_CREATOR_KEYWORDS.join('|')})\\b`,
+  'i'
+);
+
+const MUSIC_ARTIST_REGEX = /(?:\s-\s*topic$|\bvevo\b|\brecords\b|\brecordings\b|\bmusic\b|\bmuzzic\b|\bmuzic\b|\bsounds?\b|\bband\b|\borchestra\b|\bchoir\b|\bsinger\b|\bcomposer\b|\bproducer\b|\blabel\b|\bstudios?\b|\bt-series\b|\bsony\s*music\b|\baditya\s*music\b|\blahari\s*music\b|\bsaregama\b|\bzee\s*music\b|\btips\b|\byrf\b|\bhybe\b|\bsmtown\b|\bjyp\b|\bmonstercat\b|\bncs\b|\btrap\s*nation\b|\bchill\s*nation\b|\bcolors\b|\btiny\s*desk\b|\bvevo\s*dscvr\b)/i;
+
+export function isGenuineMusicArtist(
+  artist: { id?: string; name?: string },
+  knownArtistNames?: Set<string>
+): boolean {
+  if (!artist || !artist.name) return false;
+  const name = artist.name.trim();
+  const lowerName = name.toLowerCase();
+  const id = String(artist.id || '').toLowerCase();
+
+  if (!name || /^unknown artist$/i.test(name)) return false;
+
+  if (knownArtistNames && knownArtistNames.has(lowerName)) {
+    return true;
+  }
+
+  if (NON_MUSIC_CREATOR_REGEX.test(lowerName)) {
+    return false;
+  }
+
+  if (
+    id.includes('topic') ||
+    id.includes('music') ||
+    id.includes('art_') ||
+    id.includes('femusic_') ||
+    id.includes('mptrt_') ||
+    MUSIC_ARTIST_REGEX.test(lowerName)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function filterGenuineMusicArtists<T extends { id?: string; name?: string }>(
+  artists: T[] | null | undefined,
+  knownTracks?: { artist?: string; title?: string }[]
+): T[] {
+  if (!Array.isArray(artists) || artists.length === 0) return [];
+  const knownNames = new Set<string>();
+  if (Array.isArray(knownTracks)) {
+    for (const t of knownTracks) {
+      if (t?.artist) {
+        for (const part of t.artist.split(',')) {
+          const cleaned = part.trim().toLowerCase();
+          if (cleaned && !/^unknown artist$/i.test(cleaned)) {
+            knownNames.add(cleaned);
+          }
+        }
+      }
+    }
+  }
+  return artists.filter((a) => isGenuineMusicArtist(a, knownNames));
+}
+
+export function isMusicVideoTrack(track: Track | null | undefined): boolean {
+  if (!track) return false;
+  const isYtVideo = track.provider === 'youtube' || track.playbackStatus === 'official-video';
+  const hasVisibleVideo = Boolean(track.capabilities?.requiresVisibleVideo);
+  const albumLower = (track.album || '').toLowerCase();
+  const isExplicitMvAlbum = albumLower.includes('music video') || albumLower.includes('official video');
+  const isOmv = track.musicVideoType === 'OMV' || track.musicVideoType === 'UGC';
+  return isYtVideo && (hasVisibleVideo || isExplicitMvAlbum || isOmv || track.playbackStatus === 'official-video');
+}
+
+export function filterHomeVideos<T extends { track?: Track; title?: string }>(
+  items: T[] | null | undefined,
+  hideVideos: boolean
+): T[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  if (!hideVideos) return items;
+  return items.filter((item) => {
+    const track = (item as any).track || item;
+    return !isMusicVideoTrack(track);
+  });
+}
+
+export function getVideoThumbnailAspectClass(squareVideoThumbnails: boolean, isVideo: boolean): string {
+  if (squareVideoThumbnails && isVideo) {
+    return 'aspect-square object-cover';
+  }
+  return isVideo ? 'aspect-video object-cover' : 'aspect-square object-cover';
+}
+

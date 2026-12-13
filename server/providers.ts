@@ -742,12 +742,18 @@ export async function searchDeezerCatalog(
       if (item.album?.id && item.album?.title) {
         const albId = sanitizeId(`deezer_alb_${item.album.id}`);
         if (!albumMap.has(albId)) {
+          const rawDzType = String(item.album?.record_type || item.album?.type || '').toLowerCase();
+          const dzRecordType: AlbumSummary['recordType'] =
+            rawDzType === 'album' || rawDzType === 'single' || rawDzType === 'ep'
+              ? rawDzType
+              : undefined;
           albumMap.set(albId, {
             id: albId,
             provider: 'deezer',
             title: albumTitle,
             artist: artistName,
             artwork,
+            recordType: dzRecordType,
           });
         }
       }
@@ -823,15 +829,18 @@ export async function searchItunes(
     tracks.push(track);
 
     if (item.collectionId && item.collectionName && !albumMap.has(String(item.collectionId))) {
+      const colName = String(item.collectionName);
+      const count = item.trackCount ? Number(item.trackCount) : undefined;
       albumMap.set(String(item.collectionId), {
         id: sanitizeId(`itunes_alb_${item.collectionId}`),
         provider: 'itunes',
-        title: String(item.collectionName),
+        title: colName,
         artist: String(item.artistName || 'Various Artists'),
         artwork: track.artwork,
         releaseYear: track.releaseYear,
-        trackCount: item.trackCount ? Number(item.trackCount) : undefined,
+        trackCount: count,
         language: options?.languageHint,
+        recordType: inferAlbumRecordType({ title: colName, trackCount: count }),
       });
     }
 
@@ -853,6 +862,67 @@ export async function searchItunes(
   };
   apiCache.set(cacheKey, payload, 10 * 60 * 1000);
   return payload;
+}
+
+function inferAlbumRecordType(opts: {
+  rawType?: unknown;
+  title?: string;
+  trackCount?: number;
+}): AlbumSummary['recordType'] {
+  const raw = String(opts.rawType || '').trim().toLowerCase();
+  if (raw === 'album' || raw === 'single' || raw === 'ep') return raw;
+  const title = String(opts.title || '');
+  if (/\s[-–—]\s*ep\b|\(ep\)|\[ep\]/i.test(title)) return 'ep';
+  if (/\s[-–—]\s*single\b|\(single\)|\[single\]/i.test(title)) return 'single';
+  if (typeof opts.trackCount === 'number' && opts.trackCount === 1) return 'single';
+  if (typeof opts.trackCount === 'number' && opts.trackCount >= 7) return 'album';
+  return undefined;
+}
+
+async function searchItunesAlbums(
+  query: string,
+  limit = 10,
+  options?: { country?: string; languageHint?: string; explicitFilter?: boolean }
+): Promise<AlbumSummary[]> {
+  const country = options?.country || 'US';
+  const explicitParam = options?.explicitFilter ? 'No' : 'Yes';
+  const cacheKey = `itunes_alb_v1:${country}:${explicitParam}:${query.toLowerCase()}:${limit}`;
+  const cached = apiCache.get<AlbumSummary[]>(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=album&limit=${limit}&country=${country}&explicit=${explicitParam}`;
+    const json = (await fetchJsonWithTimeout(url, 5500)) as { results?: any[] };
+    const results = Array.isArray(json?.results) ? json.results : [];
+    const albums: AlbumSummary[] = [];
+
+    for (const item of results) {
+      if (!item?.collectionId || !item?.collectionName) continue;
+      if (options?.explicitFilter && item.collectionExplicitness === 'explicit') continue;
+      const artistName = String(item.artistName || '').trim();
+      if (!artistName || /^various artists$/i.test(artistName)) continue;
+      const title = String(item.collectionName).trim();
+      const artwork = upgradeItunesArtwork(item.artworkUrl100);
+      if (!artwork) continue;
+      const trackCount = item.trackCount ? Number(item.trackCount) : undefined;
+      albums.push({
+        id: sanitizeId(`itunes_alb_${item.collectionId}`),
+        provider: 'itunes',
+        title,
+        artist: artistName,
+        artwork,
+        releaseYear: item.releaseDate ? String(item.releaseDate).slice(0, 4) : undefined,
+        trackCount,
+        language: options?.languageHint,
+        recordType: inferAlbumRecordType({ title, trackCount }),
+      });
+    }
+
+    apiCache.set(cacheKey, albums, 15 * 60 * 1000);
+    return albums;
+  } catch {
+    return [];
+  }
 }
 
 export async function searchJamendo(query: string, limit = 14): Promise<Track[]> {
@@ -1478,19 +1548,37 @@ export async function buildHomeFeed(options: {
     options.languages && options.languages.length > 0
       ? options.languages
       : ['English', 'Telugu', 'Hindi', 'Tamil', 'Korean'];
-  const cacheKey = `home:audio:v4:${selectedLangs.join(',')}:${Boolean(options.explicitFilter)}`;
+  const cacheKey = `home:audio:v5:${selectedLangs.join(',')}:${Boolean(options.explicitFilter)}`;
   const cached = apiCache.get<HomeFeedPayload>(cacheKey);
   if (cached) return cached;
 
   const providerErrors: { provider: string; message: string }[] = [];
 
-  const [saavnTopRes, audiusTrendingRes, discoverAudiusRes, ...langResults] = await Promise.allSettled([
+  const [
+    saavnTopRes,
+    audiusTrendingRes,
+    discoverAudiusRes,
+    globalItunesRes,
+    eastAsiaItunesRes,
+    ytmGlobalAlbumsRes,
+    ...langResults
+  ] = await Promise.allSettled([
     searchSaavn(`${selectedLangs[0] || 'English'} top hits acoustic pop melody`, 14, {
       languageHint: selectedLangs[0],
       explicitFilter: options.explicitFilter,
     }),
     getAudiusTrending(14),
     searchAudius('electronic acoustic melodic', 12),
+    searchItunesAlbums('2025 2026 pop r&b hip hop', 10, {
+      country: 'US',
+      languageHint: 'English',
+      explicitFilter: options.explicitFilter,
+    }),
+    searchItunesAlbums('k-pop j-pop global indie', 8, {
+      country: 'US',
+      explicitFilter: options.explicitFilter,
+    }),
+    searchInnertubeAlbums(`${selectedLangs.slice(0, 2).join(' ')} music`, 10),
     ...SUPPORTED_LANGUAGES.map(async (lang) => {
       const saavnData = await searchSaavn(lang.query, 10, {
         languageHint: lang.language,
@@ -1512,14 +1600,31 @@ export async function buildHomeFeed(options: {
   }
 
   const discoverNew = discoverAudiusRes.status === 'fulfilled' ? discoverAudiusRes.value : [];
+  const globalItunesAlbums = globalItunesRes.status === 'fulfilled' ? globalItunesRes.value : [];
+  const eastAsiaItunesAlbums = eastAsiaItunesRes.status === 'fulfilled' ? eastAsiaItunesRes.value : [];
+  const ytmGlobalAlbums = ytmGlobalAlbumsRes.status === 'fulfilled' ? ytmGlobalAlbumsRes.value : [];
 
   const languageCollections: HomeFeedPayload['languageCollections'] = [];
   const featuredAlbumsMap = new Map<string, AlbumSummary>();
   const popularArtistsMap = new Map<string, ArtistSummary>();
 
-  for (const a of saavnTop.albums) featuredAlbumsMap.set(a.id, a);
+  const pushFeaturedAlbum = (alb?: AlbumSummary) => {
+    if (!alb?.title || !alb.artwork) return;
+    const normTitle = alb.title
+      .toLowerCase()
+      .replace(/\s*[-–—]\s*(single|ep)\b|\((single|ep)\)|\[(single|ep)\]/gi, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const primaryArtist = alb.artist.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0].trim().toLowerCase();
+    const dedupeKey = `${normTitle}::${primaryArtist}`;
+    if (!normTitle || featuredAlbumsMap.has(dedupeKey)) return;
+    featuredAlbumsMap.set(dedupeKey, alb);
+  };
+
   for (const ar of saavnTop.artists) popularArtistsMap.set(ar.id, ar);
 
+  const regionalAlbums: AlbumSummary[] = [...saavnTop.albums];
   for (const res of langResults) {
     if (res.status === 'fulfilled' && res.value.tracks.length > 0) {
       languageCollections.push({
@@ -1527,13 +1632,25 @@ export async function buildHomeFeed(options: {
         label: res.value.label,
         tracks: res.value.tracks,
       });
-      for (const alb of res.value.albums.slice(0, 3)) {
-        if (!featuredAlbumsMap.has(alb.id)) featuredAlbumsMap.set(alb.id, alb);
-      }
+      regionalAlbums.push(...res.value.albums.slice(0, 3));
       for (const art of res.value.artists.slice(0, 3)) {
         if (!popularArtistsMap.has(art.id)) popularArtistsMap.set(art.id, art);
       }
     }
+  }
+
+  // Interleave global iTunes, YouTube Music, East-Asian/Indie, and multi-language regional albums
+  const maxPoolLen = Math.max(
+    globalItunesAlbums.length,
+    ytmGlobalAlbums.length,
+    eastAsiaItunesAlbums.length,
+    regionalAlbums.length
+  );
+  for (let i = 0; i < maxPoolLen; i++) {
+    pushFeaturedAlbum(globalItunesAlbums[i]);
+    pushFeaturedAlbum(ytmGlobalAlbums[i]);
+    pushFeaturedAlbum(regionalAlbums[i]);
+    pushFeaturedAlbum(eastAsiaItunesAlbums[i]);
   }
 
   const dailyMixesSettled = await Promise.allSettled(
@@ -1580,7 +1697,7 @@ export async function buildHomeFeed(options: {
   const payload: HomeFeedPayload = {
     trending: trendingPool,
     recommended,
-    featuredAlbums: Array.from(featuredAlbumsMap.values()).slice(0, 12),
+    featuredAlbums: Array.from(featuredAlbumsMap.values()).slice(0, 24),
     popularArtists: Array.from(popularArtistsMap.values()).slice(0, 12),
     discoverNew: discoverNew.filter((t) => Boolean(t.artwork)).length > 0
       ? discoverNew.filter((t) => Boolean(t.artwork))
@@ -2047,6 +2164,7 @@ export async function searchAllProviders(options: {
   query: string;
   filter?: string;
   language?: string;
+  country?: string;
   explicitFilter?: boolean;
   limit?: number;
   page?: number;
@@ -2057,8 +2175,9 @@ export async function searchAllProviders(options: {
   const page = Math.max(1, Number(options.page) || 1);
   const perPage = Math.min(60, Math.max(12, Number(options.limit) || 24));
   const targetCount = page * perPage;
+  const countryHint = options.country ? options.country.trim().toUpperCase().slice(0, 2) : undefined;
 
-  const cacheKey = `search:v5:${filter}:${options.language || 'all'}:${Boolean(
+  const cacheKey = `search:v5:${filter}:${options.language || 'all'}:${countryHint || 'default'}:${Boolean(
     options.explicitFilter
   )}:${page}:${perPage}:${cleanQuery.toLowerCase()}`;
   const cached = apiCache.get<SearchResponsePayload>(cacheKey);
@@ -2104,10 +2223,16 @@ export async function searchAllProviders(options: {
       : searchDeezerCatalog(searchTerm, page > 1 ? 25 : 18, { explicitFilter: options.explicitFilter }),
     filter === 'videos' || filter === 'playlists'
       ? Promise.resolve({ tracks: [], albums: [], artists: [] })
-      : searchItunes(searchTerm, page > 1 ? 24 : 16, { explicitFilter: options.explicitFilter }),
+      : searchItunes(searchTerm, page > 1 ? 24 : 16, {
+          country: countryHint,
+          explicitFilter: options.explicitFilter,
+        }),
     filter === 'videos' || filter === 'playlists'
       ? Promise.resolve([])
-      : searchYouTubeMusic(normalizedQuery, ytmSongLimit, { mode: 'songs', gl: 'US' }),
+      : searchYouTubeMusic(normalizedQuery, ytmSongLimit, {
+          mode: 'songs',
+          gl: countryHint || 'US',
+        }),
     filter === 'videos' || filter === 'playlists'
       ? Promise.resolve({ tracks: [], albums: [], artists: [] })
       : searchSaavn(searchTerm, page > 1 ? 28 : 20, {
@@ -2137,14 +2262,20 @@ export async function searchAllProviders(options: {
       : searchJamendo(normalizedQuery, 8),
     filter === 'playlists'
       ? Promise.resolve([])
-      : searchYouTubeMusic(remixSearchQuery, ytmVideoLimit, { mode: 'videos', gl: 'US' }),
+      : searchYouTubeMusic(remixSearchQuery, ytmVideoLimit, {
+          mode: 'videos',
+          gl: countryHint || 'US',
+        }),
     filter === 'playlists'
       ? Promise.resolve([])
       : searchInnertubeYouTubeCatalog(remixSearchQuery, ytCatalogLimit, {
           languageHint: options.language && options.language !== 'All' ? options.language : undefined,
         }),
     needsSupplementalRemixQuery
-      ? searchYouTubeMusic(`${normalizedQuery} slowed remix`, 14, { mode: 'songs', gl: 'US' })
+      ? searchYouTubeMusic(`${normalizedQuery} slowed remix`, 14, {
+          mode: 'songs',
+          gl: countryHint || 'US',
+        })
       : Promise.resolve([]),
     needsSupplementalRemixQuery
       ? searchAudius(`${normalizedQuery} remix`, 10)
@@ -2343,10 +2474,11 @@ export async function getAlbumDetails(albumTitle: string, artistName?: string): 
       const albDetJson = (await fetchJsonWithTimeout(albDetUrl, 6500)) as any;
       if (Array.isArray(albDetJson?.list) && albDetJson.list.length > 0) {
         saavnAlbumTracks = (albDetJson.list.map((item: any) => mapSaavnTrack(item)).filter(Boolean)) as Track[];
+        const saavnTitle = decodeHtmlEntities(String(albDetJson.title || match.title));
         saavnAlbumSummary = {
           id: sanitizeId(`saavn_alb_${match.id}`),
           provider: 'saavn',
-          title: decodeHtmlEntities(String(albDetJson.title || match.title)),
+          title: saavnTitle,
           artist: decodeHtmlEntities(
             String(albDetJson.artistMap?.primary_artists?.[0]?.name || albDetJson.subtitle || match.subtitle || artistName || 'Artist')
           ),
@@ -2354,6 +2486,7 @@ export async function getAlbumDetails(albumTitle: string, artistName?: string): 
           releaseYear: albDetJson.year ? String(albDetJson.year).slice(0, 4) : undefined,
           trackCount: saavnAlbumTracks.length,
           language: albDetJson.language,
+          recordType: inferAlbumRecordType({ title: saavnTitle, trackCount: saavnAlbumTracks.length }),
         };
       }
     }
@@ -2375,14 +2508,16 @@ export async function getAlbumDetails(albumTitle: string, artistName?: string): 
       const lookupJson = (await fetchJsonWithTimeout(lookupUrl, 6500)) as { results?: any[] };
       const songResults = Array.isArray(lookupJson?.results) ? lookupJson.results.slice(1) : [];
       itunesAlbumTracks = (songResults.map((item: any) => mapItunesTrack(item)).filter(Boolean)) as Track[];
+      const itunesTitle = String(bestItunesAlb.collectionName);
       itunesAlbumSummary = {
         id: sanitizeId(`itunes_alb_${bestItunesAlb.collectionId}`),
         provider: 'itunes',
-        title: String(bestItunesAlb.collectionName),
+        title: itunesTitle,
         artist: String(bestItunesAlb.artistName || artistName || 'Artist'),
         artwork: upgradeItunesArtwork(bestItunesAlb.artworkUrl100),
         releaseYear: bestItunesAlb.releaseDate ? String(bestItunesAlb.releaseDate).slice(0, 4) : undefined,
         trackCount: itunesAlbumTracks.length,
+        recordType: inferAlbumRecordType({ title: itunesTitle, trackCount: itunesAlbumTracks.length }),
       };
     }
   } catch {
@@ -2517,17 +2652,17 @@ export async function getArtistDetails(artistName: string): Promise<{
   });
 
   // Deduplicate albums & separate Full Albums vs Singles/EPs
-  const albumMap = new Map<string, AlbumSummary & { releaseDate?: string; recordType?: string }>();
+  const albumMap = new Map<string, AlbumSummary & { releaseDate?: string; recordType?: AlbumSummary['recordType'] }>();
   for (const dzAlb of deezerBundle.albums) {
     const title = String(dzAlb?.title || '').trim();
     if (!title) continue;
     const key = title.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (albumMap.has(key)) continue;
     const releaseDate = typeof dzAlb?.release_date === 'string' ? dzAlb.release_date : undefined;
-    const recordType = String(dzAlb?.record_type || 'album').toLowerCase();
+    const recordType = inferAlbumRecordType({ rawType: dzAlb?.record_type, title }) || 'album';
     albumMap.set(key, {
       id: sanitizeId(`dz_alb_${dzAlb.id || title}`),
-      provider: 'saavn',
+      provider: 'deezer',
       title,
       artist: String(deezerBundle.artist?.name || primaryName),
       artwork: String(dzAlb?.cover_xl || dzAlb?.cover_big || dzAlb?.cover_medium || ''),
@@ -2540,13 +2675,12 @@ export async function getArtistDetails(artistName: string): Promise<{
   for (const alb of [...saavnRes.albums, ...itunesRes.albums, ...(ytmArtistCatalog?.albums || [])]) {
     const key = alb.title.toLowerCase().replace(/[^a-z0-9]/g, '');
     if (!key || albumMap.has(key)) continue;
-    const lowerTitle = alb.title.toLowerCase();
     const recordType =
-      lowerTitle.includes(' - single') || alb.trackCount === 1
-        ? 'single'
-        : lowerTitle.includes(' - ep')
-        ? 'ep'
-        : 'album';
+      inferAlbumRecordType({
+        rawType: alb.recordType,
+        title: alb.title,
+        trackCount: alb.trackCount,
+      });
     albumMap.set(key, {
       ...alb,
       recordType,

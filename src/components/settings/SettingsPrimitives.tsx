@@ -270,6 +270,7 @@ export interface PickerOption<T extends string | number> {
   value: T;
   label: string;
   subtitle?: string;
+  leading?: React.ReactNode;
 }
 
 interface SettingsPickerSheetProps<T extends string | number> {
@@ -353,13 +354,16 @@ export function SettingsPickerSheet<T extends string | number>({
                     }}
                     className="w-full flex items-center justify-between gap-3 px-5 py-3.5 text-left hover:bg-black/[0.05] active:bg-black/[0.08] dark:hover:bg-white/[0.06] dark:active:bg-white/[0.1] transition-colors"
                   >
-                    <div className="min-w-0">
-                      <p className={`text-[15px] font-medium ${active ? 'wc-accent-text font-semibold' : 'text-zinc-950 dark:text-white'}`}>
-                        {opt.label}
-                      </p>
-                      {opt.subtitle && (
-                        <p className="text-[12.5px] text-zinc-500 dark:text-white/55 mt-0.5">{opt.subtitle}</p>
-                      )}
+                    <div className="flex items-center gap-3 min-w-0">
+                      {opt.leading && <span className="shrink-0 flex items-center">{opt.leading}</span>}
+                      <div className="min-w-0">
+                        <p className={`text-[15px] font-medium ${active ? 'wc-accent-text font-semibold' : 'text-zinc-950 dark:text-white'}`}>
+                          {opt.label}
+                        </p>
+                        {opt.subtitle && (
+                          <p className="text-[12.5px] text-zinc-500 dark:text-white/55 mt-0.5">{opt.subtitle}</p>
+                        )}
+                      </div>
                     </div>
                     {active && <Check className="w-4 h-4 wc-accent-text shrink-0" />}
                   </button>

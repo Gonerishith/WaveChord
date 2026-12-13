@@ -27,6 +27,7 @@ export interface TasteSignalInput {
   spotifyConnected?: boolean;
   spotifyLibrary?: SpotifyLibrarySync | null;
   currentTrackId?: string | null;
+  dislikedTrackIds?: string[];
 }
 
 export interface UserTasteProfile {
@@ -313,6 +314,13 @@ export function buildUserTasteProfile(input: TasteSignalInput): UserTasteProfile
     }
     for (const g of splitGenres(tr.genre)) addWeight(genreWeights, g, repeatWeight * 0.4);
     if (tr.language) addWeight(languageWeights, norm(tr.language), repeatWeight * 0.35);
+  }
+
+  // 9. Explicit user-disliked tracks exclude/down-rank recommendations immediately
+  if (Array.isArray(input.dislikedTrackIds)) {
+    for (const id of input.dislikedTrackIds) {
+      if (id) skippedIds.add(id);
+    }
   }
 
   const topArtists = Array.from(artistWeights.entries())

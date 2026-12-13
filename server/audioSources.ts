@@ -43,6 +43,13 @@ import {
   searchYouTubeMusic,
 } from './providers.ts';
 import { checkInnertubeHealth } from './innertube.ts';
+import {
+  searchSoundCloudTracks,
+  resolveSoundCloudStreamUrl,
+  validateAudioStreamUrl,
+  recordProviderSuccess,
+  recordProviderFailure,
+} from './audioResolver.ts';
 
 export const DEFAULT_BUILTIN_SOURCE_ORDER = ['local', 'audius', 'jamendo', 'saavn', 'youtube_music'];
 
@@ -342,6 +349,195 @@ class SaavnAudioSource implements AudioSource {
   }
 }
 
+class SoundCloudAudioSource implements AudioSource {
+  readonly id = 'soundcloud';
+  readonly name = 'SoundCloud';
+  readonly type: AudioSourceType = 'builtin';
+  readonly description = 'Official SoundCloud catalog with full tracks, remixes, and artist uploads.';
+  readonly iconKey = 'cloud';
+  readonly capabilities: AudioSourceCapabilities = {
+    supportsSearch: true,
+    supportsFullPlayback: true,
+    supportsLossless: false,
+    supportsDownloads: true,
+    supportsRangeRequests: true,
+    supportedFormats: ['MP3', 'AAC'],
+    maxQualityLabel: '128 kbps MP3',
+    requiresAuth: false,
+  };
+
+  async checkHealth(): Promise<SourceHealthCheckResult> {
+    const start = Date.now();
+    const clientId = process.env.SOUNDCLOUD_CLIENT_ID?.trim();
+    const clientSecret = process.env.SOUNDCLOUD_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      return {
+        state: 'auth_required',
+        message: 'Configure SOUNDCLOUD_CLIENT_ID and SOUNDCLOUD_CLIENT_SECRET on server to enable SoundCloud',
+      };
+    }
+    try {
+      const tracks = await searchSoundCloudTracks('popular', 1);
+      const latencyMs = Date.now() - start;
+      if (tracks.length > 0) {
+        return { state: 'connected', message: `Connected (${latencyMs} ms)`, latencyMs };
+      }
+      return { state: 'unavailable', message: 'SoundCloud API returned no tracks', latencyMs };
+    } catch {
+      return { state: 'unavailable', message: 'SoundCloud service temporarily unreachable' };
+    }
+  }
+
+  async resolveTrack(
+    target: MatchTarget,
+    options: AudioSourceResolveOptions
+  ): Promise<AudioSourceResolveResult> {
+    const start = Date.now();
+    const clientId = process.env.SOUNDCLOUD_CLIENT_ID?.trim();
+    const clientSecret = process.env.SOUNDCLOUD_CLIENT_SECRET?.trim();
+    if (!clientId || !clientSecret) {
+      return {
+        status: 'auth_required',
+        message: 'SoundCloud credentials unconfigured',
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    try {
+      const queryVariants = buildVersionAwareSearchQueries(target).slice(0, 3);
+      let best: { track: Track; evalRes: ReturnType<typeof evaluateTrackMatch> } | null = null;
+      let totalFound = 0;
+      let lastRejectedReason = '';
+
+      for (const q of queryVariants) {
+        const tracks = await searchSoundCloudTracks(q, 8);
+        totalFound += tracks.length;
+        for (const cand of tracks) {
+          if (!cand.playbackRef) continue;
+          const evalRes = options.strictFallback
+            ? evaluateStrictFallbackMatch(target, {
+                title: cand.title,
+                artist: cand.artist,
+                album: cand.album,
+                duration: cand.duration,
+                releaseYear: cand.releaseYear,
+                isrc: cand.isrc,
+                originalTrackId: cand.originalTrackId,
+                isPreviewOnly: cand.isPreviewOnly,
+              }, { maxDurationToleranceSec: options.maxDurationToleranceSec })
+            : evaluateTrackMatch(
+                target,
+                {
+                  title: cand.title,
+                  artist: cand.artist,
+                  album: cand.album,
+                  duration: cand.duration,
+                  releaseYear: cand.releaseYear,
+                  isrc: cand.isrc,
+                },
+                { maxDurationToleranceSec: options.maxDurationToleranceSec }
+              );
+          if (!evalRes.accepted) {
+            if (evalRes.rejectedReason && !lastRejectedReason) {
+              lastRejectedReason = evalRes.rejectedReason;
+            }
+            continue;
+          }
+          if (!best || evalRes.score > best.evalRes.score) {
+            best = { track: cand, evalRes };
+          }
+        }
+        if (best && best.evalRes.confidence >= 0.85) break;
+      }
+
+      const latencyMs = Date.now() - start;
+
+      if (!totalFound) {
+        return { status: 'no_matching_track', message: 'No matching track found on SoundCloud', latencyMs };
+      }
+
+      if (!best) {
+        return {
+          status: 'no_matching_track',
+          message: lastRejectedReason || 'No matching recording on SoundCloud',
+          latencyMs,
+        };
+      }
+
+      // Resolve progressive stream URL from stream endpoint
+      const directStreamUrl = await resolveSoundCloudStreamUrl(best.track.playbackRef);
+      if (!directStreamUrl) {
+        return { status: 'unavailable', message: 'SoundCloud stream URL extraction failed', latencyMs };
+      }
+
+      // Validate stream availability via HEAD/GET probe
+      const val = await validateAudioStreamUrl(directStreamUrl);
+      if (!val.ok) {
+        recordProviderFailure(this.id, val.status, val.error);
+        return { status: 'unavailable', message: val.error || 'SoundCloud stream probe failed', latencyMs };
+      }
+
+      recordProviderSuccess(this.id, latencyMs);
+
+      const audioInfo: AudioStreamInfo = {
+        codec: 'MP3',
+        container: 'MPEG',
+        bitrateKbps: 128,
+        sampleRateHz: 44100,
+        channels: 2,
+        isLossless: false,
+        sourceId: this.id,
+        sourceName: this.name,
+        matchConfidence: best.evalRes.confidence,
+        matchReason: best.evalRes.matchedBy.join(', '),
+      };
+
+      const streamTicket = registerStreamTicket({
+        targetUrl: directStreamUrl,
+        allowDownload: Boolean(best.track.downloadUrl),
+        sourceId: this.id,
+      });
+      const proxiedPlaybackRef = `/api/sources/stream-proxy?ticket=${encodeURIComponent(streamTicket)}`;
+
+      const resolvedTrack: Track = {
+        ...best.track,
+        playbackRef: proxiedPlaybackRef,
+        downloadUrl: best.track.downloadUrl ? proxiedPlaybackRef : undefined,
+        sourceId: this.id,
+        sourceName: this.name,
+        audioInfo,
+        playbackStatus: 'full-audio',
+        capabilities: {
+          ...best.track.capabilities,
+          isPreviewOnly: false,
+          qualityLabel: 'SoundCloud · Full Audio',
+        },
+      };
+
+      return {
+        status: 'connected',
+        message: `Matched (${Math.round(best.evalRes.confidence * 100)}% confidence)`,
+        latencyMs,
+        candidate: {
+          sourceId: this.id,
+          sourceName: this.name,
+          provider: 'soundcloud',
+          track: resolvedTrack,
+          audioInfo,
+          confidence: best.evalRes.confidence,
+          qualityScore: 65,
+        },
+      };
+    } catch {
+      return {
+        status: 'unavailable',
+        message: 'SoundCloud service temporarily unavailable',
+        latencyMs: Date.now() - start,
+      };
+    }
+  }
+}
+
 class AudiusAudioSource implements AudioSource {
   readonly id = 'audius';
   readonly name = 'Audius Open Audio';
@@ -439,6 +635,13 @@ class AudiusAudioSource implements AudioSource {
           latencyMs,
         };
       }
+
+      const val = await validateAudioStreamUrl(best.track.playbackRef);
+      if (!val.ok) {
+        recordProviderFailure(this.id, val.status, val.error);
+        return { status: 'unavailable', message: val.error || 'Audius stream probe failed', latencyMs };
+      }
+      recordProviderSuccess(this.id, latencyMs);
 
       const audioInfo: AudioStreamInfo = {
         codec: 'MP3',
@@ -2286,6 +2489,7 @@ class SmbGatewayAudioSource implements AudioSource {
 
 const BUILTIN_BACKEND_SOURCES: AudioSource[] = [
   new SaavnAudioSource(),
+  new SoundCloudAudioSource(),
   new AudiusAudioSource(),
   new JamendoAudioSource(),
   new YouTubeMusicAudioSource(),

@@ -35,6 +35,7 @@ export interface LyricsLookupParams {
   order?: LyricsProviderId[];
   disabled?: LyricsProviderId[];
   autoSelect?: boolean;
+  prioritizeSyllableLyrics?: boolean;
 }
 
 const SYNC_QUALITY_RANK: Record<LyricsSyncType, number> = {
@@ -1777,7 +1778,8 @@ function selectBestProviderResult(
   order: LyricsProviderId[],
   disabledSet: Set<LyricsProviderId>,
   selectedMode: 'auto' | LyricsProviderId,
-  autoSelect: boolean
+  autoSelect: boolean,
+  prioritizeSyllableLyrics: boolean = true
 ): LyricsProviderResult | null {
   const byId = new Map(results.map((r) => [r.providerId, r]));
 
@@ -1805,10 +1807,17 @@ function selectBestProviderResult(
     return eligible[0];
   }
 
-  // Quality-first ranking: syllable > word > line > plain > none, tie-broken by user priority order
+  // Quality-first ranking: syllable > word > line > plain > none (or equalized sync tier if prioritizeSyllableLyrics is off), tie-broken by user priority order
   eligible.sort((a, b) => {
-    const rankDiff = SYNC_QUALITY_RANK[b.syncType] - SYNC_QUALITY_RANK[a.syncType];
-    if (rankDiff !== 0) return rankDiff;
+    if (prioritizeSyllableLyrics) {
+      const rankDiff = SYNC_QUALITY_RANK[b.syncType] - SYNC_QUALITY_RANK[a.syncType];
+      if (rankDiff !== 0) return rankDiff;
+    } else {
+      const aSynced = a.syncType === 'syllable' || a.syncType === 'word' || a.syncType === 'line' ? 2 : (a.syncType === 'plain' ? 1 : 0);
+      const bSynced = b.syncType === 'syllable' || b.syncType === 'word' || b.syncType === 'line' ? 2 : (b.syncType === 'plain' ? 1 : 0);
+      const diff = bSynced - aSynced;
+      if (diff !== 0) return diff;
+    }
     return (orderIndex.get(a.providerId) ?? 999) - (orderIndex.get(b.providerId) ?? 999);
   });
 
@@ -1827,6 +1836,7 @@ export async function lookupMultiProviderLyrics(
   const disabledSet = new Set<LyricsProviderId>(params.disabled || []);
   const selectedMode: 'auto' | LyricsProviderId = params.source || 'auto';
   const autoSelect = params.autoSelect !== false;
+  const prioritizeSyllableLyrics = params.prioritizeSyllableLyrics !== false;
 
   const bundleCacheKey = `lyrics_bundle_v3:${cleanArtist.toLowerCase()}:${cleanTitle.toLowerCase()}:${expectedDur}:${
     params.videoId || ''
@@ -1957,7 +1967,8 @@ export async function lookupMultiProviderLyrics(
     order,
     disabledSet,
     selectedMode,
-    autoSelect
+    autoSelect,
+    prioritizeSyllableLyrics
   );
 
   if (chosen) {

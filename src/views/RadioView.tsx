@@ -1,11 +1,27 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Loader2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Loader2, Radio as RadioIcon } from 'lucide-react';
 import { AppIcon } from '../components/AppIcon';
-import { useWaveChord } from '../context/WaveChordContext';
 import { Artwork } from '../components/Artwork';
+import { AutoMarqueeText } from '../components/AutoMarqueeText';
 import { TrackRow } from '../components/TrackRow';
-import { isMusicOnlyTrack } from '../lib/musicFilter';
-import type { Track } from '../types/music';
+import { PlaylistDetailView } from '../components/playlist/PlaylistDetailView';
+import { useWaveChord } from '../context/WaveChordContext';
+import { triggerHaptic } from '../lib/haptics';
+import { WAVECHORD_HEADER_DARK_LOGO } from '../lib/homeHeader';
+import { loadDislikedTrackIds, subscribeDislikedTracks } from '../lib/playlistPins';
+import { filterHomeVideos, filterMusicOnlyTracks, isMusicOnlyTrack } from '../lib/musicFilter';
+import {
+  buildUserTasteProfile,
+  type DiscoveryExpansionPayload,
+} from '../lib/recommendations';
+import {
+  buildRadioStationsAndMixes,
+  FEATURED_RADIO_CARDS,
+  type FeaturedRadioCardDef,
+  type FeaturedRadioStationId,
+  type PersonalMixCardModel,
+} from '../lib/radioMixes';
+import type { Playlist, Track } from '../types/music';
 
 interface MoodSectionDef {
   id: string;
@@ -122,48 +138,120 @@ const MOOD_SECTIONS: MoodSectionDef[] = [
   },
 ];
 
-const WaveStackGlyph: React.FC<{ className?: string }> = ({ className = 'w-14 h-12' }) => (
-  <svg viewBox="0 0 64 46" className={className} fill="none" aria-hidden="true">
-    <path
-      d="M12 10C22 14.5 42 14.5 52 10"
-      stroke="currentColor"
-      strokeWidth="5.2"
-      strokeLinecap="round"
-    />
-    <path
-      d="M8 22C21 27.5 43 27.5 56 22"
-      stroke="currentColor"
-      strokeWidth="5.5"
-      strokeLinecap="round"
-    />
-    <path
-      d="M4 35C20 41.5 44 41.5 60 35"
-      stroke="currentColor"
-      strokeWidth="5.8"
-      strokeLinecap="round"
-    />
-  </svg>
-);
+const EMPTY_EXPANSION: DiscoveryExpansionPayload = {
+  tracks: [],
+  albums: [],
+  artists: [],
+};
 
+const radioExpansionCache = new Map<string, { data: DiscoveryExpansionPayload; at: number }>();
 const stationTracksCache = new Map<string, Track[]>();
+const EXPANSION_TTL_MS = 10 * 60 * 1000;
+
+interface MixArtworkSquareProps {
+  mix: PersonalMixCardModel;
+}
+
+const MixArtworkSquare: React.FC<MixArtworkSquareProps> = ({ mix }) => {
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
+  const uniqueArtworks = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          mix.tracks
+            .map((t) => t.artwork)
+            .filter((src): src is string => Boolean(src) && !failedUrls[src])
+        )
+      ),
+    [mix.tracks, failedUrls]
+  );
+
+  const markFailed = (url: string) => {
+    setFailedUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  };
+
+  if (uniqueArtworks.length >= 4) {
+    return (
+      <div className="grid grid-cols-2 grid-rows-2 gap-0 w-full h-full group-hover:scale-[1.03] transition-transform duration-500">
+        {uniqueArtworks.slice(0, 4).map((src, i) => (
+          <img
+            key={`${mix.id}_art_${i}`}
+            src={src}
+            alt=""
+            aria-hidden="true"
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => markFailed(src)}
+            className="w-full h-full object-cover block"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <Artwork
+      imgKey={mix.id}
+      src={uniqueArtworks[0] || mix.artwork}
+      alt={mix.title}
+      className="w-full h-full group-hover:scale-[1.03] transition-transform duration-500"
+      rounded="rounded-none"
+      iconSize={36}
+    />
+  );
+};
 
 export const RadioView: React.FC = () => {
   const {
     homeFeed,
-    likedTracks,
+    homeLoading,
     history,
+    listeningStats,
+    likedTracks,
+    playlists,
+    favoriteArtists,
+    savedAlbums,
+    localFiles,
+    offlineFiles,
+    ytMusicStatus,
+    ytMusicLibrary,
+    spotifyStatus,
+    spotifyLibrary,
+    currentTrack,
+    preferences,
     user,
-    setActiveSection,
-    setAuthModalOpen,
     setAccountMenuOpen,
     playTrack,
     pushToast,
   } = useWaveChord();
 
+  const [selectedMixPlaylist, setSelectedMixPlaylist] = useState<Playlist | null>(null);
   const [loadingStationId, setLoadingStationId] = useState<string | null>(null);
   const [activeStationTitle, setActiveStationTitle] = useState<string | null>(null);
   const [stationTracks, setStationTracks] = useState<Track[]>([]);
+  const [emptyStationNotice, setEmptyStationNotice] = useState<{
+    id: FeaturedRadioStationId;
+    title: string;
+    message: string;
+  } | null>(null);
+  const [expansion, setExpansion] = useState<DiscoveryExpansionPayload>(EMPTY_EXPANSION);
   const [isScrolled, setIsScrolled] = useState(false);
+
+  const accountScopeKey = `${user?.uid || 'anon'}::${
+    ytMusicStatus?.connected ? ytMusicStatus?.activeProfile?.id || 'default' : 'none'
+  }`;
+  const activeScopeRef = useRef(accountScopeKey);
+
+  useEffect(() => {
+    if (activeScopeRef.current !== accountScopeKey) {
+      activeScopeRef.current = accountScopeKey;
+      radioExpansionCache.clear();
+      setExpansion(EMPTY_EXPANSION);
+      setSelectedMixPlaylist(null);
+      setEmptyStationNotice(null);
+    }
+  }, [accountScopeKey]);
 
   useEffect(() => {
     let rafId = 0;
@@ -184,101 +272,339 @@ export const RadioView: React.FC = () => {
     };
   }, []);
 
-  // Combine user history + liked tracks + catalog trending for My Supermix
-  const supermixTracks = useMemo(() => {
-    const merged = [
-      ...likedTracks,
-      ...history.map((h) => h.track),
-      ...(homeFeed?.trending || []),
-      ...(homeFeed?.discoverNew || []),
-    ];
-    const seen = new Set<string>();
-    return merged.filter((t) => {
-      if (seen.has(t.id) || !isMusicOnlyTrack(t, 'recommendation')) return false;
-      seen.add(t.id);
-      return true;
+  const [dislikedIds, setDislikedIds] = useState<string[]>(() =>
+    loadDislikedTrackIds(user?.uid || 'default')
+  );
+
+  useEffect(() => {
+    const owner = user?.uid || 'default';
+    setDislikedIds(loadDislikedTrackIds(owner));
+    return subscribeDislikedTracks(() => {
+      setDislikedIds(loadDislikedTrackIds(owner));
     });
-  }, [likedTracks, history, homeFeed]);
+  }, [user?.uid]);
 
-  // Build Your Mixes cards from real daily mixes + language collections
-  const yourMixes = useMemo(() => {
-    const baseMixes = homeFeed?.dailyMixes || [];
-    const mapped = baseMixes.map((mix, index) => {
-      const uniqueArtists = Array.from(new Set(mix.tracks.map((t) => t.artist))).slice(0, 3);
-      return {
-        id: mix.id,
-        numberLabel: String(index + 1).padStart(2, '0'),
-        title: `My Mix ${index + 1}`,
-        subtitle: uniqueArtists.length > 0 ? uniqueArtists.join(', ') : mix.subtitle,
-        artwork: mix.artwork || mix.tracks[0]?.artwork,
-        tracks: mix.tracks,
-      };
-    });
+  const tasteProfile = useMemo(
+    () =>
+      buildUserTasteProfile({
+        history,
+        listeningStats,
+        likedTracks,
+        playlists,
+        favoriteArtists,
+        savedAlbums,
+        preferredLanguages: preferences.preferredLanguages,
+        ytMusicConnected: Boolean(ytMusicStatus?.connected),
+        ytMusicLibrary,
+        spotifyConnected: Boolean(spotifyStatus?.connected),
+        spotifyLibrary,
+        currentTrackId: currentTrack?.id,
+        dislikedTrackIds: dislikedIds,
+      }),
+    [
+      history,
+      listeningStats,
+      likedTracks,
+      playlists,
+      favoriteArtists,
+      savedAlbums,
+      preferences.preferredLanguages,
+      ytMusicStatus?.connected,
+      ytMusicLibrary,
+      spotifyStatus?.connected,
+      spotifyLibrary,
+      currentTrack?.id,
+      dislikedIds,
+    ]
+  );
 
-    if (mapped.length >= 2 || !homeFeed?.languageCollections.length) return mapped;
+  // Silent worldwide search expansion seeded by user's live taste profile
+  const seedSignature = `radio_v1::${accountScopeKey}::${tasteProfile.seedQueries.join('|')}::${
+    preferences.explicitFilter ? '1' : '0'
+  }`;
+  useEffect(() => {
+    const queries = tasteProfile.seedQueries;
+    if (queries.length === 0) {
+      setExpansion(EMPTY_EXPANSION);
+      return;
+    }
 
-    const extra = homeFeed.languageCollections
-      .filter((c) => c.tracks.length > 0)
-      .slice(0, 4 - mapped.length)
-      .map((col, idx) => {
-        const num = mapped.length + idx + 1;
-        const uniqueArtists = Array.from(new Set(col.tracks.map((t) => t.artist))).slice(0, 3);
-        return {
-          id: `col_mix_${col.language}`,
-          numberLabel: String(num).padStart(2, '0'),
-          title: `My Mix ${num}`,
-          subtitle: uniqueArtists.join(', '),
-          artwork: col.tracks[0]?.artwork,
-          tracks: col.tracks,
+    const cached = radioExpansionCache.get(seedSignature);
+    if (cached && Date.now() - cached.at < EXPANSION_TTL_MS) {
+      setExpansion(cached.data);
+      return;
+    }
+
+    let cancelled = false;
+    const requestScope = accountScopeKey;
+    const explicit = preferences.explicitFilter ? 'true' : 'false';
+
+    Promise.allSettled(
+      queries.slice(0, 2).map((q) =>
+        fetch(`/api/search?q=${encodeURIComponent(q)}&filter=all&explicitFilter=${explicit}`).then(
+          (r) => (r.ok ? r.json() : null)
+        )
+      )
+    )
+      .then((results) => {
+        if (cancelled || activeScopeRef.current !== requestScope) return;
+        const tracks: Track[] = [];
+        const albums: DiscoveryExpansionPayload['albums'] = [];
+        const artists: DiscoveryExpansionPayload['artists'] = [];
+
+        for (const res of results) {
+          if (res.status !== 'fulfilled' || !res.value) continue;
+          if (Array.isArray(res.value.tracks)) tracks.push(...res.value.tracks);
+          if (Array.isArray(res.value.albums)) albums.push(...res.value.albums);
+          if (Array.isArray(res.value.artists)) artists.push(...res.value.artists);
+        }
+
+        const nextData: DiscoveryExpansionPayload = {
+          tracks: filterMusicOnlyTracks(tracks, 'recommendation').slice(0, 24),
+          albums: albums.slice(0, 12),
+          artists: artists.slice(0, 12),
         };
-      });
+        radioExpansionCache.set(seedSignature, { data: nextData, at: Date.now() });
+        setExpansion(nextData);
+      })
+      .catch(() => {});
 
-    return [...mapped, ...extra];
-  }, [homeFeed]);
+    return () => {
+      cancelled = true;
+    };
+  }, [accountScopeKey, seedSignature, preferences.explicitFilter, tasteProfile.seedQueries]);
 
-  const handlePlaySupermix = async () => {
-    if (supermixTracks.length === 0) {
-      pushToast('Catalog is loading. Try again in a moment.', 'info');
-      return;
-    }
-    setActiveStationTitle('My Supermix');
-    setStationTracks(supermixTracks);
-    await playTrack(supermixTracks[0], supermixTracks);
+  const radioBundle = useMemo(
+    () =>
+      buildRadioStationsAndMixes({
+        homeFeed,
+        expansion,
+        tasteProfile,
+        history,
+        listeningStats,
+        likedTracks,
+        favoriteArtists,
+        savedAlbums,
+        localTracks: localFiles.map((f) => f.track),
+        offlineTracks: offlineFiles.map((f) => f.track),
+        ytMusicConnected: Boolean(ytMusicStatus?.connected),
+        ytMusicLibrary,
+        spotifyConnected: Boolean(spotifyStatus?.connected),
+        spotifyLibrary,
+        preferredLanguages: preferences.preferredLanguages,
+        hideVideosFromHome: Boolean(preferences.hideVideosFromHome),
+        ownerName: user?.displayName || ytMusicStatus?.activeProfile?.name || 'WaveChord',
+      }),
+    [
+      homeFeed,
+      expansion,
+      tasteProfile,
+      history,
+      listeningStats,
+      likedTracks,
+      favoriteArtists,
+      savedAlbums,
+      localFiles,
+      offlineFiles,
+      ytMusicStatus?.connected,
+      ytMusicStatus?.activeProfile?.name,
+      ytMusicLibrary,
+      spotifyStatus?.connected,
+      spotifyLibrary,
+      preferences.preferredLanguages,
+      preferences.hideVideosFromHome,
+      user?.displayName,
+    ]
+  );
+
+  // Open Mix Detail View using existing PlaylistDetailView when tapping any card in "Your Mixes"
+  if (selectedMixPlaylist) {
+    return (
+      <PlaylistDetailView
+        playlist={selectedMixPlaylist}
+        onBack={() => setSelectedMixPlaylist(null)}
+      />
+    );
+  }
+
+  const startStationPlayback = async (title: string, tracks: Track[]) => {
+    if (tracks.length === 0) return;
+    setEmptyStationNotice(null);
+    setActiveStationTitle(title);
+    setStationTracks(tracks);
+    await playTrack(tracks[0], tracks);
   };
 
-  const handlePlayLikedRadio = async () => {
-    if (likedTracks.length === 0) {
-      pushToast('Like songs as you listen to build your Liked Music station.', 'info');
+  const handleFeaturedCardPress = async (card: FeaturedRadioCardDef) => {
+    triggerHaptic('selection');
+    setEmptyStationNotice(null);
+    const cachedStation = stationTracksCache.get(`featured_${card.id}`);
+    const baseTracks =
+      radioBundle.stations[card.id].length > 0
+        ? radioBundle.stations[card.id]
+        : cachedStation || [];
+
+    // Instant playback when station already has verified tracks
+    if (card.id === 'supermix' || card.id === 'replay' || card.id === 'liked') {
+      if (baseTracks.length === 0) {
+        setEmptyStationNotice({
+          id: card.id,
+          title: card.emptyTitle,
+          message: card.emptyMessage,
+        });
+        pushToast(card.emptyMessage, 'info');
+        return;
+      }
+      await startStationPlayback(card.title, baseTracks);
       return;
     }
-    setActiveStationTitle('Liked Music Radio');
-    setStationTracks(likedTracks);
-    await playTrack(likedTracks[0], likedTracks);
+
+    // Discover Mix: use real discovery tracks, or dynamically search worldwide taste seeds if pool is sparse
+    if (card.id === 'discover') {
+      if (baseTracks.length >= 6) {
+        await startStationPlayback(card.title, baseTracks);
+        return;
+      }
+      const query =
+        tasteProfile.seedQueries[0] ||
+        tasteProfile.topGenres[0] ||
+        `${preferences.preferredLanguages[0] || 'English'} new indie pop`;
+      setLoadingStationId(card.id);
+      try {
+        const explicit = preferences.explicitFilter ? 'true' : 'false';
+        const res = await fetch(
+          `/api/search?q=${encodeURIComponent(query)}&filter=songs&explicitFilter=${explicit}`
+        );
+        const data = res.ok ? await res.json() : null;
+        const fetched = filterHomeVideos(
+          filterMusicOnlyTracks(Array.isArray(data?.tracks) ? data.tracks : [], 'recommendation'),
+          Boolean(preferences.hideVideosFromHome)
+        );
+        const merged = [...baseTracks, ...fetched].filter(
+          (t, i, arr) => t?.id && arr.findIndex((x) => x.id === t.id) === i
+        );
+        if (merged.length === 0) {
+          setEmptyStationNotice({
+            id: card.id,
+            title: card.emptyTitle,
+            message: card.emptyMessage,
+          });
+          pushToast(card.emptyMessage, 'info');
+          return;
+        }
+        stationTracksCache.set(`featured_${card.id}`, merged);
+        await startStationPlayback(card.title, merged);
+      } catch {
+        if (baseTracks.length > 0) {
+          await startStationPlayback(card.title, baseTracks);
+        } else {
+          setEmptyStationNotice({
+            id: card.id,
+            title: card.emptyTitle,
+            message: card.emptyMessage,
+          });
+        }
+      } finally {
+        setLoadingStationId(null);
+      }
+      return;
+    }
+
+    // New Release Mix: use verified recent-year tracks, or resolve real tracks from verified recent AlbumSummary seeds
+    if (card.id === 'new-release') {
+      if (baseTracks.length >= 4) {
+        await startStationPlayback(card.title, baseTracks);
+        return;
+      }
+      if (radioBundle.recentAlbumSeeds.length > 0) {
+        setLoadingStationId(card.id);
+        try {
+          const settled = await Promise.allSettled(
+            radioBundle.recentAlbumSeeds.slice(0, 3).map((alb) => {
+              const params = new URLSearchParams({
+                title: alb.title,
+                artist: alb.artist,
+              });
+              return fetch(`/api/album?${params.toString()}`).then((r) =>
+                r.ok ? r.json() : null
+              );
+            })
+          );
+          const resolvedTracks: Track[] = [];
+          const minYear = new Date().getFullYear() - 2;
+          for (const res of settled) {
+            if (res.status !== 'fulfilled' || !res.value) continue;
+            const albYear = String(res.value?.album?.releaseYear || '').slice(0, 4);
+            const rawList = Array.isArray(res.value.tracks) ? res.value.tracks : [];
+            for (const tr of rawList) {
+              const yr = Number(String(tr?.releaseYear || albYear || '').slice(0, 4));
+              if (Number.isFinite(yr) && yr >= minYear) {
+                resolvedTracks.push({
+                  ...tr,
+                  releaseYear: tr.releaseYear || albYear,
+                });
+              }
+            }
+          }
+          const cleanResolved = filterHomeVideos(
+            filterMusicOnlyTracks(resolvedTracks, 'recommendation'),
+            Boolean(preferences.hideVideosFromHome)
+          );
+          const merged = [...baseTracks, ...cleanResolved].filter(
+            (t, i, arr) => t?.id && arr.findIndex((x) => x.id === t.id) === i
+          );
+          if (merged.length > 0) {
+            stationTracksCache.set(`featured_${card.id}`, merged);
+            await startStationPlayback(card.title, merged);
+            return;
+          }
+        } catch {
+          // Fall through to honest empty notice if network unavailable
+        } finally {
+          setLoadingStationId(null);
+        }
+      }
+
+      if (baseTracks.length > 0) {
+        await startStationPlayback(card.title, baseTracks);
+      } else {
+        setEmptyStationNotice({
+          id: card.id,
+          title: card.emptyTitle,
+          message: card.emptyMessage,
+        });
+        pushToast(card.emptyMessage, 'info');
+      }
+    }
   };
 
-  const handleLaunchMix = async (id: string, title: string, query: string) => {
+  const handleLaunchMoodMix = async (id: string, title: string, query: string) => {
+    triggerHaptic('selection');
+    setEmptyStationNotice(null);
     const cached = stationTracksCache.get(id);
     if (cached && cached.length > 0) {
-      setActiveStationTitle(title);
-      setStationTracks(cached);
-      await playTrack(cached[0], cached);
+      await startStationPlayback(title, cached);
       return;
     }
 
     setLoadingStationId(id);
     try {
-      const res = await fetch(`/api/search?q=${encodeURIComponent(query)}&filter=songs`);
+      const explicit = preferences.explicitFilter ? 'true' : 'false';
+      const res = await fetch(
+        `/api/search?q=${encodeURIComponent(query)}&filter=songs&explicitFilter=${explicit}`
+      );
       if (!res.ok) throw new Error('Unable to tune station.');
       const data = await res.json();
-      const tracks = (data.tracks || []) as Track[];
+      const tracks = filterHomeVideos(
+        filterMusicOnlyTracks((data.tracks || []) as Track[], 'recommendation'),
+        Boolean(preferences.hideVideosFromHome)
+      );
       if (tracks.length === 0) {
         pushToast(`No playable tracks found for ${title}.`, 'error');
         return;
       }
       stationTracksCache.set(id, tracks);
-      setActiveStationTitle(title);
-      setStationTracks(tracks);
-      await playTrack(tracks[0], tracks);
+      await startStationPlayback(title, tracks);
     } catch (err) {
       pushToast(err instanceof Error ? err.message : 'Radio stream error.', 'error');
     } finally {
@@ -293,13 +619,20 @@ export const RadioView: React.FC = () => {
       ...(homeFeed?.recommended || []),
       ...likedTracks,
     ]
+      .filter((t) => isMusicOnlyTrack(t, 'recommendation'))
       .map((t) => t.artwork)
       .filter((src): src is string => Boolean(src));
   }, [homeFeed, likedTracks]);
 
+  const profileAvatar =
+    user?.photoURL ||
+    ytMusicStatus?.activeProfile?.avatarUrl ||
+    spotifyStatus?.profile?.avatarUrl ||
+    null;
+
   return (
-    <div className="wc-canvas-bg text-zinc-950 dark:text-white min-h-screen">
-      {/* Progressive transparent top blur surface (masked fade, zero hard border) */}
+    <div className="wc-canvas-bg text-zinc-950 dark:text-white min-h-screen overflow-x-clip">
+      {/* Progressive transparent top blur surface */}
       <div
         aria-hidden="true"
         className={`fixed top-0 inset-x-0 md:left-64 z-30 pointer-events-none wc-explore-top-blur transition-opacity duration-200 ${
@@ -311,225 +644,280 @@ export const RadioView: React.FC = () => {
       {/* Floating circular user profile button at top-right */}
       <button
         type="button"
-        onClick={() => setAccountMenuOpen(true)}
+        onClick={() => {
+          triggerHaptic('selection');
+          setAccountMenuOpen(true);
+        }}
         aria-label="Account menu"
-        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-11 h-11 rounded-full wc-floating-glass-btn flex items-center justify-center text-zinc-900 dark:text-white overflow-hidden"
+        className="fixed z-40 right-4 sm:right-7 lg:right-10 w-11 h-11 rounded-full wc-floating-glass-btn wc-liquid-refract-circle wc-liquid-rim p-[3px] flex items-center justify-center text-zinc-900 dark:text-white active:scale-95 transition-transform"
         style={{ top: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
       >
-        {user?.photoURL ? (
+        {profileAvatar ? (
           <img
-            src={user.photoURL}
-            alt={user.displayName || 'Profile'}
+            src={profileAvatar}
+            alt={user?.displayName || 'Profile'}
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover"
+            className="w-full h-full rounded-full object-cover"
           />
         ) : (
-          <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
+          <span className="w-full h-full rounded-full flex items-center justify-center">
+            <AppIcon name="account" className="w-[18px] h-[18px] text-zinc-900 dark:text-white/90" />
+          </span>
         )}
       </button>
 
-      {/* Main Radio Container (16px mobile horizontal padding) */}
-      <div className="w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-10 pb-16">
-        {/* Scrollable Bold Radio Heading */}
+      {/* Main Radio Container */}
+      <div className="w-full max-w-[1360px] mx-auto px-5 sm:px-7 lg:px-10 space-y-8 sm:space-y-9 pb-20">
+        {/* 1. Radio Header */}
         <header
           className="pr-14"
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 18px)' }}
         >
-          <h1 className="font-display text-[36px] sm:text-[38px] font-extrabold tracking-[-0.025em] leading-[1.08] text-zinc-950 dark:text-white">
+          <h1 className="font-display text-[34px] sm:text-[38px] font-extrabold tracking-[-0.028em] leading-[1.08] text-zinc-950 dark:text-white">
             Radio
           </h1>
         </header>
 
-        {/* 1. My Supermix and Liked Music (Square Quick-Access Cards) */}
-        <section aria-label="Quick access stations" className="grid grid-cols-2 sm:max-w-md gap-3.5">
-          <button
-            type="button"
-            onClick={handlePlaySupermix}
-            className="group relative aspect-square rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_12px_28px_-10px_rgba(0,0,0,0.28)] dark:shadow-[0_14px_32px_-10px_rgba(0,0,0,0.68)] ring-1 ring-inset ring-white/22 overflow-hidden transition-transform active:scale-[0.98]"
-            style={{
-              backgroundImage: 'linear-gradient(155deg, #A8A8B3 0%, #6E6E78 50%, #454550 100%)',
-            }}
-          >
-            <span className="h-2" aria-hidden="true" />
-            <WaveStackGlyph className="w-16 h-12 text-white drop-shadow-md group-hover:scale-105 transition-transform" />
-            <span className="font-display text-[15px] font-bold tracking-tight text-white drop-shadow-sm">
-              My Supermix
-            </span>
-          </button>
+        {/* 2. Featured Radio Cards — 3-Column Grid with Exact 5 Cards */}
+        <section aria-label="Featured Radio Stations" className="space-y-4">
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-3.5 md:gap-4 md:max-w-[600px]">
+            {FEATURED_RADIO_CARDS.map((card) => {
+              const isLoading = loadingStationId === card.id;
+              const isPlayingCard = activeStationTitle === card.title && stationTracks.length > 0;
 
-          <button
-            type="button"
-            onClick={handlePlayLikedRadio}
-            className="group relative aspect-square rounded-[20px] p-4 flex flex-col items-center justify-between text-white shadow-[0_12px_28px_-10px_rgba(0,0,0,0.28)] dark:shadow-[0_14px_32px_-10px_rgba(0,0,0,0.68)] ring-1 ring-inset ring-white/22 overflow-hidden transition-transform active:scale-[0.98]"
-            style={{
-              backgroundImage: 'linear-gradient(155deg, #8A64E8 0%, #B85AD4 50%, #D44198 100%)',
-            }}
-          >
-            <span className="h-2" aria-hidden="true" />
-            <WaveStackGlyph className="w-16 h-12 text-white drop-shadow-md group-hover:scale-105 transition-transform" />
-            <span className="font-display text-[15px] font-bold tracking-tight text-white drop-shadow-sm">
-              Liked Music
-            </span>
-          </button>
+              return (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => void handleFeaturedCardPress(card)}
+                  aria-label={`Play ${card.title}`}
+                  aria-busy={isLoading}
+                  className={`group relative aspect-square w-full rounded-[20px] p-2.5 sm:p-3.5 flex flex-col items-center justify-between text-white overflow-hidden select-none cursor-pointer transition-transform duration-150 active:scale-[0.97] shadow-[0_12px_26px_-12px_rgba(0,0,0,0.28)] dark:shadow-[0_14px_30px_-10px_rgba(0,0,0,0.72)] ring-1 ring-inset ${
+                    isPlayingCard ? 'ring-white/60' : 'ring-white/25'
+                  }`}
+                  style={{
+                    backgroundImage: `${card.accentGlow}, ${card.gradient}`,
+                  }}
+                >
+                  <span className="h-1 sm:h-2" aria-hidden="true" />
+
+                  <div className="flex-1 w-full flex items-center justify-center">
+                    {isLoading ? (
+                      <Loader2 className="w-8 h-8 sm:w-10 sm:h-10 text-white animate-spin drop-shadow-md" />
+                    ) : (
+                      <img
+                        src={WAVECHORD_HEADER_DARK_LOGO}
+                        alt=""
+                        aria-hidden="true"
+                        decoding="async"
+                        draggable={false}
+                        className="w-[42px] h-[42px] sm:w-[54px] sm:h-[54px] object-contain drop-shadow-[0_3px_8px_rgba(0,0,0,0.22)] group-hover:scale-[1.06] transition-transform duration-300 pointer-events-none select-none"
+                      />
+                    )}
+                  </div>
+
+                  <AutoMarqueeText
+                    as="span"
+                    text={card.title}
+                    resetKey={card.id}
+                    align="center"
+                    containerClassName="w-full px-0.5"
+                    className="font-display text-[11.5px] sm:text-[13.5px] font-bold tracking-[-0.015em] leading-[1.15] text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.34)]"
+                  />
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Helpful Empty State when a featured station lacks real backing data */}
+          {emptyStationNotice && (
+            <div
+              role="status"
+              className="md:max-w-[600px] rounded-[18px] border border-black/[0.08] dark:border-white/12 bg-zinc-100/90 dark:bg-white/[0.05] px-4 py-3 flex items-start justify-between gap-3"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <RadioIcon className="w-5 h-5 text-zinc-600 dark:text-zinc-300 shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <p className="font-display text-[14px] font-bold text-zinc-950 dark:text-white">
+                    {emptyStationNotice.title}
+                  </p>
+                  <p className="text-[13px] text-zinc-600 dark:text-zinc-400 mt-0.5 leading-snug">
+                    {emptyStationNotice.message}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEmptyStationNotice(null)}
+                aria-label="Dismiss message"
+                className="p-1.5 rounded-full hover:bg-black/[0.06] dark:hover:bg-white/10 text-zinc-500 dark:text-zinc-400 shrink-0 cursor-pointer"
+              >
+                <AppIcon name="close" className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </section>
 
-        {/* 2. Your Mixes Carousel */}
-        {yourMixes.length > 0 && (
-          <section aria-label="Your Mixes carousel" className="space-y-3.5">
-            <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
-              Your Mixes
-            </h2>
-            <div className="flex gap-4 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
-              {yourMixes.map((mix) => (
+        {/* 3. Your Mixes Section */}
+        <section aria-label="Your Mixes" className="space-y-3.5">
+          <h2 className="font-display text-[21px] sm:text-[22px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
+            Your Mixes
+          </h2>
+
+          {homeLoading && !homeFeed && radioBundle.yourMixes.length === 0 ? (
+            <div className="flex gap-3.5 sm:gap-4 overflow-hidden -mx-5 px-5 sm:mx-0 sm:px-0">
+              {Array.from({ length: 3 }).map((_, idx) => (
+                <div
+                  key={`ym_skel_${idx}`}
+                  className="w-[46vw] min-w-[162px] max-w-[198px] sm:w-[196px] md:w-[210px] shrink-0"
+                >
+                  <div className="w-full aspect-square rounded-[18px] bg-zinc-200 dark:bg-white/[0.06] animate-pulse" />
+                  <div className="mt-2.5 h-4 w-1/2 rounded bg-zinc-200 dark:bg-white/[0.06] animate-pulse" />
+                  <div className="mt-1.5 h-3.5 w-4/5 rounded bg-zinc-200 dark:bg-white/[0.05] animate-pulse" />
+                </div>
+              ))}
+            </div>
+          ) : radioBundle.yourMixes.length > 0 ? (
+            <div className="flex gap-3.5 sm:gap-4 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
+              {radioBundle.yourMixes.map((mix) => (
                 <button
                   key={mix.id}
                   type="button"
                   onClick={() => {
-                    if (mix.tracks[0]) {
-                      setActiveStationTitle(mix.title);
-                      setStationTracks(mix.tracks);
-                      void playTrack(mix.tracks[0], mix.tracks);
-                    }
+                    triggerHaptic('selection');
+                    setSelectedMixPlaylist(mix.asPlaylist);
                   }}
-                  className="group w-[64vw] sm:w-[260px] shrink-0 snap-start text-left space-y-2.5"
+                  aria-label={`Open ${mix.title} with ${mix.tracks.length} tracks`}
+                  className="group w-[46vw] min-w-[162px] max-w-[198px] sm:w-[196px] md:w-[210px] shrink-0 snap-start text-left space-y-2.5 select-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900 dark:focus-visible:outline-white"
                 >
-                  <div className="relative aspect-square w-full rounded-[18px] overflow-hidden bg-zinc-200 dark:bg-zinc-900 border border-black/[0.08] dark:border-white/10 shadow-md dark:shadow-lg">
-                    {(() => {
-                      const artList = Array.from(
-                        new Set(
-                          mix.tracks
-                            .map((t) => t.artwork)
-                            .filter((src): src is string => Boolean(src))
-                        )
-                      ).slice(0, 4);
-                      if (artList.length >= 4) {
-                        return (
-                          <div className="grid grid-cols-2 grid-rows-2 w-full h-full group-hover:scale-105 transition-transform duration-500">
-                            {artList.map((src, i) => (
-                              <img
-                                key={`${src}_${i}`}
-                                src={src}
-                                alt=""
-                                aria-hidden="true"
-                                loading="lazy"
-                                referrerPolicy="no-referrer"
-                                className="w-full h-full object-cover"
-                              />
-                            ))}
-                          </div>
-                        );
-                      }
-                      return (
-                        <Artwork
-                          src={artList[0] || mix.artwork}
-                          alt={mix.title}
-                          className="w-full h-full group-hover:scale-105 transition-transform duration-500"
-                          rounded="rounded-none"
-                        />
-                      );
-                    })()}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-black/20" />
-                    <span className="absolute top-3 left-3 w-8 h-8 rounded-full wc-glass-control flex items-center justify-center text-white shadow-md">
-                      <AppIcon name="play" className="w-4 h-4 translate-x-[1px]" />
-                    </span>
+                  <div className="relative aspect-square w-full rounded-[18px] overflow-hidden bg-zinc-200 dark:bg-zinc-900 ring-1 ring-inset ring-black/[0.06] dark:ring-white/10 shadow-[0_12px_26px_-12px_rgba(0,0,0,0.28)] dark:shadow-[0_14px_28px_-10px_rgba(0,0,0,0.72)] transition-transform duration-150 active:scale-[0.97]">
+                    <MixArtworkSquare mix={mix} />
+
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-black/15 to-black/15 pointer-events-none" />
 
                     {/* Editorial Mix Stamp */}
-                    <div className="absolute inset-x-0 bottom-0 px-3.5 pb-2.5 pt-8 flex items-baseline justify-between bg-gradient-to-t from-black/80 via-black/30 to-transparent">
-                      <span className="font-display text-[26px] leading-none font-light tracking-tight text-white/95">
+                    <div className="absolute inset-x-0 bottom-0 px-3 pb-2.5 pt-8 flex items-baseline justify-between pointer-events-none">
+                      <span className="font-display text-[21px] sm:text-[23px] leading-none font-light tracking-tight text-white/95 drop-shadow">
                         My Mix
                       </span>
-                      <span className="font-display text-[26px] leading-none font-semibold text-white/90 tabular-nums">
-                        {mix.numberLabel}
+                      <span className="font-display text-[22px] sm:text-[24px] leading-none font-semibold text-white/90 tabular-nums drop-shadow">
+                        {mix.numberLabel.padStart(2, '0')}
                       </span>
                     </div>
                   </div>
 
-                  <div className="px-0.5 space-y-1">
-                    <p className="font-display text-sm font-bold text-zinc-950 dark:text-white truncate">
-                      {mix.title}
-                    </p>
-                    <p className="text-xs text-zinc-600 dark:text-zinc-400 line-clamp-2 leading-relaxed">
-                      {mix.subtitle}
-                    </p>
+                  <div className="px-0.5 space-y-0.5 min-w-0 w-full">
+                    <AutoMarqueeText
+                      as="p"
+                      text={mix.title}
+                      resetKey={mix.id}
+                      className="font-display text-[15px] font-bold tracking-[-0.015em] text-zinc-950 dark:text-white"
+                    />
+                    <AutoMarqueeText
+                      as="p"
+                      text={mix.subtitle}
+                      resetKey={`${mix.id}_sub`}
+                      className="text-[13px] text-zinc-500 dark:text-zinc-400 leading-[1.32]"
+                    />
                   </div>
                 </button>
               ))}
             </div>
-          </section>
-        )}
+          ) : (
+            <div className="rounded-[18px] border border-black/[0.08] dark:border-white/10 bg-zinc-100/80 dark:bg-white/[0.04] p-4 text-[13px] text-zinc-600 dark:text-zinc-400">
+              Your personalized mixes will appear here as soon as your music feed or listening history loads.
+            </div>
+          )}
+        </section>
 
-        {/* 3. Mood-Based Radio Sections (Exact BitChord Order) */}
-        {MOOD_SECTIONS.map((section, secIdx) => {
-          return (
-            <section key={section.id} aria-label={`${section.title} radio`} className="space-y-3.5">
-              <h2 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white">
-                {section.title}
-              </h2>
-              <div className="flex gap-3.5 overflow-x-auto pb-2 no-scrollbar snap-x -mx-4 px-4 sm:mx-0 sm:px-0">
-                {section.mixes.map((mix, mixIdx) => {
-                  const uniqueKey = `${section.id}_${mix.id}`;
-                  const isLoading = loadingStationId === uniqueKey;
-                  const poolIdx = (secIdx * 3 + mixIdx) % Math.max(globalArtworkPool.length, 1);
-                  const artwork = globalArtworkPool[poolIdx];
-
-                  return (
-                    <button
-                      key={uniqueKey}
-                      type="button"
-                      onClick={() => void handleLaunchMix(uniqueKey, mix.title, mix.query)}
-                      className="group w-[40vw] sm:w-[178px] shrink-0 snap-start text-left space-y-2"
-                    >
-                      <div
-                        className="relative aspect-square w-full rounded-[14px] overflow-hidden border border-black/[0.08] dark:border-white/10 shadow-sm dark:shadow-md"
-                        style={{ background: section.fallbackGradient }}
-                      >
-                        {artwork && (
-                          <img
-                            src={artwork}
-                            alt=""
-                            loading="lazy"
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                          />
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/10 to-black/25" />
-                        <span className="absolute top-2.5 left-2.5 w-7 h-7 rounded-full wc-glass-control flex items-center justify-center text-white shadow-md">
-                          {isLoading ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <AppIcon name="play" className="w-3.5 h-3.5 translate-x-[1px]" />
-                          )}
-                        </span>
-                      </div>
-                      <div className="px-0.5 space-y-0.5">
-                        <p className="font-display text-[14px] font-bold text-zinc-950 dark:text-white truncate">
-                          {mix.title}
-                        </p>
-                        <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate leading-snug">
-                          {mix.subtitle}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          );
-        })}
-
-        {/* Live Active Station Queue */}
+        {/* Live Active Station Queue when playing a featured or mood radio station */}
         {stationTracks.length > 0 && activeStationTitle && (
-          <section className="space-y-3 pt-4">
-            <h2 className="font-display text-lg font-bold text-zinc-950 dark:text-white">
-              Up Next on {activeStationTitle}
-            </h2>
+          <section className="space-y-3" aria-label={`Queue for ${activeStationTitle}`}>
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white truncate">
+                Up Next on {activeStationTitle}
+              </h2>
+              <span className="text-xs font-medium text-zinc-500 dark:text-zinc-400 tabular-nums shrink-0">
+                {stationTracks.length} {stationTracks.length === 1 ? 'track' : 'tracks'}
+              </span>
+            </div>
             <div className="rounded-[22px] wc-glass-group p-2 divide-y divide-black/[0.05] dark:divide-white/[0.06]">
               {stationTracks.slice(0, 15).map((t, idx) => (
-                <TrackRow key={`${t.id}_${idx}`} track={t} index={idx} contextQueue={stationTracks} compact />
+                <TrackRow
+                  key={`${t.id}_${idx}`}
+                  track={t}
+                  index={idx}
+                  contextQueue={stationTracks}
+                  compact
+                />
               ))}
             </div>
           </section>
         )}
+
+        {/* 4. Preserved Mood-Based Radio Stations */}
+        {MOOD_SECTIONS.map((section, secIdx) => (
+          <section key={section.id} aria-label={`${section.title} radio`} className="space-y-3.5">
+            <h2 className="font-display text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
+              {section.title}
+            </h2>
+            <div className="flex gap-3.5 overflow-x-auto pb-1 no-scrollbar snap-x snap-mandatory -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
+              {section.mixes.map((mix, mixIdx) => {
+                const uniqueKey = `${section.id}_${mix.id}`;
+                const isLoading = loadingStationId === uniqueKey;
+                const poolIdx = (secIdx * 3 + mixIdx) % Math.max(globalArtworkPool.length, 1);
+                const artwork = globalArtworkPool[poolIdx];
+
+                return (
+                  <button
+                    key={uniqueKey}
+                    type="button"
+                    onClick={() => void handleLaunchMoodMix(uniqueKey, mix.title, mix.query)}
+                    className="group w-[40vw] min-w-[144px] max-w-[178px] sm:w-[178px] shrink-0 snap-start text-left space-y-2 select-none cursor-pointer"
+                  >
+                    <div
+                      className="relative aspect-square w-full rounded-[16px] overflow-hidden ring-1 ring-inset ring-black/[0.06] dark:ring-white/10 shadow-sm dark:shadow-md transition-transform duration-150 active:scale-[0.97]"
+                      style={{ background: section.fallbackGradient }}
+                    >
+                      {artwork && (
+                        <img
+                          src={artwork}
+                          alt=""
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/55 via-black/10 to-black/25 pointer-events-none" />
+                      <span className="absolute top-2.5 left-2.5 w-7 h-7 rounded-full wc-glass-control flex items-center justify-center text-white shadow-md">
+                        {isLoading ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <AppIcon name="play" className="w-3.5 h-3.5 translate-x-[1px]" />
+                        )}
+                      </span>
+                    </div>
+                    <div className="px-0.5 space-y-0.5 min-w-0 w-full">
+                      <AutoMarqueeText
+                        as="p"
+                        text={mix.title}
+                        resetKey={uniqueKey}
+                        className="font-display text-[14px] font-bold text-zinc-950 dark:text-white"
+                      />
+                      <AutoMarqueeText
+                        as="p"
+                        text={mix.subtitle}
+                        resetKey={`${uniqueKey}_sub`}
+                        className="text-xs text-zinc-500 dark:text-zinc-400 leading-snug"
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ))}
       </div>
     </div>
   );

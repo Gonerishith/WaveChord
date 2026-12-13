@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import { triggerHaptic } from '../../lib/haptics';
+// Use unified getBestArtworkUrl helper for playlist reorder rows
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../../lib/audioMetadataExport';
 import { Artwork } from '../Artwork';
 import type { PlaylistSurfaceTheme } from '../../lib/playlistTheme';
 import type { Playlist, Track } from '../../types/music';
@@ -366,7 +368,8 @@ export const PlaylistReorderView: React.FC<PlaylistReorderViewProps> = ({
               }`}
             >
               <Artwork
-                src={item.track.artwork}
+                src={getBestArtworkUrl(item.track)}
+                fallbackUrls={getBestArtworkCandidates(item.track)}
                 alt={item.track.title}
                 className="w-[50px] h-[50px] shrink-0"
                 rounded="rounded-[10px]"

@@ -1,5 +1,6 @@
 export type MusicProviderId =
   | 'saavn'
+  | 'soundcloud'
   | 'audius'
   | 'itunes'
   | 'jamendo'
@@ -388,7 +389,12 @@ export interface Track {
   language?: string;
   releaseYear?: string;
   isrc?: string;
+  originalTrackId?: string;
+  isPreviewOnly?: boolean;
   videoId?: string;
+  matchedVideoId?: string;
+  importStatus?: 'matched' | 'not_found';
+  importOriginalDuration?: number; // original imported duration in seconds
   sourceId?: string;
   sourceName?: string;
   audioInfo?: AudioStreamInfo;
@@ -401,6 +407,8 @@ export interface Track {
   musicFilterReason?: string;
   youtubeCategory?: string;
   isShort?: boolean;
+  folderPath?: string;
+  folderName?: string;
   capabilities: TrackCapabilities;
 }
 
@@ -445,6 +453,7 @@ export interface AlbumSummary {
   releaseYear?: string;
   trackCount?: number;
   language?: string;
+  recordType?: 'album' | 'single' | 'ep';
 }
 
 export interface Playlist {
@@ -458,7 +467,14 @@ export interface Playlist {
   createdAt: number;
   updatedAt: number;
   isSystemMix?: boolean;
-  source?: 'local' | 'youtube_music' | 'spotify';
+  source?: 'local' | 'youtube_music' | 'spotify' | 'imported';
+  importMeta?: {
+    sourceType: 'csv' | 'list';
+    totalCount: number;
+    matchedCount: number;
+    unmatchedCount: number;
+    importedAt: number;
+  };
   remotePlaylistId?: string;
   readOnly?: boolean;
   ownerUid?: string;
@@ -486,17 +502,19 @@ export interface LyricLine {
 
 export type LyricsProviderId =
   | 'lrc_red'
-  | 'lyricsplus'
+  | 'binilyrics'
+  | 'better_lyrics'
   | 'unison'
-  | 'lrclib'
-  | 'netease'
-  | 'kugou'
+  | 'better_lyrics_portato'
+  | 'lyricsplus'
   | 'youtube_music'
   | 'youtube_captions'
-  | 'better_lyrics'
+  | 'kugou'
+  | 'lrclib'
+  | 'genius'
+  | 'netease'
   | 'paxsenix'
-  | 'simpmusic'
-  | 'binilyrics';
+  | 'simpmusic';
 
 export type LyricsSyncType = 'syllable' | 'word' | 'line' | 'plain' | 'none';
 
@@ -584,7 +602,17 @@ export interface AiDiscoveryResponse {
   summary: string;
   intents: string[];
   tracks: Track[];
+  languages?: string[];
   providerNotes?: string[];
+}
+
+export interface AiConversationTurn {
+  id: string;
+  prompt: string;
+  createdAt: number;
+  loading?: boolean;
+  error?: string | null;
+  response?: AiDiscoveryResponse | null;
 }
 
 export type ThemeMode = 'light' | 'dark' | 'system' | 'amoled';
@@ -592,11 +620,45 @@ export type AccentKey = 'amber' | 'crimson' | 'cobalt' | 'emerald' | 'violet';
 export type GlassIntensity = 'subtle' | 'balanced' | 'rich';
 export type RepeatMode = 'off' | 'queue' | 'track';
 export type AudioQualityPreference = 'standard' | 'high' | 'lossless';
+export type OutputPrecision = 'pcm16' | 'float32';
+export type BitPerfectMode = 'off' | 'usb_direct' | 'aaudio_exclusive' | 'android14_usb';
+export type AutomixPerformanceMode = 'efficient' | 'balanced' | 'performance';
+export type EqMode = 'dynamic' | 'manual';
+export type DynamicToneSpread = 'broad' | 'focused';
 
 export interface EqualizerBand {
   frequency: number;
   label: string;
   gain: number; // -12 to +12 dB
+}
+
+export interface AudioHardwareCapabilities {
+  platform: 'android' | 'web';
+  engineName: string;
+  deviceName: string;
+  routeType: string;
+  sampleRateHz: number;
+  activePrecision: OutputPrecision;
+  dspPrecision?: OutputPrecision;
+  hardwarePrecisionLabel?: string;
+  supportsPcm16: boolean;
+  supportsFloat32: boolean;
+  hasUsbDac: boolean;
+  usbDacName?: string;
+  usbDacPermissionGranted?: boolean;
+  androidSdkInt?: number;
+  supportsUsbDirectDriver: boolean;
+  usbDirectDriverReason?: string;
+  supportsAaudioExclusive: boolean;
+  aaudioExclusiveReason?: string;
+  supportsAndroid14UsbBitPerfect: boolean;
+  android14UsbReason?: string;
+  systemEqualizerAvailable: boolean;
+  systemEqualizerReason?: string;
+  audioSessionId?: number;
+  nativeSpatialAudioAvailable?: boolean;
+  nativeSpatialAudioEnabled?: boolean;
+  spatialAudioEngineLabel?: string;
 }
 
 export interface UserPreferences {
@@ -612,9 +674,26 @@ export interface UserPreferences {
   preferredLanguages: string[];
   explicitFilter: boolean;
   eqEnabled: boolean;
+  eqMode?: EqMode;
   eqPreset: string;
-  eqBands: number[]; // 5 bands: 60, 230, 910, 3600, 14000 Hz
+  eqBands: number[]; // 7 bands: 60, 150, 400, 1000, 2500, 6000, 14000 Hz
+  dynamicToneWarmth?: number; // -10 (warm) to +10 (bright)
+  dynamicToneMidrange?: number; // -10 (scooped) to +10 (boosted)
+  dynamicToneSpread?: DynamicToneSpread;
+  stereoBalance?: number; // -1.00 (L) to +1.00 (R)
   bassBoost: number; // 0 - 12 dB
+  outputPrecision?: OutputPrecision;
+  preferUsbDac?: boolean;
+  bitPerfectMode?: BitPerfectMode;
+  loudnessNormalization?: boolean;
+  disableNormalizationOnSpeaker?: boolean;
+  automixEnabled?: boolean;
+  artTransitionEnabled?: boolean;
+  miniPlayerArtTransitionEnabled?: boolean;
+  automixPerformance?: AutomixPerformanceMode;
+  skipSilenceEnabled?: boolean;
+  fadeOutBeforePausing?: boolean;
+  spatialAudioEnabled?: boolean;
   cloudSyncEnabled: boolean;
   reduceMotion: boolean;
   lyricsOffsetMs?: number;
@@ -661,6 +740,44 @@ export interface UserPreferences {
   downloadLikedSongs?: boolean;
   showYtmHistoryInRecent?: boolean;
   showYtmLikedSongs?: boolean;
+  preferMusicOnlyVersion?: boolean;
+  hideRecents?: boolean;
+  hideVideosFromHome?: boolean;
+  hideTopPicksForYou?: boolean;
+  hideFindYourMood?: boolean;
+  squareVideoThumbnails?: boolean;
+  fontStyle?: 'default' | 'legacy';
+  reduceAnimation?: boolean;
+  reduceDynamicBlur?: boolean;
+  disableBlendEffects?: boolean;
+  liquidGlassEnabled?: boolean;
+  betterPerformanceForGlass?: boolean;
+  progressiveBlurEnabled?: boolean;
+  fullScreenCoverArt?: boolean;
+  fullScreenAlbumCover?: boolean;
+  showTotalDuration?: boolean;
+  playerTheme?: 'default' | 'legacy' | 'simple';
+  animatedCoverArt?: boolean;
+  artistSignaturesEnabled?: boolean;
+  artistSignatureApiUrl?: string;
+  blurUnfocusedLyrics?: boolean;
+  prioritizeSyllableLyrics?: boolean;
+  translationLanguage?: string;
+  highPerformanceMode?: boolean;
+  showCachedSongsFolder?: boolean;
+  songCacheLimitBytes?: number;
+  playNextOnSwipe?: boolean;
+  dontRepeatSessionSongs?: boolean;
+  stopMusicOnCloseRecents?: boolean;
+  hideVolumeBar?: boolean;
+  showListenTogetherButton?: boolean;
+  hideStatusBarInPlayer?: boolean;
+  showQueueHistory?: boolean;
+  hideSongStatus?: boolean;
+  smartAudioAlignment?: boolean;
+  bestPartButton?: boolean;
+  showStatsForNerds?: boolean;
+  appIcon?: string;
 }
 
 export interface ExploreCategory {
@@ -709,6 +826,10 @@ export type SettingsSubView =
   | 'downloads'
   | 'downloadQuality'
   | 'playback'
+  | 'bitPerfectOutput'
+  | 'automixPerformance'
+  | 'equalizer'
+  | 'equalizerPreset'
   | 'contentPreferences'
   | 'appearance'
   | 'performance'

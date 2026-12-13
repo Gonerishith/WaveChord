@@ -575,7 +575,7 @@ export const AddAddonModal: React.FC<AddAddonModalProps> = ({
                                       [field.key]: e.target.checked,
                                     }))
                                   }
-                                  className="w-4 h-4 accent-[#1ed760]"
+                                  className="w-4 h-4 wc-accent-range"
                                 />
                               </label>
                             ) : (

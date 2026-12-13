@@ -179,6 +179,7 @@ export const OfficialVideoModal: React.FC = () => {
                       trackKey={`video_${officialVideoModal.videoId}`}
                       className="font-display text-lg sm:text-xl font-bold text-white"
                       reduceMotion={preferences.reduceMotion}
+                      enableMarquee={false}
                     />
                     <p className="text-xs sm:text-sm text-white/70 truncate mt-0.5">
                       {officialVideoModal.artist}

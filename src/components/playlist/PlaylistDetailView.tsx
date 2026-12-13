@@ -8,15 +8,24 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Shuffle,
   X,
 } from 'lucide-react';
 import { useWaveChord } from '../../context/WaveChordContext';
 import { usePlaylistMenu } from '../../context/PlaylistMenuContext';
-import { canTrackAttemptOfflineDownload } from '../../lib/audioMetadataExport';
+import {
+  getImportJobSnapshot,
+  startRetryUnmatchedJob,
+  subscribeImportJobs,
+  type ImportJobState,
+} from '../../lib/importJobManager';
+// Use unified getBestArtworkUrl helper for playlist track thumbnails
+import { canTrackAttemptOfflineDownload, getBestArtworkCandidates, getBestArtworkUrl } from '../../lib/audioMetadataExport';
 import { prefersSystemReducedMotion, triggerHaptic } from '../../lib/haptics';
 import { clampGlassLevel, getPresetDefaultLevel } from '../../lib/liquidGlass';
+import { getPlaylistEditability } from '../../lib/playlistManagement';
 import { isPlaylistPinned, togglePinnedPlaylist } from '../../lib/playlistPins';
 import {
   computePlaylistSurfaceTheme,
@@ -26,6 +35,7 @@ import {
 } from '../../lib/playlistTheme';
 import { AppIcon } from '../AppIcon';
 import { Artwork } from '../Artwork';
+import { AutoMarqueeText } from '../AutoMarqueeText';
 import { formatTime } from '../TrackRow';
 import { PlaylistArtworkCollage } from './PlaylistArtworkCollage';
 import {
@@ -181,9 +191,11 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
   const [showCompactTitle, setShowCompactTitle] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const heroTitleRef = useRef<HTMLHeadingElement | null>(null);
+  const heroTitleRef = useRef<HTMLDivElement | null>(null);
 
-  const isEditable = !playlist.readOnly && playlist.source !== 'youtube_music';
+  const playlistEditability = useMemo(() => getPlaylistEditability(playlist), [playlist]);
+  const isEditable = playlistEditability.editable;
+  const playlistReadOnlyReason = playlistEditability.reason;
   const isLoadingTracks = loadingRemotePlaylistId === playlist.id;
   const loadError = remotePlaylistErrors[playlist.id] || null;
 
@@ -411,6 +423,30 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
     return playlist.tracks.some((t) => t.id === currentTrack.id);
   }, [currentTrack, playlist.tracks]);
 
+  const isImportedPlaylist = playlist.source === 'imported';
+  const importedUnmatchedCount = useMemo(
+    () => (isImportedPlaylist ? playlist.tracks.filter((t) => t.importStatus === 'not_found').length : 0),
+    [isImportedPlaylist, playlist.tracks]
+  );
+  const importedMatchedCount = Math.max(0, playlist.tracks.length - importedUnmatchedCount);
+
+  const [activeImportJob, setActiveImportJob] = useState<ImportJobState | null>(() =>
+    getImportJobSnapshot(user?.uid)
+  );
+  useEffect(() => {
+    if (!isImportedPlaylist) return;
+    setActiveImportJob(getImportJobSnapshot(user?.uid));
+    return subscribeImportJobs(() => {
+      setActiveImportJob(getImportJobSnapshot(user?.uid));
+    });
+  }, [isImportedPlaylist, user?.uid]);
+
+  const isRetryingThisPlaylist = Boolean(
+    activeImportJob &&
+      activeImportJob.status === 'running' &&
+      activeImportJob.targetPlaylistId === playlist.id
+  );
+
   // Handlers
   const handlePlayOrPause = useCallback(() => {
     if (playlist.tracks.length === 0) return;
@@ -419,14 +455,25 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
       togglePlayPause();
       return;
     }
-    const playbackList = displayedTracks.length > 0 ? displayedTracks : playlist.tracks;
-    void playTrack(playbackList[0], playbackList);
-  }, [playlist.tracks, displayedTracks, isThisPlaylistActive, togglePlayPause, playTrack]);
+    const baseList = displayedTracks.length > 0 ? displayedTracks : playlist.tracks;
+    const playableList = baseList.filter((t) => t.importStatus !== 'not_found');
+    if (playableList.length === 0) {
+      pushToast('No matched songs available to play yet. Tap Retry unmatched to search again.', 'info');
+      return;
+    }
+    void playTrack(playableList[0], playableList);
+  }, [playlist.tracks, displayedTracks, isThisPlaylistActive, togglePlayPause, playTrack, pushToast]);
 
   const handleShufflePlay = useCallback(() => {
     if (playlist.tracks.length === 0) return;
     triggerHaptic('selection');
-    const sourceList = displayedTracks.length > 0 ? displayedTracks : playlist.tracks;
+    const sourceList = (displayedTracks.length > 0 ? displayedTracks : playlist.tracks).filter(
+      (t) => t.importStatus !== 'not_found'
+    );
+    if (sourceList.length === 0) {
+      pushToast('No matched songs available to shuffle yet.', 'info');
+      return;
+    }
     const shuffled = [...sourceList];
     for (let i = shuffled.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -436,7 +483,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
       toggleShuffle();
     }
     void playTrack(shuffled[0], shuffled);
-  }, [playlist.tracks, displayedTracks, shuffle, toggleShuffle, playTrack]);
+  }, [playlist.tracks, displayedTracks, shuffle, toggleShuffle, playTrack, pushToast]);
 
   const handleSharePlaylist = useCallback(async () => {
     const hasPublicYtmUrl =
@@ -597,12 +644,15 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
           }`}
           aria-hidden={!showCompactTitle}
         >
-          <p
-            className="font-display text-[15px] font-bold tracking-[-0.015em] truncate"
+          <AutoMarqueeText
+            as="p"
+            text={playlist.name}
+            resetKey={`${playlist.id}_compact`}
+            align="center"
+            reduceMotion={reduceMotion}
+            className="font-display text-[15px] font-bold tracking-[-0.015em]"
             style={{ color: theme.textPrimary }}
-          >
-            {playlist.name}
-          </p>
+          />
         </div>
 
         {/* Right: Single Floating 3-Icon Liquid Glass Capsule (Search/X | Sort | More) */}
@@ -683,7 +733,11 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
               <div className="flex justify-center pt-1 pb-5">
                 <PlaylistArtworkCollage
                   playlist={playlist}
-                  className="w-[76vw] max-w-[320px] sm:max-w-[340px] aspect-square"
+                  className={`aspect-square ${
+                    preferences.fullScreenAlbumCover
+                      ? 'w-[90vw] max-w-[420px]'
+                      : 'w-[76vw] max-w-[320px] sm:max-w-[340px]'
+                  }`}
                   roundedClass="rounded-[15px]"
                 />
               </div>
@@ -692,14 +746,18 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
         </AnimatePresence>
 
         {/* Centered Playlist Information Block (3 clean lines matching Screenshot 1 & 2) */}
-        <div className="text-center px-2 space-y-1">
-          <h1
-            ref={heroTitleRef}
-            className="font-display text-[22px] sm:text-[25px] font-bold tracking-[-0.02em] leading-[1.2] line-clamp-2 break-words"
-            style={{ color: theme.textPrimary }}
-          >
-            {playlist.name}
-          </h1>
+        <div className="text-center px-2 space-y-1 min-w-0">
+          <div ref={heroTitleRef} className="min-w-0 w-full">
+            <AutoMarqueeText
+              as="h1"
+              text={playlist.name}
+              resetKey={playlist.id}
+              align="center"
+              reduceMotion={reduceMotion}
+              className="font-display text-[22px] sm:text-[25px] font-bold tracking-[-0.02em] leading-[1.2]"
+              style={{ color: theme.textPrimary }}
+            />
+          </div>
 
           <p
             className="text-[14.5px] sm:text-[15px] font-normal leading-snug truncate"
@@ -785,6 +843,35 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
             <Plus className="w-[21px] h-[21px] stroke-[2.1]" />
           </button>
         </div>
+
+        {/* Imported Playlist Summary & Retry Unmatched Banner */}
+        {isImportedPlaylist && importedUnmatchedCount > 0 && (
+          <div className="mb-5 rounded-[20px] wc-glass-group px-4 py-3 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold tabular-nums" style={{ color: theme.textPrimary }}>
+                {importedMatchedCount} matched, {importedUnmatchedCount} not found
+              </p>
+              <p className="text-[11px] truncate mt-0.5" style={{ color: theme.textSecondary }}>
+                {isRetryingThisPlaylist && activeImportJob
+                  ? `Retrying unmatched (${activeImportJob.processedCount}/${activeImportJob.totalCount})...`
+                  : 'Unmatched songs kept as placeholders — tap Retry to search again.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isRetryingThisPlaylist}
+              onClick={() => {
+                triggerHaptic('selection');
+                startRetryUnmatchedJob({ uid: user?.uid, playlist });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl wc-glass-control px-3 py-1.5 text-xs font-semibold shrink-0 disabled:opacity-50"
+              style={{ color: theme.textPrimary }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRetryingThisPlaylist ? 'animate-spin' : ''}`} />
+              {isRetryingThisPlaylist ? 'Retrying...' : 'Retry'}
+            </button>
+          </div>
+        )}
 
         {/* Inline Playlist Search Bar (Screenshot 2) */}
         <AnimatePresence initial={false}>
@@ -921,21 +1008,39 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
               const isDownloading =
                 dlTask?.status === 'downloading' ||
                 (typeof dlPct === 'number' && dlPct >= 0 && dlPct < 100);
-              const thumbSrc = offlineRec?.artworkDataUrl || track.artwork;
+              const isUnmatchedImport = track.importStatus === 'not_found';
+              const thumbSrc = isUnmatchedImport
+                ? ''
+                : offlineRec?.artworkDataUrl || getBestArtworkUrl(track);
+              const thumbFallbacks = isUnmatchedImport
+                ? []
+                : offlineRec?.artworkDataUrl
+                ? undefined
+                : getBestArtworkCandidates(track);
 
               const handleRowPlay = () => {
                 triggerHaptic('selection');
+                if (isUnmatchedImport) {
+                  pushToast(
+                    `"${track.title}" was not found on YouTube Music. Tap Retry to search again.`,
+                    'info'
+                  );
+                  return;
+                }
                 if (isCurrent) {
                   togglePlayPause();
                 } else {
-                  void playTrack(track, displayedTracks);
+                  const playableList = displayedTracks.filter((t) => t.importStatus !== 'not_found');
+                  void playTrack(track, playableList);
                 }
               };
 
               return (
                 <div
                   key={`${track.id}_${idx}`}
-                  className="relative group flex items-center gap-3.5 py-2.5 -mx-2 px-2 rounded-2xl transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:bg-black/[0.08] dark:active:bg-white/[0.09]"
+                  className={`relative group flex items-center gap-3.5 py-2.5 -mx-2 px-2 rounded-2xl transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.05] active:bg-black/[0.08] dark:active:bg-white/[0.09] ${
+                    isUnmatchedImport ? 'opacity-65' : ''
+                  }`}
                 >
                   {/* Thumbnail + Playing Equalizer Overlay */}
                   <button
@@ -950,6 +1055,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
                   >
                     <Artwork
                       src={thumbSrc}
+                      fallbackUrls={thumbFallbacks}
                       alt={track.title}
                       className="w-[52px] h-[52px]"
                       rounded="rounded-[10px]"
@@ -970,7 +1076,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
                   <button
                     type="button"
                     onClick={handleRowPlay}
-                    className="min-w-0 flex-1 text-left focus-visible:outline-none"
+                    className="min-w-0 flex-1 overflow-hidden text-left focus-visible:outline-none"
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
                       {track.isExplicit && (
@@ -987,16 +1093,19 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
                           E
                         </span>
                       )}
-                      <span
-                        className={`block text-[15px] leading-snug truncate ${
+                      <AutoMarqueeText
+                        as="span"
+                        text={track.title}
+                        resetKey={track.id}
+                        reduceMotion={reduceMotion}
+                        containerClassName="flex-1 min-w-0"
+                        className={`text-[15px] leading-snug ${
                           isCurrent ? 'font-bold' : 'font-semibold'
                         }`}
                         style={{
                           color: isCurrent ? theme.activeTrackTitle : theme.textPrimary,
                         }}
-                      >
-                        {track.title}
-                      </span>
+                      />
                     </div>
 
                     <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
@@ -1006,18 +1115,28 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
                           className="w-3.5 h-3.5 shrink-0 text-emerald-500 dark:text-emerald-400"
                         />
                       )}
-                      <span
-                        className="text-[13px] truncate"
+                      <AutoMarqueeText
+                        as="span"
+                        text={track.artist}
+                        resetKey={`${track.id}_art`}
+                        reduceMotion={reduceMotion}
+                        containerClassName="flex-1 min-w-0"
+                        className="text-[13px]"
                         style={{ color: theme.textSecondary }}
-                      >
-                        {track.artist}
-                      </span>
+                      />
                     </div>
                   </button>
 
                   {/* Right Side: Live download % (if active) + Duration + Vertical 3-Dot Button */}
                   <div className="flex items-center gap-1 shrink-0">
-                    {isDownloading ? (
+                    {isUnmatchedImport ? (
+                      <span
+                        className="text-[11px] font-medium mr-1"
+                        style={{ color: theme.textMuted }}
+                      >
+                        Not found
+                      </span>
+                    ) : isDownloading ? (
                       <span
                         className="text-[12px] font-mono tabular-nums mr-1"
                         style={{ color: theme.textSecondary }}
@@ -1140,14 +1259,17 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({
       <PlaylistSongMenu
         track={songMenuState?.track || null}
         anchorY={songMenuState?.anchorY ?? null}
+        playlistId={playlist.id}
         playlistName={playlist.name}
         playlistTracks={playlist.tracks}
         isEditablePlaylist={isEditable}
+        playlistReadOnlyReason={playlistReadOnlyReason}
         onClose={() => setSongMenuState(null)}
-        onRemoveFromPlaylist={(trackId) => {
-          void removeTrackFromPlaylist(playlist.id, trackId);
-          pushToast('Removed track from playlist.', 'info');
-        }}
+        onRemoveFromPlaylist={
+          isEditable
+            ? (trackId) => removeTrackFromPlaylist(playlist.id, trackId)
+            : undefined
+        }
         onOpenSongInfo={(track) => setSongInfoTrack(track)}
         reduceMotion={reduceMotion}
       />

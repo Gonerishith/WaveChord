@@ -19,6 +19,7 @@ import {
 } from './credentialVault.ts';
 import {
   classifyYtmNextResponse,
+  filterGenuineMusicArtists,
   normalizeMusicVideoType,
   parseRawTvTileMusicSignals,
   type YtmNextClassificationResult,
@@ -57,14 +58,23 @@ interface ServerYtmSessionState {
   authPending: boolean;
   deviceCode: YouTubeMusicDeviceCode | null;
   expired?: boolean;
+  sessionNeedsRecreate?: boolean;
   authError?: string;
   lastSyncedAt?: number;
   listenersAttached: boolean;
 }
 
+export type InnertubeSessionCacheStatus =
+  | 'reused'
+  | 'waited-inflight'
+  | 'created'
+  | 'recreated'
+  | 'url-cache-hit';
+
 const sessionsByKey = new Map<string, ServerYtmSessionState>();
 let logConfigured = false;
 let innertubePromise: Promise<Innertube> | null = null;
+let cachedAnonInnertube: Innertube | null = null;
 
 function ensureInnertubeLogConfigured(): void {
   if (!logConfigured) {
@@ -231,6 +241,7 @@ function getOrCreateServerSession(ownerKey: string): ServerYtmSessionState {
       authPending: false,
       deviceCode: null,
       expired: false,
+      sessionNeedsRecreate: false,
       listenersAttached: false,
     };
     sessionsByKey.set(key, state);
@@ -238,19 +249,92 @@ function getOrCreateServerSession(ownerKey: string): ServerYtmSessionState {
   return state;
 }
 
-export async function getInnertubeClient(_ownerKey?: string | null): Promise<Innertube> {
+export function resetServerInnertubeSessionInstance(
+  ownerKey: string,
+  options?: { markExpired?: boolean; errorMessage?: string }
+): void {
+  if (!isValidAccountUid(ownerKey)) return;
+  const state = sessionsByKey.get(ownerKey.trim());
+  if (!state) return;
+  state.yt = null;
+  state.ytPromise = null;
+  state.listenersAttached = false;
+  state.sessionNeedsRecreate = true;
+  if (options?.markExpired) {
+    state.expired = true;
+    state.credentials = null;
+    state.profiles = [];
+    state.selectedProfileId = undefined;
+    state.selectedPageId = undefined;
+    state.profileGeneration += 1;
+    if (options.errorMessage) {
+      state.authError = options.errorMessage;
+    }
+    invalidateUserInnertubeCaches(state.ownerKey);
+    deleteRecordForOwner(state.ownerKey);
+  }
+}
+
+export async function getInnertubeClientWithMeta(options?: {
+  forceRecreate?: boolean;
+}): Promise<{
+  yt: Innertube;
+  cacheStatus: InnertubeSessionCacheStatus;
+  lookupMs: number;
+}> {
+  const lookupStart = performance.now();
   ensureInnertubeLogConfigured();
-  if (!innertubePromise) {
-    innertubePromise = Innertube.create({
-      cache: new UniversalCache(false),
-      retrieve_player: true,
-      generate_session_locally: false,
-    }).catch((err) => {
+
+  let forced = false;
+  if (options?.forceRecreate) {
+    cachedAnonInnertube = null;
+    innertubePromise = null;
+    forced = true;
+  }
+
+  if (cachedAnonInnertube) {
+    return {
+      yt: cachedAnonInnertube,
+      cacheStatus: 'reused',
+      lookupMs: Number((performance.now() - lookupStart).toFixed(2)),
+    };
+  }
+
+  if (innertubePromise) {
+    const yt = await innertubePromise;
+    return {
+      yt,
+      cacheStatus: forced ? 'recreated' : 'waited-inflight',
+      lookupMs: Number((performance.now() - lookupStart).toFixed(2)),
+    };
+  }
+
+  innertubePromise = Innertube.create({
+    cache: new UniversalCache(false),
+    retrieve_player: true,
+    generate_session_locally: false,
+  })
+    .then((yt) => {
+      cachedAnonInnertube = yt;
+      return yt;
+    })
+    .catch((err) => {
+      cachedAnonInnertube = null;
       innertubePromise = null;
       throw err;
     });
-  }
-  return innertubePromise;
+
+  const yt = await innertubePromise;
+  return {
+    yt,
+    cacheStatus: forced ? 'recreated' : 'created',
+    lookupMs: Number((performance.now() - lookupStart).toFixed(2)),
+  };
+}
+
+export async function getInnertubeClient(_ownerKey?: string | null): Promise<Innertube> {
+  const { yt } = await getInnertubeClientWithMeta();
+  return yt;
 }
 
 function sanitizeId(raw: string): string {
@@ -565,6 +649,16 @@ export async function searchInnertubeAlbums(
           : '') ||
         'Various Artists';
 
+      const subtitleText = String(item?.subtitle?.text || item?.subtitle || '').trim();
+      const recordType: AlbumSummary['recordType'] =
+        /\bep\b/i.test(subtitleText) || /\s[-–—]\s*ep\b|\(ep\)|\[ep\]/i.test(title)
+          ? 'ep'
+          : /\bsingle\b/i.test(subtitleText) || /\s[-–—]\s*single\b|\(single\)|\[single\]/i.test(title)
+          ? 'single'
+          : /\balbum\b/i.test(subtitleText)
+          ? 'album'
+          : undefined;
+
       albums.push({
         id: sanitizeId(`ytm_alb_${id}`),
         provider: 'youtube',
@@ -572,6 +666,7 @@ export async function searchInnertubeAlbums(
         artist,
         artwork: upgradeGoogleThumb(item?.thumbnails || []),
         releaseYear: item?.year ? String(item.year).slice(0, 4) : undefined,
+        recordType,
       });
       if (albums.length >= limit) break;
     }
@@ -758,6 +853,16 @@ export async function getInnertubeAlbumDetails(
       )
       .filter((t: Track | null): t is Track => Boolean(t));
 
+    const headerSubtitle = String(header?.subtitle?.text || header?.strapline?.text || '').trim();
+    const derivedRecordType: AlbumSummary['recordType'] =
+      /\bep\b/i.test(headerSubtitle) || /\s[-–—]\s*ep\b|\(ep\)|\[ep\]/i.test(title)
+        ? 'ep'
+        : /\bsingle\b/i.test(headerSubtitle) || tracks.length === 1
+        ? 'single'
+        : tracks.length >= 7 || /\balbum\b/i.test(headerSubtitle)
+        ? 'album'
+        : undefined;
+
     const payload = {
       album: {
         id: sanitizeId(`ytm_alb_${match.id}`),
@@ -767,6 +872,7 @@ export async function getInnertubeAlbumDetails(
         artwork,
         releaseYear,
         trackCount: tracks.length,
+        recordType: derivedRecordType,
       },
       tracks,
     };
@@ -826,10 +932,33 @@ export async function getInnertubeArtistCatalog(
       const secTitle = String(sec?.header?.title?.text || '').toLowerCase();
       const contents = Array.isArray(sec?.contents) ? sec.contents : [];
       if (secTitle.includes('album') || secTitle.includes('single') || secTitle.includes('ep')) {
+        const isPureAlbumSection =
+          secTitle.includes('album') && !secTitle.includes('single') && !secTitle.includes('ep');
+        const isPureSingleSection =
+          secTitle.includes('single') && !secTitle.includes('album') && !secTitle.includes('ep');
+        const isPureEpSection =
+          secTitle.includes('ep') && !secTitle.includes('single') && !secTitle.includes('album');
+
         for (const item of contents) {
           const albId = String(item?.id || '').trim();
           const albTitle = String(item?.title?.text || item?.title || '').trim();
           if (!albId || !albTitle) continue;
+          const itemSubtitle = String(item?.subtitle?.text || item?.subtitle || '').trim();
+          const recordType: AlbumSummary['recordType'] =
+            /\bep\b(?:\s*•|\s*\)|\s*\]|$)/i.test(itemSubtitle) || /\s[-–—]\s*ep\b|\(ep\)|\[ep\]/i.test(albTitle)
+              ? 'ep'
+              : /\bsingle\b(?:\s*•|\s*\)|\s*\]|$)/i.test(itemSubtitle) || /\s[-–—]\s*single\b|\(single\)|\[single\]/i.test(albTitle)
+              ? 'single'
+              : /\balbum\b(?:\s*•|$)/i.test(itemSubtitle)
+              ? 'album'
+              : isPureAlbumSection
+              ? 'album'
+              : isPureSingleSection
+              ? 'single'
+              : isPureEpSection
+              ? 'ep'
+              : undefined;
+
           albums.push({
             id: sanitizeId(`ytm_alb_${albId}`),
             provider: 'youtube',
@@ -837,6 +966,7 @@ export async function getInnertubeArtistCatalog(
             artist: resolvedName,
             artwork: upgradeGoogleThumb(item?.thumbnails || item?.thumbnail?.contents || []),
             releaseYear: item?.year ? String(item.year).slice(0, 4) : undefined,
+            recordType,
           });
         }
       } else if (secTitle.includes('video')) {
@@ -1504,112 +1634,170 @@ function attachServerSessionListeners(yt: Innertube, state: ServerYtmSessionStat
     );
     state.authError = message;
     if (wasLoggedIn) {
-      state.expired = true;
-      state.credentials = null;
-      state.profiles = [];
-      state.selectedProfileId = undefined;
-      state.selectedPageId = undefined;
-      state.profileGeneration += 1;
-      invalidateUserInnertubeCaches(state.ownerKey);
-      deleteRecordForOwner(state.ownerKey);
+      resetServerInnertubeSessionInstance(state.ownerKey, {
+        markExpired: true,
+        errorMessage: message,
+      });
     }
   });
 }
 
-async function getOrInitServerInnertubeSession(
+async function getOrInitServerInnertubeSessionWithMeta(
   ownerKey: string,
-  options?: { retrievePlayer?: boolean }
-): Promise<Innertube> {
+  options?: { retrievePlayer?: boolean; forceRecreate?: boolean }
+): Promise<{
+  yt: Innertube;
+  state: ServerYtmSessionState;
+  cacheStatus: InnertubeSessionCacheStatus;
+  lookupMs: number;
+}> {
+  const lookupStart = performance.now();
   ensureInnertubeLogConfigured();
   const state = getOrCreateServerSession(ownerKey);
 
+  let recreating = false;
+  if (options?.forceRecreate || state.sessionNeedsRecreate) {
+    if (state.yt || state.ytPromise || state.sessionNeedsRecreate) {
+      recreating = true;
+    }
+    state.yt = null;
+    state.ytPromise = null;
+    state.listenersAttached = false;
+    state.sessionNeedsRecreate = false;
+  }
+
   if (state.yt) {
-    return state.yt;
+    return {
+      yt: state.yt,
+      state,
+      cacheStatus: 'reused',
+      lookupMs: Number((performance.now() - lookupStart).toFixed(2)),
+    };
   }
 
-  if (!state.ytPromise) {
-    state.ytPromise = (async () => {
-      if (!state.credentials) {
-        const saved = readSavedRecordForOwner(state.ownerKey);
-        if (saved?.credentials) {
-          state.credentials = saved.credentials;
-          state.selectedProfileId = saved.selectedProfileId || saved.profile?.id;
-          state.selectedPageId = isValidYoutubePageId(saved.selectedPageId)
-            ? saved.selectedPageId
-            : isValidYoutubePageId(saved.profile?.pageId)
-            ? saved.profile?.pageId
-            : undefined;
-          if (saved.profile) {
-            state.profiles = [saved.profile];
-          }
+  if (state.ytPromise) {
+    const yt = await state.ytPromise;
+    return {
+      yt,
+      state,
+      cacheStatus: recreating ? 'recreated' : 'waited-inflight',
+      lookupMs: Number((performance.now() - lookupStart).toFixed(2)),
+    };
+  }
+
+  state.ytPromise = (async () => {
+    if (!state.credentials && !state.expired) {
+      const saved = readSavedRecordForOwner(state.ownerKey);
+      if (saved?.credentials) {
+        state.credentials = saved.credentials;
+        state.selectedProfileId = saved.selectedProfileId || saved.profile?.id;
+        state.selectedPageId = isValidYoutubePageId(saved.selectedPageId)
+          ? saved.selectedPageId
+          : isValidYoutubePageId(saved.profile?.pageId)
+          ? saved.profile?.pageId
+          : undefined;
+        if (saved.profile) {
+          state.profiles = [saved.profile];
         }
       }
+    }
 
-      const validPageId = isValidYoutubePageId(state.selectedPageId)
-        ? state.selectedPageId
-        : undefined;
-      state.selectedPageId = validPageId;
+    const validPageId = isValidYoutubePageId(state.selectedPageId)
+      ? state.selectedPageId
+      : undefined;
+    state.selectedPageId = validPageId;
 
-      const yt = await Innertube.create({
-        cache: new UniversalCache(false),
-        retrieve_player: options?.retrievePlayer !== false,
-        generate_session_locally: false,
-        ...(validPageId ? { on_behalf_of_user: validPageId } : {}),
-      });
-
-      attachServerSessionListeners(yt, state);
-
-      if (state.credentials) {
-        try {
-          await yt.session.signIn(state.credentials as any);
-          if (yt.session.logged_in) {
-            state.expired = false;
-            const profiles = await refreshServerProfilesForState(yt, state).catch(
-              () => state.profiles
-            );
-            const activeProfile = profiles.find((p) => p.isSelected) || profiles[0] || null;
-            state.selectedProfileId = activeProfile?.id || state.selectedProfileId;
-            state.selectedPageId = isValidYoutubePageId(activeProfile?.pageId)
-              ? activeProfile.pageId
-              : undefined;
-            if (yt.session?.context?.user) {
-              if (state.selectedPageId) {
-                yt.session.context.user.onBehalfOfUser = state.selectedPageId;
-              } else {
-                delete yt.session.context.user.onBehalfOfUser;
-              }
-            }
-            saveRecordForOwner(state.ownerKey, {
-              credentials: state.credentials,
-              selectedProfileId: state.selectedProfileId,
-              selectedPageId: state.selectedPageId,
-              profile: activeProfile,
-              savedAt: Date.now(),
-            });
-          }
-        } catch {
-          state.expired = true;
-          state.authError = 'Your YouTube Music session has expired. Please sign in again.';
-          state.credentials = null;
-          state.profiles = [];
-          state.selectedProfileId = undefined;
-          state.selectedPageId = undefined;
-          state.profileGeneration += 1;
-          invalidateUserInnertubeCaches(state.ownerKey);
-          deleteRecordForOwner(state.ownerKey);
-        }
-      }
-
-      state.yt = yt;
-      return yt;
-    })().catch((err) => {
-      state.ytPromise = null;
-      state.yt = null;
-      throw err;
+    const yt = await Innertube.create({
+      cache: new UniversalCache(false),
+      retrieve_player: options?.retrievePlayer !== false,
+      generate_session_locally: false,
+      ...(validPageId ? { on_behalf_of_user: validPageId } : {}),
     });
-  }
 
-  return state.ytPromise;
+    attachServerSessionListeners(yt, state);
+
+    if (state.credentials) {
+      try {
+        await yt.session.signIn(state.credentials as any);
+        if (yt.session.logged_in) {
+          state.expired = false;
+          state.sessionNeedsRecreate = false;
+          const profiles = await refreshServerProfilesForState(yt, state).catch(
+            () => state.profiles
+          );
+          const activeProfile = profiles.find((p) => p.isSelected) || profiles[0] || null;
+          state.selectedProfileId = activeProfile?.id || state.selectedProfileId;
+          state.selectedPageId = isValidYoutubePageId(activeProfile?.pageId)
+            ? activeProfile.pageId
+            : undefined;
+          if (yt.session?.context?.user) {
+            if (state.selectedPageId) {
+              yt.session.context.user.onBehalfOfUser = state.selectedPageId;
+            } else {
+              delete yt.session.context.user.onBehalfOfUser;
+            }
+          }
+          saveRecordForOwner(state.ownerKey, {
+            credentials: state.credentials,
+            selectedProfileId: state.selectedProfileId,
+            selectedPageId: state.selectedPageId,
+            profile: activeProfile,
+            savedAt: Date.now(),
+          });
+        }
+      } catch {
+        // Credentials expired: wipe credentials and drop this instance on next call if needed,
+        // or return fresh unauthenticated instance cleanly without keeping expired OAuth state.
+        state.expired = true;
+        state.authError = 'Your YouTube Music session has expired. Please sign in again.';
+        state.credentials = null;
+        state.profiles = [];
+        state.selectedProfileId = undefined;
+        state.selectedPageId = undefined;
+        state.profileGeneration += 1;
+        state.sessionNeedsRecreate = true;
+        invalidateUserInnertubeCaches(state.ownerKey);
+        deleteRecordForOwner(state.ownerKey);
+        state.yt = null;
+        state.ytPromise = null;
+        state.listenersAttached = false;
+        const freshUnauthYt = await Innertube.create({
+          cache: new UniversalCache(false),
+          retrieve_player: options?.retrievePlayer !== false,
+          generate_session_locally: false,
+        });
+        attachServerSessionListeners(freshUnauthYt, state);
+        state.sessionNeedsRecreate = false;
+        state.yt = freshUnauthYt;
+        return freshUnauthYt;
+      }
+    }
+
+    state.sessionNeedsRecreate = false;
+    state.yt = yt;
+    return yt;
+  })().catch((err) => {
+    state.ytPromise = null;
+    state.yt = null;
+    state.listenersAttached = false;
+    throw err;
+  });
+
+  const yt = await state.ytPromise;
+  return {
+    yt,
+    state,
+    cacheStatus: recreating ? 'recreated' : 'created',
+    lookupMs: Number((performance.now() - lookupStart).toFixed(2)),
+  };
+}
+
+async function getOrInitServerInnertubeSession(
+  ownerKey: string,
+  options?: { retrievePlayer?: boolean; forceRecreate?: boolean }
+): Promise<Innertube> {
+  const { yt } = await getOrInitServerInnertubeSessionWithMeta(ownerKey, options);
+  return yt;
 }
 
 function buildServerStatus(state: ServerYtmSessionState): YouTubeMusicAccountStatus {
@@ -3489,7 +3677,7 @@ export async function syncInnertubeLibrary(
     likedPagination,
     playlists,
     savedAlbums,
-    followedArtists,
+    followedArtists: filterGenuineMusicArtists(followedArtists, likedTracks),
     historyTracks,
     historyPagination,
     recommendations,
@@ -3881,12 +4069,126 @@ export interface ResolvedServerYtmStream {
   clientUsed?: string;
   deciphered?: boolean;
   error?: string;
+  timing?: {
+    sessionLookupMs: number;
+    sessionCacheStatus: InnertubeSessionCacheStatus;
+    streamResolveMs: number;
+    cacheHit: boolean;
+  };
+}
+
+/**
+ * Selects audio-only formats preferring a medium bitrate (~128 kbps in opus or m4a)
+ * for fast startup, falling back to higher or lower formats only when unavailable.
+ */
+export function sortAudioFormatsPreferMediumBitrate(formats: any[]): any[] {
+  const TARGET_KBPS = 128;
+  const MIN_MEDIUM_KBPS = 96;
+  const MAX_MEDIUM_KBPS = 168;
+
+  const classify = (f: any) => {
+    const mime = String(f?.mime_type || '').toLowerCase();
+    const itag = Number(f?.itag || 0);
+    const isOpus =
+      mime.includes('opus') ||
+      mime.includes('webm') ||
+      itag === 249 ||
+      itag === 250 ||
+      itag === 251 ||
+      itag === 774;
+    const isM4a =
+      mime.includes('audio/mp4') ||
+      mime.includes('mp4a') ||
+      mime.includes('m4a') ||
+      itag === 139 ||
+      itag === 140 ||
+      itag === 141 ||
+      itag === 256 ||
+      itag === 258;
+    const isPreferredCodec = isOpus || isM4a;
+    const rawBps = Number(f?.bitrate || f?.average_bitrate || 0);
+    const kbps = rawBps > 0 ? rawBps / 1000 : 0;
+
+    let tier = 4;
+    if (kbps >= MIN_MEDIUM_KBPS && kbps <= MAX_MEDIUM_KBPS) {
+      tier = isPreferredCodec ? 0 : 1;
+    } else if (kbps > MAX_MEDIUM_KBPS) {
+      tier = isPreferredCodec ? 2 : 3;
+    } else if (kbps > 0) {
+      tier = 4;
+    } else {
+      tier = 5;
+    }
+
+    return {
+      tier,
+      distanceFrom128: Math.abs(kbps - TARGET_KBPS),
+      kbps,
+      isOpus,
+      isM4a,
+      isPreferredCodec,
+    };
+  };
+
+  return formats
+    .filter((f: any) => Boolean(f?.has_audio && !f?.has_video))
+    .slice()
+    .sort((a: any, b: any) => {
+      const ca = classify(a);
+      const cb = classify(b);
+      if (ca.tier !== cb.tier) return ca.tier - cb.tier;
+
+      // Medium tiers (0, 1): closest to 128 kbps first, break ties opus before m4a
+      if (ca.tier <= 1) {
+        if (Math.abs(ca.distanceFrom128 - cb.distanceFrom128) > 0.5) {
+          return ca.distanceFrom128 - cb.distanceFrom128;
+        }
+        if (ca.isOpus !== cb.isOpus) return ca.isOpus ? -1 : 1;
+        return cb.kbps - ca.kbps;
+      }
+
+      // Higher bitrate fallback (2, 3): lowest above medium first (closer to 128 kbps starts faster)
+      if (ca.tier <= 3) {
+        return ca.kbps - cb.kbps;
+      }
+
+      // Lower bitrate fallback (4): highest available below 96 kbps first
+      if (ca.tier === 4) {
+        if (ca.kbps !== cb.kbps) return cb.kbps - ca.kbps;
+        return ca.isPreferredCodec === cb.isPreferredCodec ? 0 : ca.isPreferredCodec ? -1 : 1;
+      }
+
+      // Unknown bitrate fallback (5)
+      if (ca.isOpus !== cb.isOpus) return ca.isOpus ? -1 : 1;
+      return ca.isM4a === cb.isM4a ? 0 : ca.isM4a ? -1 : 1;
+    });
+}
+
+function isInnertubeSessionFailure(err: unknown): boolean {
+  const msg = String((err as any)?.message || err || '').toLowerCase();
+  return (
+    msg.includes('unauthorized') ||
+    msg.includes('401') ||
+    msg.includes('403') ||
+    msg.includes('token') ||
+    msg.includes('expired') ||
+    msg.includes('player') ||
+    msg.includes('decipher') ||
+    msg.includes('session') ||
+    msg.includes('innertube') ||
+    msg.includes('network') ||
+    msg.includes('fetch') ||
+    msg.includes('econnreset') ||
+    msg.includes('bot') ||
+    msg.includes('sign in')
+  );
 }
 
 export async function resolveInnertubeAudioStream(
   videoId: string,
   ownerKey?: string | null
 ): Promise<ResolvedServerYtmStream> {
+  const totalStart = performance.now();
   const cleanId = String(videoId || '')
     .trim()
     .replace(/^ytm_/, '');
@@ -3896,104 +4198,234 @@ export async function resolveInnertubeAudioStream(
 
   const verifiedUid = isValidAccountUid(ownerKey) ? ownerKey.trim() : null;
   const cacheScope = verifiedUid || 'public';
-  const cacheKey = `ytjs:stream_url:v2:${cacheScope}:${cleanId}`;
+  const cacheKey = `ytjs:stream_url:v3:${cacheScope}:${cleanId}`;
   const cached = apiCache.get<ResolvedServerYtmStream>(cacheKey);
   if (cached && cached.ok && cached.url) {
-    return cached;
+    const resolveMs = Number((performance.now() - totalStart).toFixed(2));
+    console.log('[PlaybackTiming] Session lookup:', {
+      videoId: cleanId,
+      ownerScope: cacheScope,
+      cacheStatus: 'url-cache-hit',
+      lookupMs: 0,
+    });
+    console.log('[PlaybackTiming] Stream URL resolve:', {
+      videoId: cleanId,
+      ownerScope: cacheScope,
+      cacheHit: true,
+      resolveMs,
+      clientUsed: cached.clientUsed,
+      codec: cached.codec,
+      bitrateKbps: cached.bitrateKbps,
+    });
+    return {
+      ...cached,
+      timing: {
+        sessionLookupMs: 0,
+        sessionCacheStatus: 'url-cache-hit',
+        streamResolveMs: resolveMs,
+        cacheHit: true,
+      },
+    };
   }
 
   try {
-    let state: ServerYtmSessionState | null = null;
-    if (verifiedUid) {
-      state = sessionsByKey.get(verifiedUid) || null;
-      if (!state && readSavedRecordForOwner(verifiedUid)) {
-        await getOrInitServerInnertubeSession(verifiedUid).catch(() => null);
-        state = sessionsByKey.get(verifiedUid) || null;
-      }
-    }
-    const anonYt = await getInnertubeClient();
-    const hasTvSession = Boolean(verifiedUid && state?.yt && state.yt.session.logged_in);
-
-    const clientsToTry: Array<'TV' | 'ANDROID' | 'IOS' | 'YTMUSIC'> = hasTvSession
-      ? ['TV', 'ANDROID', 'IOS', 'YTMUSIC']
-      : ['ANDROID', 'IOS', 'YTMUSIC', 'TV'];
-
     let lastClientError = '';
+    let sessionLookupMs = 0;
+    let sessionCacheStatus: InnertubeSessionCacheStatus = 'reused';
 
-    for (const clientType of clientsToTry) {
-      try {
-        // Only send the TV OAuth bearer token when clientType === 'TV'
-        const clientYt = clientType === 'TV' && hasTvSession && state?.yt ? state.yt : anonYt;
-        const info: any = await clientYt.getBasicInfo(cleanId, { client: clientType as any });
-        const playabilityStatus = String(info?.playability_status?.status || '');
-        if (playabilityStatus && playabilityStatus !== 'OK') {
-          const reason = String(info?.playability_status?.reason || playabilityStatus);
-          lastClientError = `${clientType}: ${reason}`;
-          continue;
-        }
+    const runResolveAttempt = async (forceRecreate: boolean): Promise<ResolvedServerYtmStream | null> => {
+      let userSessionYt: Innertube | null = null;
+      let userState: ServerYtmSessionState | null = null;
+      let anonYt: Innertube | null = null;
 
-        const adaptive = Array.isArray(info?.streaming_data?.adaptive_formats)
-          ? info.streaming_data.adaptive_formats
-          : [];
-        const standard = Array.isArray(info?.streaming_data?.formats)
-          ? info.streaming_data.formats
-          : [];
+      if (verifiedUid) {
+        const meta = await getOrInitServerInnertubeSessionWithMeta(verifiedUid, {
+          forceRecreate,
+        });
+        userSessionYt = meta.yt;
+        userState = meta.state;
+        sessionLookupMs = meta.lookupMs;
+        sessionCacheStatus = meta.cacheStatus;
+      } else {
+        const meta = await getInnertubeClientWithMeta({ forceRecreate });
+        anonYt = meta.yt;
+        sessionLookupMs = meta.lookupMs;
+        sessionCacheStatus = meta.cacheStatus;
+      }
 
-        const audioFormats = [...adaptive, ...standard]
-          .filter((f: any) => f?.has_audio && !f?.has_video)
-          .sort((a: any, b: any) => Number(b?.bitrate || 0) - Number(a?.bitrate || 0));
+      console.log('[PlaybackTiming] Session lookup:', {
+        videoId: cleanId,
+        ownerScope: cacheScope,
+        cacheStatus: sessionCacheStatus,
+        lookupMs: sessionLookupMs,
+        loggedIn: Boolean(userSessionYt?.session?.logged_in),
+      });
 
-        for (const fmt of audioFormats) {
-          let resolvedUrl = '';
-          let wasDeciphered = false;
+      const hasTvSession = Boolean(verifiedUid && userSessionYt?.session?.logged_in);
+      const clientsToTry: Array<'TV' | 'ANDROID' | 'IOS' | 'YTMUSIC'> = hasTvSession
+        ? ['TV', 'ANDROID', 'IOS', 'YTMUSIC']
+        : ['ANDROID', 'IOS', 'YTMUSIC', 'TV'];
 
-          if (typeof fmt?.decipher === 'function') {
-            try {
-              resolvedUrl = String(await fmt.decipher(clientYt.session.player || anonYt.session.player));
-              wasDeciphered = Boolean(fmt?.signature_cipher || fmt?.cipher);
-            } catch (decipherErr: any) {
-              lastClientError = `Decipher failed (${clientType}): ${String(
-                decipherErr?.message || decipherErr
-              )}`;
-              resolvedUrl = typeof fmt?.url === 'string' ? fmt.url : '';
+      let sawFatalSessionOrPlayerError = false;
+      const resolveStart = performance.now();
+
+      for (const clientType of clientsToTry) {
+        try {
+          let clientYt: Innertube;
+          if (!hasTvSession && userSessionYt) {
+            // Reuses the signed-in user's dedicated in-memory Innertube instance
+            clientYt = userSessionYt;
+          } else if (clientType === 'TV' && hasTvSession && userSessionYt) {
+            // Only send the TV OAuth bearer token when clientType === 'TV'
+            clientYt = userSessionYt;
+          } else {
+            if (!anonYt) {
+              const anonMeta = await getInnertubeClientWithMeta({ forceRecreate });
+              anonYt = anonMeta.yt;
             }
-          } else if (typeof fmt?.url === 'string') {
-            resolvedUrl = fmt.url;
+            clientYt = anonYt;
           }
 
-          if (!resolvedUrl || !resolvedUrl.startsWith('https://')) {
+          const info: any = await clientYt.getBasicInfo(cleanId, { client: clientType as any });
+          const playabilityStatus = String(info?.playability_status?.status || '');
+          if (playabilityStatus && playabilityStatus !== 'OK') {
+            const reason = String(info?.playability_status?.reason || playabilityStatus);
+            lastClientError = `${clientType}: ${reason}`;
+            if (
+              clientType === 'TV' &&
+              hasTvSession &&
+              /login|auth|expired|token|401|403/i.test(reason)
+            ) {
+              sawFatalSessionOrPlayerError = true;
+            }
             continue;
           }
 
-          const mime = String(fmt?.mime_type || 'audio/mp4');
-          const isOpus =
-            mime.toLowerCase().includes('opus') || mime.toLowerCase().includes('webm');
-          const bitrateKbps = Math.round(
-            (Number(fmt?.bitrate) || (isOpus ? 160000 : 256000)) / 1000
-          );
-          const sampleRateHz = Number(fmt?.audio_sample_rate) || (isOpus ? 48000 : 44100);
-          const channels = Number(fmt?.audio_channels) || 2;
-          const contentLength = Number(fmt?.content_length) || undefined;
+          const adaptive = Array.isArray(info?.streaming_data?.adaptive_formats)
+            ? info.streaming_data.adaptive_formats
+            : [];
+          const standard = Array.isArray(info?.streaming_data?.formats)
+            ? info.streaming_data.formats
+            : [];
 
-          const payload: ResolvedServerYtmStream = {
-            ok: true,
-            url: resolvedUrl,
-            codec: isOpus ? 'OPUS' : 'AAC',
-            container: isOpus ? 'WebM' : 'M4A/MP4',
-            bitrateKbps,
-            sampleRateHz,
-            channels,
-            mimeType: mime.split(';')[0] || 'audio/mp4',
-            contentLength,
-            clientUsed: clientType,
-            deciphered: wasDeciphered,
-          };
-          apiCache.set(cacheKey, payload, 3 * 60 * 1000);
-          return payload;
+          const audioFormats = sortAudioFormatsPreferMediumBitrate([...adaptive, ...standard]);
+
+          for (const fmt of audioFormats) {
+            let resolvedUrl = '';
+            let wasDeciphered = false;
+
+            if (typeof fmt?.decipher === 'function') {
+              try {
+                const player =
+                  clientYt.session.player ||
+                  userSessionYt?.session?.player ||
+                  anonYt?.session?.player;
+                resolvedUrl = String(await fmt.decipher(player));
+                wasDeciphered = Boolean(fmt?.signature_cipher || fmt?.cipher);
+              } catch (decipherErr: any) {
+                lastClientError = `Decipher failed (${clientType}): ${String(
+                  decipherErr?.message || decipherErr
+                )}`;
+                sawFatalSessionOrPlayerError = true;
+                resolvedUrl = typeof fmt?.url === 'string' ? fmt.url : '';
+              }
+            } else if (typeof fmt?.url === 'string') {
+              resolvedUrl = fmt.url;
+            }
+
+            if (!resolvedUrl || !resolvedUrl.startsWith('https://')) {
+              continue;
+            }
+
+            const mime = String(fmt?.mime_type || 'audio/mp4');
+            const isOpus =
+              mime.toLowerCase().includes('opus') || mime.toLowerCase().includes('webm');
+            const bitrateKbps = Math.round(
+              (Number(fmt?.bitrate || fmt?.average_bitrate) || (isOpus ? 128000 : 128000)) / 1000
+            );
+            const sampleRateHz = Number(fmt?.audio_sample_rate) || (isOpus ? 48000 : 44100);
+            const channels = Number(fmt?.audio_channels) || 2;
+            const contentLength = Number(fmt?.content_length) || undefined;
+            const streamResolveMs = Number((performance.now() - resolveStart).toFixed(2));
+
+            console.log('[PlaybackTiming] Stream URL resolve:', {
+              videoId: cleanId,
+              ownerScope: cacheScope,
+              cacheHit: false,
+              resolveMs: streamResolveMs,
+              sessionLookupMs,
+              sessionCacheStatus,
+              clientUsed: clientType,
+              codec: isOpus ? 'OPUS' : 'AAC',
+              bitrateKbps,
+              deciphered: wasDeciphered,
+            });
+
+            const payload: ResolvedServerYtmStream = {
+              ok: true,
+              url: resolvedUrl,
+              codec: isOpus ? 'OPUS' : 'AAC',
+              container: isOpus ? 'WebM' : 'M4A/MP4',
+              bitrateKbps,
+              sampleRateHz,
+              channels,
+              mimeType: mime.split(';')[0] || 'audio/mp4',
+              contentLength,
+              clientUsed: clientType,
+              deciphered: wasDeciphered,
+            };
+            apiCache.set(cacheKey, payload, 3 * 60 * 1000);
+            return {
+              ...payload,
+              timing: {
+                sessionLookupMs,
+                sessionCacheStatus,
+                streamResolveMs,
+                cacheHit: false,
+              },
+            };
+          }
+        } catch (clientErr: any) {
+          lastClientError = `${clientType}: ${String(clientErr?.message || clientErr)}`;
+          if (isInnertubeSessionFailure(clientErr)) {
+            sawFatalSessionOrPlayerError = true;
+          }
         }
-      } catch (clientErr: any) {
-        lastClientError = `${clientType}: ${String(clientErr?.message || clientErr)}`;
       }
+
+      if (!forceRecreate && sawFatalSessionOrPlayerError) {
+        if (verifiedUid) {
+          resetServerInnertubeSessionInstance(verifiedUid, {
+            markExpired: Boolean(userState?.expired),
+          });
+        } else {
+          cachedAnonInnertube = null;
+          innertubePromise = null;
+        }
+        return null;
+      }
+
+      return {
+        ok: false,
+        error:
+          lastClientError ||
+          'YouTube did not return a playable direct audio stream for this track.',
+        timing: {
+          sessionLookupMs,
+          sessionCacheStatus,
+          streamResolveMs: Number((performance.now() - resolveStart).toFixed(2)),
+          cacheHit: false,
+        },
+      };
+    };
+
+    const firstAttempt = await runResolveAttempt(false);
+    if (firstAttempt) {
+      return firstAttempt;
+    }
+    const recreatedAttempt = await runResolveAttempt(true);
+    if (recreatedAttempt) {
+      return recreatedAttempt;
     }
 
     return {
@@ -4003,11 +4435,18 @@ export async function resolveInnertubeAudioStream(
         'YouTube did not return a playable direct audio stream for this track.',
     };
   } catch (err: any) {
+    if (verifiedUid) {
+      resetServerInnertubeSessionInstance(verifiedUid);
+    } else {
+      cachedAnonInnertube = null;
+      innertubePromise = null;
+    }
     return {
       ok: false,
       error: String(err?.message || 'Unable to extract YouTube audio stream on server.'),
     };
   }
 }
+
 
 

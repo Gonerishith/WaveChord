@@ -26,6 +26,7 @@ export interface MatchTarget {
   releaseYear?: string;
   isrc?: string;
   language?: string;
+  originalTrackId?: string;
 }
 
 export interface MatchCandidate {
@@ -36,6 +37,8 @@ export interface MatchCandidate {
   releaseYear?: string;
   isrc?: string;
   language?: string;
+  originalTrackId?: string;
+  isPreviewOnly?: boolean;
 }
 
 export interface TrackMatchEvaluation {
@@ -406,16 +409,43 @@ export function analyzeTrackRecordingVersion(
     return fullMatch;
   });
 
-  // Also check trailing dash version suffix (e.g. "Attention - Slowed & Reverb" or "Attention - Tiësto Remix")
+  // Check dash-separated structure:
+  // Case A: Trailing version suffix (e.g. "Attention - Slowed & Reverb" or "Attention - Tiësto Remix")
+  // Case B: Leading artist prefix before a mashup or song (e.g. "The Weeknd - The Hills x Say It Right")
   const dashMatch = baseWorking.match(/^(.+?)\s+[-–—]\s+([^-–—]+)$/);
   if (dashMatch) {
     const [, beforeDash, afterDash] = dashMatch;
     const suffixTags = extractRecordingVersions(afterDash);
-    const hasStrictTag = STRICT_VARIANT_TAGS.some((t) => suffixTags.has(t));
-    if (hasStrictTag && beforeDash.trim().length >= 2) {
+    const hasExplicitModifierKeyword =
+      /\b(remix|rmx|re-mix|rework|refix|bootleg|flip|vip\s*(?:mix|edit)|club\s*(?:mix|edit)|dj\s*(?:mix|edit)|extended\s+mix|dub\s+mix|mashup|mash\s*up|mash-up|megamix|slowed|slow\s+down|reverb|reverbed|sped\s*up|speed\s*up|nightcore|daycore|live|unplugged|acoustic|stripped|instrumental|karaoke|cover|lofi|lo-fi|8d|remaster|remastered|edit|mix|version)\b/i.test(
+        afterDash
+      );
+    const afterDashIsMashupPair =
+      suffixTags.has('mashup') &&
+      !/\b(mashup|mash\s*up|mash-up|megamix)\b/i.test(afterDash) &&
+      /\s+(?:x|vs\.?|versus)\s+/i.test(afterDash);
+
+    if (afterDashIsMashupPair) {
+      // "The Weeknd - The Hills x Say It Right" -> beforeDash is the artist prefix, afterDash is the mashup title!
+      baseWorking = afterDash.trim();
+    } else if (
+      hasExplicitModifierKeyword &&
+      STRICT_VARIANT_TAGS.some((t) => suffixTags.has(t)) &&
+      beforeDash.trim().length >= 2
+    ) {
       const normClause = normalizeMatchText(afterDash);
       if (normClause) versionClauses.push(normClause);
       baseWorking = beforeDash.trim();
+    } else if (rawArtist) {
+      const beforeNorm = normalizeMatchText(beforeDash);
+      const artistNorm = normalizeMatchText(rawArtist);
+      if (
+        beforeNorm.length >= 2 &&
+        artistNorm.length >= 2 &&
+        (artistNorm.includes(beforeNorm) || beforeNorm.includes(artistNorm))
+      ) {
+        baseWorking = afterDash.trim();
+      }
     }
   }
 
@@ -955,18 +985,56 @@ export function extractPrimaryArtistNorm(rawArtist: string): string {
   return normalizeMatchText(primarySegment);
 }
 
+function splitMashupTitleParts(coreTitle: string): [string, string] | null {
+  const m = coreTitle.match(/^(.+?)\s+(?:x|vs|versus)\s+(.+)$/i);
+  if (!m) return null;
+  const left = m[1].trim();
+  const right = m[2].trim();
+  if (left.length < 2 || right.length < 2) return null;
+  return [left, right];
+}
+
+export function isPreviewLengthCandidate(
+  targetDurationSec?: number,
+  candidateDurationSec?: number,
+  isPreviewOnly?: boolean
+): boolean {
+  if (isPreviewOnly) return true;
+  const tDur = Number(targetDurationSec || 0);
+  const cDur = Number(candidateDurationSec || 0);
+  if (cDur > 0 && cDur <= 35 && (tDur === 0 || tDur > 45)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Strict fallback matcher for YouTube videoId tracks.
- * Keeps a candidate ONLY if ALL four conditions hold:
- * 1. Core title is exactly the same after removing version tags.
- * 2. Primary artist matches.
- * 3. Version tags are exactly the same (slowed, sped up, remix, mashup, live, acoustic, etc.).
- * 4. Duration is within 3 seconds of the requested track.
+ * Keeps a candidate ONLY if ALL strict conditions hold:
+ * 0. Candidate is never a 30-second preview clip.
+ * 1. Core title is identical after removing version tags (or exact reversed mashup pair A x B == B x A).
+ * 2. Primary artist matches (or for exact mashup title pairs with matching duration, fan re-uploader channel matches).
+ * 3. Version tags match accurately (original studio recordings NEVER match remix/slowed/cover/karaoke/etc.;
+ *    for mashups, an extra generic "(Remix)" label on a mashup is compatible while slowed/reverb/sped_up/live/acoustic/8d stay strictly enforced).
+ * 4. Duration is within strict tolerance (3s default, 4s for mashups/remixes) of the requested track.
  */
 export function evaluateStrictFallbackMatch(
   target: MatchTarget,
-  candidate: MatchCandidate
+  candidate: MatchCandidate,
+  options?: { maxDurationToleranceSec?: number }
 ): TrackMatchEvaluation {
+  // 0. Never accept 30-second previews as full-track playback
+  if (isPreviewLengthCandidate(target.duration, candidate.duration, candidate.isPreviewOnly)) {
+    return {
+      score: -100,
+      confidence: 0,
+      accepted: false,
+      isExactVersionMatch: false,
+      matchedBy: [],
+      rejectedReason: 'Rejected 30-second preview clip (full track required)',
+    };
+  }
+
   const targetVer = analyzeTrackRecordingVersion(target.title, target.artist, target.album);
   const candVer = analyzeTrackRecordingVersion(
     candidate.title,
@@ -974,12 +1042,35 @@ export function evaluateStrictFallbackMatch(
     candidate.album
   );
 
-  // 1. Exact core title match after removing version tags
-  if (
-    !targetVer.baseCoreTitle ||
-    !candVer.baseCoreTitle ||
-    targetVer.baseCoreTitle !== candVer.baseCoreTitle
-  ) {
+  // Fast exact match when both sides share an identical verified ISRC or identical original provider track ID
+  const targetIsrc = (target.isrc || '').trim().toUpperCase();
+  const candIsrc = (candidate.isrc || '').trim().toUpperCase();
+  const hasExactIsrc = Boolean(targetIsrc.length >= 10 && candIsrc.length >= 10 && targetIsrc === candIsrc);
+  const hasExactTrackId = Boolean(
+    target.originalTrackId &&
+      candidate.originalTrackId &&
+      target.originalTrackId === candidate.originalTrackId
+  );
+
+  // 1. Exact core title match after removing version tags (supporting A x B == B x A for mashups)
+  const exactCoreTitle =
+    Boolean(targetVer.baseCoreTitle && candVer.baseCoreTitle) &&
+    targetVer.baseCoreTitle === candVer.baseCoreTitle;
+
+  let exactMashupPairMatch = false;
+  if (!exactCoreTitle && targetVer.allTags.has('mashup') && candVer.allTags.has('mashup')) {
+    const tParts = splitMashupTitleParts(targetVer.baseCoreTitle);
+    const cParts = splitMashupTitleParts(candVer.baseCoreTitle);
+    if (tParts && cParts) {
+      exactMashupPairMatch =
+        (tParts[0] === cParts[0] && tParts[1] === cParts[1]) ||
+        (tParts[0] === cParts[1] && tParts[1] === cParts[0]);
+    }
+  } else if (exactCoreTitle && targetVer.allTags.has('mashup') && candVer.allTags.has('mashup')) {
+    exactMashupPairMatch = Boolean(splitMashupTitleParts(targetVer.baseCoreTitle));
+  }
+
+  if (!exactCoreTitle && !exactMashupPairMatch && !hasExactIsrc && !hasExactTrackId) {
     return {
       score: -100,
       confidence: 0,
@@ -990,31 +1081,23 @@ export function evaluateStrictFallbackMatch(
     };
   }
 
-  // 2. Primary artist match
-  const targetPrimary = extractPrimaryArtistNorm(target.artist);
-  const candPrimary = extractPrimaryArtistNorm(candidate.artist);
-  const primaryArtistMatches =
-    Boolean(targetPrimary && candPrimary) &&
-    (targetPrimary === candPrimary ||
-      targetPrimary.replace(/\s+/g, '') === candPrimary.replace(/\s+/g, ''));
-
-  if (!primaryArtistMatches) {
-    return {
-      score: -100,
-      confidence: 0,
-      accepted: false,
-      isExactVersionMatch: false,
-      matchedBy: [],
-      rejectedReason: `Primary artist mismatch ("${candPrimary}" !== "${targetPrimary}")`,
-    };
-  }
-
-  // 3. Exact version tags match (slowed, sped up, remix, mashup, live, acoustic, etc.)
+  // 2. Exact version tags match (slowed, sped up, remix, mashup, live, acoustic, etc.)
   const targetTags = [...targetVer.variantTags].sort();
   const candTags = [...candVer.variantTags].sort();
+
+  // For mashups, "(Remix)" is frequently used interchangeably with a mashup ("Song A x Song B (Remix)" == "Song A x Song B").
+  // Every other variant tag (slowed, reverb, sped_up, live, acoustic, instrumental, karaoke, cover, lofi, 8d) remains strictly required.
+  const normalizeComparableTags = (tags: RecordingVersionTag[]): RecordingVersionTag[] => {
+    if (tags.includes('mashup')) {
+      return tags.filter((t) => t !== 'remix');
+    }
+    return tags;
+  };
+  const normTargetTags = normalizeComparableTags(targetTags);
+  const normCandTags = normalizeComparableTags(candTags);
   const versionTagsMatch =
-    targetTags.length === candTags.length &&
-    targetTags.every((t, idx) => t === candTags[idx]);
+    normTargetTags.length === normCandTags.length &&
+    normTargetTags.every((t, idx) => t === normCandTags[idx]);
 
   if (!versionTagsMatch) {
     return {
@@ -1027,7 +1110,7 @@ export function evaluateStrictFallbackMatch(
     };
   }
 
-  // Also ensure specific version qualifiers (e.g. remixer name) match when requested
+  // Also ensure specific version qualifiers (e.g. remixer name like "tiesto") match when requested
   if (targetVer.specificQualifierTokens.length > 0) {
     const candFullNorm = normalizeMatchText(
       `${candidate.title} ${candidate.artist} ${candidate.album || ''}`
@@ -1047,37 +1130,90 @@ export function evaluateStrictFallbackMatch(
     }
   }
 
-  // 4. Duration within 3 seconds of the requested track
+  // 3. Duration check (strict tolerance)
   const tDur = Number(target.duration || 0);
   const cDur = Number(candidate.duration || 0);
+  const isMashup = targetVer.allTags.has('mashup') && candVer.allTags.has('mashup');
+  const maxTol =
+    typeof options?.maxDurationToleranceSec === 'number' && options.maxDurationToleranceSec >= 1
+      ? options.maxDurationToleranceSec
+      : isMashup
+        ? 4
+        : 3;
+
+  let diffSec = 0;
   if (!(tDur > 0 && cDur > 0)) {
-    return {
-      score: -100,
-      confidence: 0,
-      accepted: false,
-      isExactVersionMatch: true,
-      matchedBy: [],
-      rejectedReason: `Duration unavailable for strict 3s check (target=${tDur}s, candidate=${cDur}s)`,
-    };
+    if (!hasExactIsrc && !hasExactTrackId) {
+      return {
+        score: -100,
+        confidence: 0,
+        accepted: false,
+        isExactVersionMatch: true,
+        matchedBy: [],
+        rejectedReason: `Duration unavailable for strict ${maxTol}s check (target=${tDur}s, candidate=${cDur}s)`,
+      };
+    }
+  } else {
+    diffSec = Math.abs(tDur - cDur);
+    if (diffSec > maxTol) {
+      return {
+        score: -100,
+        confidence: 0,
+        accepted: false,
+        isExactVersionMatch: true,
+        matchedBy: [],
+        rejectedReason: `Duration difference (${diffSec}s) exceeds ${maxTol}s strict limit`,
+      };
+    }
   }
-  const diffSec = Math.abs(tDur - cDur);
-  if (diffSec > 3) {
+
+  // 4. Primary artist match
+  // For standard songs & official remixes, require strict primary artist parity (never allow wrong-artist tracks).
+  // For exact two-song mashup pairs (e.g. "The Hills x Say It Right" with matching duration <= 3s and >= 60s),
+  // YouTube Music mashups are often credited to a re-upload channel (e.g. "Luke Muzzic") while Audius/SoundCloud
+  // credits the mashup uploader or original artist ("The Weeknd"). Allow verified exact mashup pairs when duration matches tightly.
+  const targetPrimary = extractPrimaryArtistNorm(target.artist);
+  const candPrimary = extractPrimaryArtistNorm(candidate.artist);
+  const primaryArtistMatches =
+    Boolean(targetPrimary && candPrimary) &&
+    (targetPrimary === candPrimary ||
+      targetPrimary.replace(/\s+/g, '') === candPrimary.replace(/\s+/g, ''));
+
+  const allowVerifiedMashupUploader =
+    exactMashupPairMatch &&
+    isMashup &&
+    tDur >= 60 &&
+    cDur >= 60 &&
+    diffSec <= 3;
+
+  if (!primaryArtistMatches && !hasExactIsrc && !hasExactTrackId && !allowVerifiedMashupUploader) {
     return {
       score: -100,
       confidence: 0,
       accepted: false,
-      isExactVersionMatch: true,
+      isExactVersionMatch: false,
       matchedBy: [],
-      rejectedReason: `Duration difference (${diffSec}s) exceeds 3s strict limit`,
+      rejectedReason: `Primary artist mismatch ("${candPrimary}" !== "${targetPrimary}")`,
     };
   }
 
+  const matchedBy: string[] = [];
+  if (hasExactTrackId) matchedBy.push('exact_track_id');
+  if (hasExactIsrc) matchedBy.push('exact_isrc');
+  if (exactCoreTitle) matchedBy.push('exact_core_title');
+  else if (exactMashupPairMatch) matchedBy.push('exact_mashup_pair');
+  if (primaryArtistMatches) matchedBy.push('primary_artist');
+  else if (allowVerifiedMashupUploader) matchedBy.push('verified_mashup_identity');
+  matchedBy.push('exact_version_tags');
+  if (tDur > 0 && cDur > 0) matchedBy.push(`duration_within_${maxTol}s`);
+
+  const confidence = primaryArtistMatches || hasExactIsrc || hasExactTrackId ? 1 : 0.94;
   return {
-    score: 100 - diffSec,
-    confidence: 1,
+    score: (primaryArtistMatches ? 100 : 94) - diffSec,
+    confidence,
     accepted: true,
     isExactVersionMatch: true,
-    matchedBy: ['exact_core_title', 'primary_artist', 'exact_version_tags', 'duration_within_3s'],
+    matchedBy,
   };
 }
 

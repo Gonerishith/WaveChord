@@ -2,7 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle } from 'lucide-react';
 import { useWaveChord } from '../context/WaveChordContext';
 import { AppIcon } from '../components/AppIcon';
+// Use unified getBestArtworkUrl helper for track artwork on Home screen
+import { getBestArtworkCandidates, getBestArtworkUrl } from '../lib/audioMetadataExport';
 import { Artwork } from '../components/Artwork';
+import { AutoMarqueeText } from '../components/AutoMarqueeText';
 import { triggerHaptic } from '../lib/haptics';
 import {
   buildPersonalizedTopPicks,
@@ -10,11 +13,27 @@ import {
   rankTrendingTracks,
   type DiscoveryExpansionPayload,
 } from '../lib/recommendations';
+import { buildRecentlyPlayedTracks } from '../lib/libraryHelpers';
+import { filterMusicOnlyTracks, filterHomeVideos, isMusicOnlyTrack } from '../lib/musicFilter';
+import { getTimeGreetingText, getWaveChordHeaderLogoSrc } from '../lib/homeHeader';
+import { TopPicksCarousel } from '../components/home/TopPicksCarousel';
+import { RecentsCarousel } from '../components/home/RecentsCarousel';
+import { SongOptionsMenu } from '../components/SongOptionsMenu';
+import { loadDislikedTrackIds, subscribeDislikedTracks } from '../lib/playlistPins';
+import { AllMoodsModal, FindYourMoodCarousel } from '../components/home/FindYourMoodCarousel';
+import { AlbumsAndSinglesCarousel } from '../components/home/AlbumsAndSinglesCarousel';
 import {
-  buildRecentlyPlayedTracks,
-  formatRealTrackPlayMetric,
-} from '../lib/libraryHelpers';
-import { filterMusicOnlyTracks, isMusicOnlyTrack } from '../lib/musicFilter';
+  buildAlbumsAndSinglesList,
+  type AlbumsAndSinglesItem,
+} from '../lib/albumsAndSingles';
+import { buildDisplayMoodCategories } from '../lib/moodRecommendations';
+import {
+  buildTopPicksCards,
+  normalizeArtistLookupKey,
+  selectTopPickArtistSeeds,
+  type ArtistEnrichmentRecord,
+  type TopPickCardModel,
+} from '../lib/topPicksCards';
 import type { Track } from '../types/music';
 
 const EMPTY_EXPANSION: DiscoveryExpansionPayload = {
@@ -24,17 +43,10 @@ const EMPTY_EXPANSION: DiscoveryExpansionPayload = {
 };
 
 const expansionCache = new Map<string, { data: DiscoveryExpansionPayload; at: number }>();
+const artistEnrichmentCache = new Map<string, { data: ArtistEnrichmentRecord; at: number }>();
 const EXPANSION_TTL_MS = 10 * 60 * 1000;
+const ARTIST_ENRICH_TTL_MS = 30 * 60 * 1000;
 let lastHomeAutoRefreshAt = Date.now();
-
-interface HeroPickCard {
-  id: string;
-  title: string;
-  subtitle: string;
-  artwork?: string;
-  isPrimary?: boolean;
-  onSelect: () => void;
-}
 
 interface SongMixCard {
   id: string;
@@ -63,21 +75,49 @@ export const HomeView: React.FC = () => {
     spotifyLibrary,
     currentTrack,
     preferences,
+    exploreCategories,
     playTrack,
-    addToQueue,
-    isTrackLiked,
-    toggleLikeTrack,
-    setPlaylistModalTrack,
     setActiveSection,
     setAccountMenuOpen,
     setNowPlayingOpen,
     navigateToArtist,
     navigateToAlbum,
+    navigateToCategory,
+    pushToast,
   } = useWaveChord();
 
-  const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
+  const [recentsMenuState, setRecentsMenuState] = useState<{
+    track: Track;
+    anchorY: number | null;
+  } | null>(null);
+  const [dislikedIds, setDislikedIds] = useState<string[]>(() =>
+    loadDislikedTrackIds(user?.uid || 'default')
+  );
+  const [allMoodsOpen, setAllMoodsOpen] = useState(false);
   const [expansion, setExpansion] = useState<DiscoveryExpansionPayload>(EMPTY_EXPANSION);
+  const [artistEnrichments, setArtistEnrichments] = useState<
+    Record<string, ArtistEnrichmentRecord>
+  >({});
   const prevLangKeyRef = useRef<string>(preferences.preferredLanguages.join(','));
+
+  useEffect(() => {
+    const owner = user?.uid || 'default';
+    setDislikedIds(loadDislikedTrackIds(owner));
+    return subscribeDislikedTracks(() => {
+      setDislikedIds(loadDislikedTrackIds(owner));
+    });
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (!allMoodsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAllMoodsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [allMoodsOpen]);
 
   // Automatically refresh home feed in background if stale (>5 min) or preferred languages changed
   useEffect(() => {
@@ -106,6 +146,7 @@ export const HomeView: React.FC = () => {
         spotifyConnected: Boolean(spotifyStatus?.connected),
         spotifyLibrary,
         currentTrackId: currentTrack?.id,
+        dislikedTrackIds: dislikedIds,
       }),
     [
       history,
@@ -120,6 +161,7 @@ export const HomeView: React.FC = () => {
       spotifyStatus?.connected,
       spotifyLibrary,
       currentTrack?.id,
+      dislikedIds,
     ]
   );
 
@@ -216,8 +258,8 @@ export const HomeView: React.FC = () => {
     const remoteHistory = ytMusicStatus?.connected
       ? filterMusicOnlyTracks(ytMusicLibrary?.historyTracks || [], 'history')
       : [];
-    return buildRecentlyPlayedTracks(history, remoteHistory, personalizedTrending, 12);
-  }, [history, ytMusicStatus?.connected, ytMusicLibrary?.historyTracks, personalizedTrending]);
+    return buildRecentlyPlayedTracks(history, remoteHistory, [], 12);
+  }, [history, ytMusicStatus?.connected, ytMusicLibrary?.historyTracks]);
 
   const hasHistory =
     history.some((h) => isMusicOnlyTrack(h.track, 'history')) ||
@@ -226,129 +268,89 @@ export const HomeView: React.FC = () => {
         filterMusicOnlyTracks(ytMusicLibrary?.historyTracks || [], 'history').length > 0
     );
 
-  // Build Hero Feature Cards for "Top Picks for You"
-  const heroCards = useMemo<HeroPickCard[]>(() => {
-    const cards: HeroPickCard[] = [];
-    const recommendedPool = [
-      ...(homeFeed?.recommended || []),
-      ...personalizedTrending,
-      ...(homeFeed?.discoverNew || []),
-    ];
-    const discoverPool = [
-      ...(homeFeed?.discoverNew || []),
-      ...expansion.tracks,
-      ...(homeFeed?.recommended || []),
-      ...personalizedTrending,
-    ];
+  const artistSeedNames = useMemo(
+    () =>
+      selectTopPickArtistSeeds({
+        tasteProfile,
+        topPicks,
+        favoriteArtists,
+        expansion,
+        homeFeed,
+      }),
+    [tasteProfile, topPicks, favoriteArtists, expansion, homeFeed]
+  );
 
-    const lateNightTracks =
-      homeFeed?.dailyMixes?.[0]?.tracks?.length
-        ? homeFeed.dailyMixes[0].tracks
-        : recommendedPool.slice(0, 12);
+  const artistSeedKey = artistSeedNames.join('|');
+  useEffect(() => {
+    if (artistSeedNames.length === 0) return;
 
-    const indieTracks =
-      homeFeed?.dailyMixes?.[1]?.tracks?.length
-        ? homeFeed.dailyMixes[1].tracks
-        : discoverPool.slice(1, 13);
+    const immediate: Record<string, ArtistEnrichmentRecord> = {};
+    const toFetch: string[] = [];
+    const now = Date.now();
 
-    if (lateNightTracks.length > 0) {
-      cards.push({
-        id: 'hero-late-night-vibes',
-        title: 'Late Night Vibes',
-        subtitle: 'A chilled mix for your evenings',
-        artwork: lateNightTracks[0]?.artwork || recommendedPool[0]?.artwork,
-        isPrimary: true,
-        onSelect: () => {
-          triggerHaptic('selection');
-          playTrack(lateNightTracks[0], lateNightTracks);
-        },
-      });
-    }
-
-    if (indieTracks.length > 0) {
-      cards.push({
-        id: 'hero-indie-horizon',
-        title: 'Indie Horizon',
-        subtitle: 'Fresh indie picks and hidden gems',
-        artwork: indieTracks[0]?.artwork || discoverPool[0]?.artwork,
-        onSelect: () => {
-          triggerHaptic('selection');
-          playTrack(indieTracks[0], indieTracks);
-        },
-      });
-    }
-
-    for (const item of topPicks) {
-      if (cards.length >= 6) break;
-      if (item.kind === 'track') {
-        const { track, eyebrow } = item;
-        cards.push({
-          id: `pick-tr-${track.id}`,
-          title: track.title,
-          subtitle: `${track.artist} · ${eyebrow}`,
-          artwork: track.artwork,
-          onSelect: () => {
-            triggerHaptic('selection');
-            playTrack(track, personalizedTrending.length > 0 ? personalizedTrending : [track]);
-          },
-        });
-      } else if (item.kind === 'album') {
-        const { album, eyebrow } = item;
-        cards.push({
-          id: `pick-alb-${album.id}`,
-          title: album.title,
-          subtitle: eyebrow,
-          artwork: album.artwork,
-          onSelect: () => {
-            triggerHaptic('selection');
-            navigateToAlbum({
-              title: album.title,
-              artist: album.artist,
-              artwork: album.artwork,
-            });
-          },
-        });
-      } else if (item.kind === 'artist') {
-        const { artist, eyebrow } = item;
-        cards.push({
-          id: `pick-art-${artist.id}`,
-          title: artist.name,
-          subtitle: eyebrow,
-          artwork: artist.artwork,
-          onSelect: () => {
-            triggerHaptic('selection');
-            navigateToArtist({
-              name: artist.name,
-              artwork: artist.artwork,
-            });
-          },
-        });
-      } else if (item.kind === 'mood') {
-        const { mix } = item;
-        if (!mix.tracks?.length) continue;
-        cards.push({
-          id: `pick-mix-${mix.id}`,
-          title: mix.title,
-          subtitle: mix.subtitle,
-          artwork: mix.artwork || mix.tracks[0]?.artwork,
-          onSelect: () => {
-            triggerHaptic('selection');
-            playTrack(mix.tracks[0], mix.tracks);
-          },
-        });
+    for (const seed of artistSeedNames) {
+      const k = normalizeArtistLookupKey(seed);
+      if (!k) continue;
+      const cached = artistEnrichmentCache.get(k);
+      if (cached && now - cached.at < ARTIST_ENRICH_TTL_MS) {
+        immediate[k] = cached.data;
+      } else {
+        toFetch.push(seed);
       }
     }
 
-    return cards;
-  }, [
-    homeFeed,
-    personalizedTrending,
-    expansion.tracks,
-    topPicks,
-    playTrack,
-    navigateToAlbum,
-    navigateToArtist,
-  ]);
+    if (Object.keys(immediate).length > 0) {
+      setArtistEnrichments((prev) => ({ ...prev, ...immediate }));
+    }
+
+    if (toFetch.length === 0) return;
+    let cancelled = false;
+    const requestScope = accountScopeKey;
+
+    Promise.allSettled(
+      toFetch.map((name) =>
+        fetch(`/api/artist?name=${encodeURIComponent(name)}`).then((r) => (r.ok ? r.json() : null))
+      )
+    )
+      .then((results) => {
+        if (cancelled || activeScopeRef.current !== requestScope) return;
+        const fresh: Record<string, ArtistEnrichmentRecord> = {};
+        results.forEach((res, idx) => {
+          if (res.status !== 'fulfilled' || !res.value?.artist?.name) return;
+          const seedKey = normalizeArtistLookupKey(toFetch[idx]);
+          const canonicalKey = normalizeArtistLookupKey(res.value.artist.name);
+          const record: ArtistEnrichmentRecord = {
+            name: res.value.artist.name,
+            artwork: res.value.artist.artwork || '',
+            followerCount: res.value.artist.followerCount,
+            genre: res.value.artist.genre,
+            relatedArtists: Array.isArray(res.value.relatedArtists)
+              ? res.value.relatedArtists
+              : [],
+            tracks: Array.isArray(res.value.tracks) ? res.value.tracks : [],
+            latestRelease: res.value.latestRelease || null,
+            albums: Array.isArray(res.value.albums) ? res.value.albums : [],
+            singles: Array.isArray(res.value.singles) ? res.value.singles : [],
+          };
+          if (seedKey) {
+            artistEnrichmentCache.set(seedKey, { data: record, at: Date.now() });
+            fresh[seedKey] = record;
+          }
+          if (canonicalKey && canonicalKey !== seedKey) {
+            artistEnrichmentCache.set(canonicalKey, { data: record, at: Date.now() });
+            fresh[canonicalKey] = record;
+          }
+        });
+        if (Object.keys(fresh).length > 0) {
+          setArtistEnrichments((prev) => ({ ...prev, ...fresh }));
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [accountScopeKey, artistSeedKey, artistSeedNames]);
 
   // Build "Song mixes" square editorial cards matching reference (Discover Mix, My Mix 03, Chill Mix, etc.)
   const songMixes = useMemo<SongMixCard[]>(() => {
@@ -463,6 +465,11 @@ export const HomeView: React.FC = () => {
   }, [listeningStats, history, likedTracks, homeFeed, personalizedTrending]);
 
   const [currentHour, setCurrentHour] = useState<number>(() => new Date().getHours());
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : true
+  );
 
   useEffect(() => {
     const syncHour = () => setCurrentHour(new Date().getHours());
@@ -472,6 +479,15 @@ export const HomeView: React.FC = () => {
       window.clearInterval(intervalId);
       window.removeEventListener('visibilitychange', syncHour);
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    setSystemPrefersDark(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
   }, []);
 
   const userFirstName = useMemo(() => {
@@ -518,33 +534,148 @@ export const HomeView: React.FC = () => {
     preferences.activeAccountName,
   ]);
 
-  const greetingText = useMemo(() => {
-    const base =
-      currentHour >= 5 && currentHour < 12
-        ? 'Good morning'
-        : currentHour >= 12 && currentHour < 17
-        ? 'Good afternoon'
-        : currentHour >= 17 && currentHour < 21
-        ? 'Good evening'
-        : 'Good night';
-    return userFirstName ? `${base}, ${userFirstName}` : base;
-  }, [currentHour, userFirstName]);
+  const greetingText = useMemo(
+    () => getTimeGreetingText(currentHour, userFirstName),
+    [currentHour, userFirstName]
+  );
+
+  const headerLogoSrc = useMemo(
+    () => getWaveChordHeaderLogoSrc(preferences.theme, systemPrefersDark),
+    [preferences.theme, systemPrefersDark]
+  );
+
+  const moodCategories = useMemo(
+    () => buildDisplayMoodCategories(exploreCategories),
+    [exploreCategories]
+  );
+
+  const topPickCards = useMemo<TopPickCardModel[]>(
+    () =>
+      buildTopPicksCards({
+        userFirstName,
+        topPicks,
+        homeFeed,
+        personalizedTrending,
+        recentTracks,
+        likedTracks,
+        favoriteArtists,
+        exploreCategories,
+        tasteProfile,
+        expansion,
+        artistEnrichments,
+        hideVideosFromHome: Boolean(preferences.hideVideosFromHome),
+      }),
+    [
+      userFirstName,
+      topPicks,
+      homeFeed,
+      personalizedTrending,
+      recentTracks,
+      likedTracks,
+      favoriteArtists,
+      exploreCategories,
+      tasteProfile,
+      expansion,
+      artistEnrichments,
+      preferences.hideVideosFromHome,
+    ]
+  );
+
+  const handleSelectTopPickCard = (card: TopPickCardModel) => {
+    triggerHaptic('selection');
+    const action = card.action;
+    if (action.kind === 'play') {
+      playTrack(action.track, action.queue);
+    } else if (action.kind === 'album') {
+      navigateToAlbum(action.album);
+    } else if (action.kind === 'artist') {
+      navigateToArtist(action.artist);
+    } else if (action.kind === 'category') {
+      navigateToCategory?.(action.category);
+    }
+  };
+
+  const filteredRecentTracks = useMemo(
+    () => filterHomeVideos(recentTracks, Boolean(preferences.hideVideosFromHome)),
+    [recentTracks, preferences.hideVideosFromHome]
+  );
+
+  const albumsAndSingles = useMemo<AlbumsAndSinglesItem[]>(
+    () =>
+      buildAlbumsAndSinglesList({
+        homeFeed,
+        expansion,
+        artistEnrichments,
+        tasteProfile,
+        savedAlbums,
+        ytMusicConnected: Boolean(ytMusicStatus?.connected),
+        ytMusicLibrary,
+        spotifyConnected: Boolean(spotifyStatus?.connected),
+        spotifyLibrary,
+        likedTracks,
+        recentTracks,
+        personalizedTrending,
+        hideVideosFromHome: Boolean(preferences.hideVideosFromHome),
+      }),
+    [
+      homeFeed,
+      expansion,
+      artistEnrichments,
+      tasteProfile,
+      savedAlbums,
+      ytMusicStatus?.connected,
+      ytMusicLibrary,
+      spotifyStatus?.connected,
+      spotifyLibrary,
+      likedTracks,
+      recentTracks,
+      personalizedTrending,
+      preferences.hideVideosFromHome,
+    ]
+  );
+
+  const handleSelectAlbumOrSingle = (item: AlbumsAndSinglesItem) => {
+    triggerHaptic('selection');
+    if (item.action.kind === 'album') {
+      navigateToAlbum(item.action.album);
+    } else if (item.action.kind === 'play') {
+      playTrack(item.action.track, [item.action.track]);
+    }
+  };
+
+  const filteredSongMixes = useMemo(
+    () =>
+      songMixes
+        .map((mix) => ({
+          ...mix,
+          tracks: filterHomeVideos(mix.tracks, Boolean(preferences.hideVideosFromHome)),
+        }))
+        .filter((m) => m.tracks.length > 0),
+    [songMixes, preferences.hideVideosFromHome]
+  );
+
+  const filteredListenAgain = useMemo(
+    () => filterHomeVideos(listenAgainTracks, Boolean(preferences.hideVideosFromHome)),
+    [listenAgainTracks, preferences.hideVideosFromHome]
+  );
 
   return (
-    <div
-      className="relative min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white overflow-x-clip pb-8"
-      onClick={() => {
-        if (openMenuKey) setOpenMenuKey(null);
-      }}
-    >
-      <div className="relative z-10 w-full max-w-[1360px] mx-auto px-4 sm:px-7 lg:px-10 space-y-6">
-        {/* Main App Header: Personalized time-based greeting aligned beside persistent top-right profile avatar */}
+    <div className="relative min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white overflow-x-clip pb-8">
+      <div className="relative z-10 w-full max-w-[1360px] mx-auto px-5 sm:px-7 lg:px-10 space-y-6">
+        {/* Phase 1 Compact Home Header (Part A logo size correction: ~18% larger) */}
         <header
-          className="flex items-center justify-between pr-14"
+          className="flex items-center justify-between gap-3 pr-12 sm:pr-14"
           style={{ paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)' }}
         >
-          <div className="flex items-center min-w-0 h-11">
-            <h1 className="font-display text-[22px] sm:text-[24px] font-bold tracking-tight text-zinc-950 dark:text-white truncate">
+          <div className="flex items-center gap-2.5 min-w-0 h-11">
+            <img
+              src={headerLogoSrc}
+              alt="WaveChord"
+              decoding="async"
+              draggable={false}
+              className="w-[31px] h-[31px] sm:w-[33px] sm:h-[33px] object-contain shrink-0 select-none"
+            />
+            <h1 className="font-display text-[15px] sm:text-[16px] font-semibold tracking-[-0.01em] leading-none text-zinc-900 dark:text-white truncate">
               {greetingText}
             </h1>
           </div>
@@ -567,382 +698,235 @@ export const HomeView: React.FC = () => {
         )}
 
         {/* ====================================================================
-            1. TOP PICKS FOR YOU
-            Large horizontally scrollable editorial feature cards
+            1. TOP PICKS FOR YOU (Phase 2 Portrait Carousel)
            ==================================================================== */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-[20px] sm:text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white">
-              Top Picks for You
-            </h2>
-          </div>
-
-          {homeLoading && !homeFeed ? (
-            <div className="flex gap-3.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-              {[0, 1, 2].map((i) => (
-                <div
-                  key={i}
-                  className="w-[236px] sm:w-[268px] h-[184px] sm:h-[204px] shrink-0 rounded-[22px] wc-glass-skeleton"
-                />
-              ))}
+        {!preferences.hideTopPicksForYou && (topPickCards.length > 0 || (homeLoading && !homeFeed)) && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
+                Top Picks for You
+              </h2>
             </div>
-          ) : (
-            <div className="flex gap-3.5 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-              {heroCards.map((card, idx) => {
-                const showPlayAction = card.isPrimary || idx === 0;
-                return (
-                  <div
-                    key={card.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={card.onSelect}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        card.onSelect();
-                      }
-                    }}
-                    className="group relative w-[236px] sm:w-[268px] h-[184px] sm:h-[204px] shrink-0 snap-start rounded-[22px] overflow-hidden bg-zinc-900 cursor-pointer ring-1 ring-inset ring-white/15 shadow-[0_14px_30px_-12px_rgba(0,0,0,0.28)] dark:shadow-[0_18px_36px_-14px_rgba(0,0,0,0.78)] transition-transform duration-300 active:scale-[0.985] select-none"
-                  >
-                    <Artwork
-                      src={card.artwork}
-                      alt={card.title}
-                      className="w-full h-full group-hover:scale-[1.04] transition-transform duration-500"
-                      rounded="rounded-none"
-                      iconSize={42}
-                    />
 
-                    {/* Subtle top-left circular play indicator badge */}
-                    <div className="absolute top-3 left-3 w-6 h-6 rounded-full bg-black/45 backdrop-blur-md border border-white/20 flex items-center justify-center text-white/85 pointer-events-none">
-                      <AppIcon name="play" className="w-2.5 h-2.5 translate-x-[0.5px]" />
-                    </div>
-
-                    {/* Smooth bottom contrast scrim */}
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/38 to-transparent pointer-events-none" />
-
-                    {/* Bottom title, subtitle, and optional circular play button */}
-                    <div className="absolute inset-x-0 bottom-0 p-3.5 flex items-end justify-between gap-2.5">
-                      <div className="min-w-0 flex-1 text-left">
-                        <h3 className="font-display text-[19px] sm:text-[20px] font-bold text-white leading-tight truncate drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]">
-                          {card.title}
-                        </h3>
-                        <p className="text-[12px] text-zinc-300/90 truncate mt-0.5">
-                          {card.subtitle}
-                        </p>
-                      </div>
-
-                      {showPlayAction ? (
-                        <span className="w-9 h-9 rounded-full bg-white text-black flex items-center justify-center shadow-lg shrink-0 group-active:scale-90 transition-transform">
-                          <AppIcon name="play" className="w-4 h-4 translate-x-[1px]" />
-                        </span>
-                      ) : (
-                        <span className="w-9 h-9 rounded-full bg-white/95 text-black flex items-center justify-center shadow-lg shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <AppIcon name="play" className="w-4 h-4 translate-x-[1px]" />
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
+            <TopPicksCarousel
+              cards={topPickCards}
+              loading={Boolean(homeLoading && !homeFeed && topPickCards.length === 0)}
+              onSelectCard={handleSelectTopPickCard}
+              reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+            />
+          </section>
+        )}
 
         {/* ====================================================================
-            2. RECENTS
-            Compact vertical list with square artwork, title, artist + play count, and vertical 3-dot button
+            2. RECENTS (Phase 3 4-Row Column Carousel directly below Top Picks)
            ==================================================================== */}
-        <section className="space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-[20px] sm:text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white">
+        {!preferences.hideRecents && filteredRecentTracks.length > 0 && (
+          <section className="space-y-3">
+            <h2 className="font-display text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
               Recents
             </h2>
-            <button
-              type="button"
-              onClick={() => setActiveSection(hasHistory ? 'recent' : 'library')}
-              className="inline-flex items-center gap-1 text-[13px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white transition-colors"
-            >
-              <span>See All</span>
-              <AppIcon name="forward" className="w-3.5 h-3.5" />
-            </button>
-          </div>
 
-          {homeLoading && !homeFeed && recentTracks.length === 0 ? (
-            <div className="space-y-2">
-              {[0, 1, 2].map((i) => (
-                <div key={i} className="h-[58px] flex items-center gap-3 px-1">
-                  <div className="w-12 h-12 rounded-[11px] wc-glass-skeleton shrink-0" />
-                  <div className="flex-1 space-y-2">
-                    <div className="h-3.5 w-2/5 rounded-full wc-glass-skeleton" />
-                    <div className="h-3 w-3/5 rounded-full wc-glass-skeleton" />
-                  </div>
-                </div>
-              ))}
+            <RecentsCarousel
+              tracks={filteredRecentTracks}
+              reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+              onPlayTrack={(track) => {
+                triggerHaptic('selection');
+                playTrack(track, filteredRecentTracks);
+              }}
+              onOpenTrackMenu={(track, anchorY) => {
+                triggerHaptic('selection');
+                setRecentsMenuState({ track, anchorY: anchorY ?? null });
+              }}
+            />
+          </section>
+        )}
+
+        {/* ====================================================================
+            3. FIND YOUR MOOD (Phase 4 Worldwide Square Mood Carousel)
+           ==================================================================== */}
+        {!preferences.hideFindYourMood && moodCategories.length > 0 && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
+                Find Your Mood
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setAllMoodsOpen(true);
+                }}
+                className="text-[14px] font-medium text-zinc-600 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white transition-colors cursor-pointer"
+              >
+                Show all
+              </button>
             </div>
-          ) : (
-            <div className="space-y-1">
-              {recentTracks.slice(0, 3).map((track) => {
-                const liked = isTrackLiked(track.id);
-                const menuKey = `recent_${track.id}`;
-                const menuOpen = openMenuKey === menuKey;
-                const userPlays = listeningStats?.trackStats?.[track.id]?.plays || 0;
-                const playMetric = formatRealTrackPlayMetric(userPlays);
-                const primaryArtist = track.artist.split(',')[0].trim();
 
-                return (
-                  <div
-                    key={menuKey}
-                    className="relative h-[58px] flex items-center gap-3 px-1.5 rounded-2xl wc-glass-row"
-                  >
+            <FindYourMoodCarousel
+              categories={moodCategories}
+              onSelectCategory={(cat) => {
+                triggerHaptic('selection');
+                navigateToCategory?.(cat);
+              }}
+            />
+          </section>
+        )}
+
+        {/* ====================================================================
+            4. ALBUMS & SINGLES (Worldwide Albums, Singles & EPs Carousel)
+           ==================================================================== */}
+        {(albumsAndSingles.length > 0 || (homeLoading && !homeFeed)) && (
+          <section className="space-y-3" aria-label="Albums & Singles">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[20px] sm:text-[21px] font-bold tracking-[-0.02em] text-zinc-950 dark:text-white">
+                Albums &amp; Singles
+              </h2>
+            </div>
+
+            <AlbumsAndSinglesCarousel
+              items={albumsAndSingles}
+              loading={Boolean(homeLoading && !homeFeed && albumsAndSingles.length === 0)}
+              onSelectItem={handleSelectAlbumOrSingle}
+              reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+            />
+          </section>
+        )}
+
+        {/* ====================================================================
+            5. SONG MIXES
+           ==================================================================== */}
+        {songMixes.length > 0 && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[20px] sm:text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white">
+                Song mixes
+              </h2>
+            </div>
+
+            <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
+              {songMixes
+                .map((mix) => ({
+                  ...mix,
+                  tracks: filterHomeVideos(mix.tracks, Boolean(preferences.hideVideosFromHome)),
+                }))
+                .filter((mix) => mix.tracks.length > 0)
+                .map((mix) => (
                     <button
+                      key={mix.id}
                       type="button"
                       onClick={() => {
                         triggerHaptic('selection');
-                        playTrack(track, recentTracks);
+                        if (mix.tracks[0]) {
+                          playTrack(mix.tracks[0], mix.tracks);
+                        }
                       }}
-                      className="flex items-center gap-3 flex-1 min-w-0 text-left"
+                      className="group relative w-[128px] sm:w-[152px] h-[138px] sm:h-[162px] shrink-0 snap-start rounded-[20px] overflow-hidden bg-zinc-900 ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-10px_rgba(0,0,0,0.26)] dark:shadow-[0_14px_26px_-10px_rgba(0,0,0,0.75)] text-left select-none active:scale-[0.98] transition-transform"
                     >
                       <Artwork
-                        src={track.artwork}
-                        alt={track.title}
-                        className="w-12 h-12 shrink-0 border border-black/[0.08] dark:border-white/10"
-                        rounded="rounded-[11px]"
-                        iconSize={18}
+                        src={mix.artwork}
+                        alt={mix.title}
+                        className="w-full h-full group-hover:scale-105 transition-transform duration-500"
+                        rounded="rounded-none"
+                        iconSize={32}
                       />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[15px] font-semibold text-zinc-950 dark:text-white truncate leading-snug">
-                          {track.title}
-                        </p>
-                        <p className="text-[12.5px] text-zinc-600 dark:text-zinc-400 truncate leading-snug mt-0.5 tabular-nums">
-                          <span>{primaryArtist}</span>
-                          {playMetric && (
-                            <>
-                              <span aria-hidden="true" className="mx-1.5">
-                                •
-                              </span>
-                              <span>{playMetric}</span>
-                            </>
-                          )}
-                        </p>
+
+                      <div className="absolute top-2.5 left-2.5 w-5 h-5 rounded-full bg-black/45 backdrop-blur-md border border-white/20 flex items-center justify-center text-white/85 pointer-events-none">
+                        <AppIcon name="play" className="w-2 h-2 translate-x-[0.5px]" />
                       </div>
-                    </button>
 
-                    {/* Vertical 3-dot options button */}
-                    <button
-                      type="button"
-                      aria-label={`More options for ${track.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setOpenMenuKey(menuOpen ? null : menuKey);
-                      }}
-                      className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white active:scale-90 transition-all shrink-0"
-                    >
-                      <svg
-                        viewBox="0 0 24 24"
-                        className="w-[18px] h-[18px]"
-                        fill="currentColor"
-                        aria-hidden="true"
-                      >
-                        <circle cx="12" cy="5.5" r="1.75" />
-                        <circle cx="12" cy="12" r="1.75" />
-                        <circle cx="12" cy="18.5" r="1.75" />
-                      </svg>
-                    </button>
-
-                    {menuOpen && (
                       <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute right-2 top-12 z-30 w-48 rounded-2xl wc-glass-menu wc-liquid-rim p-1.5 text-xs text-zinc-900 dark:text-white"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            addToQueue(track, true);
-                            setOpenMenuKey(null);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-zinc-900 dark:text-zinc-100 hover:bg-black/[0.06] dark:hover:bg-white/10"
-                        >
-                          <AppIcon name="queue" className="w-3.5 h-3.5" />
-                          Play Next
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            addToQueue(track, false);
-                            setOpenMenuKey(null);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-zinc-900 dark:text-zinc-100 hover:bg-black/[0.06] dark:hover:bg-white/10"
-                        >
-                          <AppIcon name="queue" className="w-3.5 h-3.5" />
-                          Add to Queue
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            toggleLikeTrack(track);
-                            setOpenMenuKey(null);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-zinc-900 dark:text-zinc-100 hover:bg-black/[0.06] dark:hover:bg-white/10"
-                        >
-                          <AppIcon name="favorite" active={liked} className="w-3.5 h-3.5" />
-                          {liked ? 'Remove Favorite' : 'Favorite Song'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlaylistModalTrack(track);
-                            setOpenMenuKey(null);
-                          }}
-                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-left text-zinc-900 dark:text-zinc-100 hover:bg-black/[0.06] dark:hover:bg-white/10"
-                        >
-                          <AppIcon name="add" className="w-3.5 h-3.5" />
-                          Add to Playlist
-                        </button>
+                        className={`absolute inset-0 bg-gradient-to-t ${mix.tintClass} pointer-events-none`}
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/22 to-transparent pointer-events-none" />
+
+                      <div className="absolute inset-x-0 bottom-0 p-3 min-w-0">
+                        <AutoMarqueeText
+                          as="h3"
+                          text={mix.title}
+                          resetKey={mix.id}
+                          reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+                          className="font-display text-[17px] sm:text-[18.5px] font-bold text-white leading-[1.15] tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]"
+                        />
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    </button>
+                  ))}
             </div>
-          )}
-        </section>
+          </section>
+        )}
 
         {/* ====================================================================
-            3. SONG MIXES
-            Horizontal row of medium square cards with large artwork and bold overlay titles
+            5. LISTEN AGAIN
            ==================================================================== */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-[20px] sm:text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white">
-              Song mixes
-            </h2>
-          </div>
-
-          {homeLoading && !homeFeed ? (
-            <div className="flex gap-3 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-              {[0, 1, 2].map((i) => (
-                <div
-                  key={i}
-                  className="w-[128px] sm:w-[150px] h-[138px] sm:h-[160px] shrink-0 rounded-[20px] wc-glass-skeleton"
-                />
-              ))}
+        {filteredListenAgain.length > 0 && (
+          <section className="space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-[20px] sm:text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white">
+                Listen again
+              </h2>
+              <button
+                type="button"
+                onClick={() => setActiveSection(hasHistory ? 'recent' : 'library')}
+                className="inline-flex items-center gap-1 text-[13px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white transition-colors"
+              >
+                <span>See All</span>
+                <AppIcon name="forward" className="w-3.5 h-3.5" />
+              </button>
             </div>
-          ) : (
-            <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-              {songMixes.map((mix) => {
-                const words = mix.title.split(' ');
-                const isTwoWordMix = words.length === 2 && words[1].toLowerCase() === 'mix';
 
-                return (
-                  <button
-                    key={mix.id}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('selection');
-                      if (mix.tracks[0]) {
-                        playTrack(mix.tracks[0], mix.tracks);
-                      }
-                    }}
-                    className="group relative w-[128px] sm:w-[152px] h-[138px] sm:h-[162px] shrink-0 snap-start rounded-[20px] overflow-hidden bg-zinc-900 ring-1 ring-inset ring-white/15 shadow-[0_12px_24px_-10px_rgba(0,0,0,0.26)] dark:shadow-[0_14px_26px_-10px_rgba(0,0,0,0.75)] text-left select-none active:scale-[0.98] transition-transform"
-                  >
-                    <Artwork
-                      src={mix.artwork}
-                      alt={mix.title}
-                      className="w-full h-full group-hover:scale-105 transition-transform duration-500"
-                      rounded="rounded-none"
-                      iconSize={32}
-                    />
-
-                    {/* Top-left subtle play-circle indicator */}
-                    <div className="absolute top-2.5 left-2.5 w-5 h-5 rounded-full bg-black/45 backdrop-blur-md border border-white/20 flex items-center justify-center text-white/85 pointer-events-none">
-                      <AppIcon name="play" className="w-2 h-2 translate-x-[0.5px]" />
-                    </div>
-
-                    {/* Soft mood-tinted bottom scrim */}
-                    <div
-                      className={`absolute inset-0 bg-gradient-to-t ${mix.tintClass} pointer-events-none`}
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/22 to-transparent pointer-events-none" />
-
-                    {/* Bold title overlay near bottom */}
-                    <div className="absolute inset-x-0 bottom-0 p-3">
-                      {isTwoWordMix ? (
-                        <h3 className="font-display text-[17.5px] sm:text-[19px] font-bold text-white leading-[1.12] tracking-tight drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-                          <span className="block">{words[0]}</span>
-                          <span className="block">{words[1]}</span>
-                        </h3>
-                      ) : (
-                        <h3 className="font-display text-[17px] sm:text-[18.5px] font-bold text-white leading-[1.15] tracking-tight line-clamp-2 drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
-                          {mix.title}
-                        </h3>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </section>
-
-        {/* ====================================================================
-            4. LISTEN AGAIN
-            Compact horizontal strip of rich square album/track artwork cards
-           ==================================================================== */}
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-[20px] sm:text-[22px] font-bold tracking-tight text-zinc-950 dark:text-white">
-              Listen again
-            </h2>
-            <button
-              type="button"
-              onClick={() => setActiveSection(hasHistory ? 'recent' : 'library')}
-              className="inline-flex items-center gap-1 text-[13px] font-medium text-zinc-500 hover:text-zinc-950 dark:text-zinc-400 dark:hover:text-white transition-colors"
-            >
-              <span>See All</span>
-              <AppIcon name="forward" className="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          {homeLoading && !homeFeed ? (
-            <div className="flex gap-2.5 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-              {[0, 1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="w-[96px] sm:w-[116px] h-[96px] sm:h-[116px] shrink-0 rounded-[18px] wc-glass-skeleton"
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-              {listenAgainTracks.map((track) => (
+            <div className="flex gap-2.5 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-5 px-5 sm:mx-0 sm:px-0 scroll-px-5 sm:scroll-px-0">
+              {filteredListenAgain.map((track) => (
                 <button
                   key={`listen_again_${track.id}`}
                   type="button"
                   onClick={() => {
                     triggerHaptic('selection');
-                    playTrack(track, listenAgainTracks);
+                    playTrack(track, filteredListenAgain);
                   }}
                   aria-label={`Play ${track.title} by ${track.artist}`}
                   className="group relative w-[96px] sm:w-[116px] h-[96px] sm:h-[116px] shrink-0 snap-start rounded-[18px] overflow-hidden bg-zinc-200 dark:bg-zinc-900 ring-1 ring-inset ring-white/15 shadow-[0_10px_20px_-8px_rgba(0,0,0,0.2)] dark:shadow-[0_10px_22px_-8px_rgba(0,0,0,0.72)] active:scale-95 transition-transform select-none"
                 >
                   <Artwork
-                    src={track.artwork}
+                    src={getBestArtworkUrl(track)}
+                    fallbackUrls={getBestArtworkCandidates(track)}
                     alt={track.title}
                     className="w-full h-full group-hover:scale-105 transition-transform duration-500"
                     rounded="rounded-none"
                     iconSize={28}
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2">
-                    <span className="text-[11px] font-semibold text-white truncate w-full text-left">
-                      {track.title}
-                    </span>
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-end p-2 min-w-0">
+                    <AutoMarqueeText
+                      as="span"
+                      text={track.title}
+                      resetKey={`la_${track.id}`}
+                      reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+                      className="text-[11px] font-semibold text-white"
+                    />
                   </div>
                 </button>
               ))}
             </div>
-          )}
-        </section>
+          </section>
+        )}
       </div>
+
+      <SongOptionsMenu
+        track={recentsMenuState?.track || null}
+        anchorY={recentsMenuState?.anchorY ?? null}
+        context="recents"
+        contextQueue={filteredRecentTracks}
+        onClose={() => setRecentsMenuState(null)}
+        reduceMotion={Boolean(preferences.reduceMotion || preferences.reduceAnimation)}
+      />
+
+      <AllMoodsModal
+        open={allMoodsOpen}
+        categories={moodCategories}
+        onClose={() => setAllMoodsOpen(false)}
+        onSelectCategory={(cat) => {
+          triggerHaptic('selection');
+          navigateToCategory?.(cat);
+        }}
+      />
     </div>
   );
 };

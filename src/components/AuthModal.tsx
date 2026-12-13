@@ -5,6 +5,7 @@ import { useWaveChord } from '../context/WaveChordContext';
 import { prefersSystemReducedMotion } from '../lib/haptics';
 import { getYtmStatus, startYtmDeviceLogin } from '../services/ytmClient';
 import { AppIcon } from './AppIcon';
+import { useSelectedAppIcon } from '../lib/appIcons';
 
 const GoogleLogo: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
@@ -305,11 +306,17 @@ const GoogleSignInPanel: React.FC<GoogleSignInPanelProps> = ({ onSignedIn }) => 
 };
 
 export const YouTubeMusicSignInScreen: React.FC = () => {
+  const { preferences } = useWaveChord();
+  const selectedAppIcon = useSelectedAppIcon(preferences.appIcon);
   return (
     <div className="min-h-screen w-full wc-canvas-bg text-zinc-950 dark:text-white flex items-center justify-center px-5 py-10 select-none">
       <div className="relative w-full max-w-[400px] rounded-[30px] wc-glass-dialog wc-liquid-rim p-7 space-y-6 text-center">
-        <div className="mx-auto w-14 h-14 rounded-2xl wc-card-surface flex items-center justify-center">
-          <img src="/icon.svg" alt="WaveChord" className="w-9 h-9 rounded-xl" />
+        <div className="mx-auto w-14 h-14 rounded-2xl wc-card-surface flex items-center justify-center overflow-hidden">
+          <img
+            src={selectedAppIcon.img}
+            alt="WaveChord"
+            className="w-full h-full object-contain rounded-xl"
+          />
         </div>
 
         <div className="space-y-1.5">

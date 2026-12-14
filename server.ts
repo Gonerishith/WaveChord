@@ -97,7 +97,10 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 const isProduction = process.env.NODE_ENV === 'production';
 
-async function startServer() {
+let cachedApp: express.Application | null = null;
+
+export async function getApp(): Promise<express.Application> {
+  if (cachedApp) return cachedApp;
   const app = express();
   const httpServer = http.createServer(app);
   app.set('trust proxy', 1);
@@ -144,6 +147,11 @@ async function startServer() {
   });
 
   app.use('/api', apiLimiter);
+
+  // Health endpoint for deployment checks
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', timestamp: Date.now() });
+  });
 
   // Health & Provider Status (boolean config flags only — never exposes secret values)
   app.get('/api/providers/status', (_req, res) => {
@@ -2324,6 +2332,13 @@ async function startServer() {
     });
   }
 
+  cachedApp = app;
+  return app;
+}
+
+async function startServer() {
+  const app = await getApp();
+  const httpServer = http.createServer(app);
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`WaveChord server running on http://0.0.0.0:${PORT}`);
     // Pre-warm Explore categories catalog in background so Explore opens instantaneously
@@ -2331,7 +2346,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start WaveChord server:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start WaveChord server:', err);
+    process.exit(1);
+  });
+}

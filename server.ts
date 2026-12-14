@@ -5,7 +5,6 @@ import rateLimit from 'express-rate-limit';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { runWaveChordAiDiscovery } from './server/ai.ts';
 import { lookupMultiProviderLyrics } from './server/lyrics.ts';
 import { DEFAULT_LYRICS_PROVIDER_ORDER } from './src/lib/lyricsProviders.ts';
@@ -2314,6 +2313,7 @@ export async function getApp(): Promise<express.Application> {
       });
     });
 
+    const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {

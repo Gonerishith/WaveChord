@@ -130,45 +130,61 @@ export function createCredentialVault<T>(options: CredentialVaultOptions = {}): 
     return ephemeralKey;
   };
 
+  const memoryFallbackRecords = new Map<string, EncryptedSecretEnvelope>();
+  const isVercel = Boolean(process.env.VERCEL);
+
   const readDiskFile = (): VaultDiskFile => {
-    try {
-      if (!fs.existsSync(vaultFilePath)) {
-        return { version: 2, records: {} };
-      }
-      const raw = fs.readFileSync(vaultFilePath, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<VaultDiskFile>;
-      if (
-        !parsed ||
-        parsed.version !== 2 ||
-        !parsed.records ||
-        typeof parsed.records !== 'object' ||
-        Array.isArray(parsed.records)
-      ) {
-        return { version: 2, records: {} };
-      }
-      return {
-        version: 2,
-        records: parsed.records,
-      };
-    } catch {
-      return { version: 2, records: {} };
+    const records: Record<string, EncryptedSecretEnvelope> = {};
+    for (const [k, v] of memoryFallbackRecords.entries()) {
+      records[k] = v;
     }
+    if (isVercel) {
+      return { version: 2, records };
+    }
+    try {
+      if (fs.existsSync(vaultFilePath)) {
+        const raw = fs.readFileSync(vaultFilePath, 'utf8');
+        const parsed = JSON.parse(raw) as Partial<VaultDiskFile>;
+        if (
+          parsed &&
+          parsed.version === 2 &&
+          parsed.records &&
+          typeof parsed.records === 'object' &&
+          !Array.isArray(parsed.records)
+        ) {
+          for (const [k, v] of Object.entries(parsed.records)) {
+            if (v) records[k] = v;
+          }
+        }
+      }
+    } catch {
+      // Ignore disk read error
+    }
+    return { version: 2, records };
   };
 
   const writeDiskFile = (disk: VaultDiskFile): void => {
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    for (const [k, v] of Object.entries(disk.records)) {
+      if (v) memoryFallbackRecords.set(k, v);
     }
-    const tempFile = `${vaultFilePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(disk, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(tempFile, vaultFilePath);
+    if (isVercel) return;
     try {
-      fs.chmodSync(vaultFilePath, 0o600);
-    } catch {
-      // Ignore chmod error on unsupported filesystems
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+      }
+      const tempFile = `${vaultFilePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+      fs.writeFileSync(tempFile, JSON.stringify(disk, null, 2), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      fs.renameSync(tempFile, vaultFilePath);
+      try {
+        fs.chmodSync(vaultFilePath, 0o600);
+      } catch {
+        // Ignore chmod error
+      }
+    } catch (err) {
+      // Fall back silently on read-only filesystems
     }
   };
 

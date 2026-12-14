@@ -11,7 +11,10 @@ import type {
   YouTubeMusicPlaylistDetail,
   YouTubeMusicProfile,
 } from '../src/types/music.ts';
+import type { Request } from 'express';
 import { apiCache } from './cache.ts';
+import { decryptSecretPayload, encryptSecretPayload, deriveAes256Key } from './netSecurity.ts';
+import { parseCookieValue } from './spotify.ts';
 import {
   assertValidAccountUid,
   createCredentialVault,
@@ -194,13 +197,55 @@ export function validateContinuationToken(raw?: unknown): string | null {
   return trimmed;
 }
 
-function readSavedRecordForOwner(ownerKey: string): PersistedServerYtmRecord | null {
+export function readSessionRecordFromCookie(req: Request, ownerKey: string): PersistedServerYtmRecord | null {
   if (!isValidAccountUid(ownerKey)) return null;
-  const record = ytmCredentialVault.readRecord(ownerKey);
-  if (!record?.credentials?.access_token && !record?.credentials?.refresh_token) {
+  const cookieName = `wc_innertube_session_${ownerKey}`;
+  const rawCookie = parseCookieValue(req, cookieName) || parseCookieValue(req, 'wc_innertube_session');
+  if (!rawCookie) return null;
+  try {
+    const secret =
+      process.env.WAVECHORD_CREDENTIALS_ENCRYPTION_KEY?.trim() ||
+      process.env.YTM_CREDENTIALS_SECRET?.trim();
+    if (!secret || secret.length < 16) return null;
+    const key = deriveAes256Key(secret, 'wavechord-vault-v1');
+    const envelope = JSON.parse(rawCookie);
+    const decryptedJson = decryptSecretPayload(envelope, key, `wavechord:ytm-vault:v2:${ownerKey}`);
+    const record = JSON.parse(decryptedJson) as PersistedServerYtmRecord;
+    if (record?.credentials?.access_token || record?.credentials?.refresh_token) {
+      return record;
+    }
+  } catch {
+    // Decryption failed or invalid signature
+  }
+  return null;
+}
+
+export function encryptSessionRecordToCookieValue(ownerKey: string, record: PersistedServerYtmRecord): string | null {
+  try {
+    const secret =
+      process.env.WAVECHORD_CREDENTIALS_ENCRYPTION_KEY?.trim() ||
+      process.env.YTM_CREDENTIALS_SECRET?.trim();
+    if (!secret || secret.length < 16) return null;
+    const key = deriveAes256Key(secret, 'wavechord-vault-v1');
+    const serialized = JSON.stringify(record);
+    const envelope = encryptSecretPayload(serialized, key, `wavechord:ytm-vault:v2:${ownerKey}`);
+    return JSON.stringify(envelope);
+  } catch {
     return null;
   }
-  return record;
+}
+
+function readSavedRecordForOwner(ownerKey: string, req?: Request): PersistedServerYtmRecord | null {
+  if (!isValidAccountUid(ownerKey)) return null;
+  const record = ytmCredentialVault.readRecord(ownerKey);
+  if (record?.credentials?.access_token || record?.credentials?.refresh_token) {
+    return record;
+  }
+  if (req) {
+    const cookieRecord = readSessionRecordFromCookie(req, ownerKey);
+    if (cookieRecord) return cookieRecord;
+  }
+  return null;
 }
 
 function saveRecordForOwner(ownerKey: string, record: PersistedServerYtmRecord): void {

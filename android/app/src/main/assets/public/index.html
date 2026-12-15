@@ -10,6 +10,8 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#000000" />
+    <link rel="icon" type="image/png" href="/app-icons/icon-01-crimson-classic.png" />
+    <link rel="apple-touch-icon" href="/app-icons/icon-01-crimson-classic.png" />
     <script>
       (function () {
         try {
@@ -26,9 +28,30 @@
           var meta = document.querySelector('meta[name="theme-color"]');
           if (meta) meta.setAttribute('content', isDark ? '#000000' : '#ffffff');
           var accent = localStorage.getItem('wc_accent');
-          if (accent) root.setAttribute('data-accent', accent);
+          var validAccent = (accent === 'amber' || accent === 'crimson' || accent === 'cobalt' || accent === 'emerald' || accent === 'violet') ? accent : 'amber';
+          root.setAttribute('data-accent', validAccent);
           var glass = localStorage.getItem('wc_glass');
           root.setAttribute('data-glass', (glass === 'subtle' || glass === 'balanced' || glass === 'rich') ? glass : 'rich');
+          var iconMap = {
+            'crimson-classic': '/app-icons/icon-01-crimson-classic.png',
+            'crimson-glow': '/app-icons/icon-02-crimson-glow.png',
+            'silver-classic': '/app-icons/icon-03-silver-classic.png',
+            'frosted-glass': '/app-icons/icon-04-frosted-glass.png',
+            'obsidian-pink': '/app-icons/icon-05-obsidian-pink.png',
+            'obsidian-glow': '/app-icons/icon-06-obsidian-glow.png',
+            'ruby-glass': '/app-icons/icon-07-ruby-glass.png',
+            'matte-graphite': '/app-icons/icon-08-matte-graphite.png',
+            'liquid-onyx': '/app-icons/icon-09-liquid-onyx.png',
+            'glossy-rose': '/app-icons/icon-10-glossy-rose.png',
+            'pure-white': '/app-icons/icon-11-pure-white.png',
+            'pearl-satin': '/app-icons/icon-12-pearl-satin.png'
+          };
+          var savedIconId = localStorage.getItem('wavechord_selected_app_icon_v2');
+          var iconHref = (savedIconId && iconMap[savedIconId]) || iconMap['crimson-classic'];
+          var iconLinks = document.querySelectorAll("link[rel*='icon'], link[rel='apple-touch-icon']");
+          for (var i = 0; i < iconLinks.length; i++) {
+            iconLinks[i].setAttribute('href', iconHref);
+          }
         } catch (e) {}
       })();
     </script>
@@ -36,13 +59,11 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="WaveChord" />
-    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
-    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Sacramento&display=swap" rel="stylesheet" />
-    <script type="module" crossorigin src="/assets/index-BDvSJvBh.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-6fKYjwX-.css">
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..600&family=Figtree:wght@500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=Sacramento&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="/assets/index-DDu6zaza.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-D32XSlGc.css">
   <link rel="manifest" href="/manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="/registerSW.js"></script></head>
   <body class="bg-[var(--wc-bg)] text-[var(--wc-text)] antialiased selection:bg-rose-500/30 selection:text-rose-900 dark:selection:text-rose-100">
     <div id="root"></div>

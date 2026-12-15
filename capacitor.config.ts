@@ -44,7 +44,7 @@ const config: WaveChordCapacitorConfig = {
   android: {
     allowMixedContent: false,
     captureInput: true,
-    webContentsDebuggingEnabled: true,
+    webContentsDebuggingEnabled: false,
     backgroundColor: '#050507',
   },
   plugins: {

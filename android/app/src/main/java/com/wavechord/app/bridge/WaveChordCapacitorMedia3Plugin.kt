@@ -53,8 +53,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -88,7 +90,7 @@ interface WaveChordMedia3EntryPoint {
 )
 class WaveChordMedia3Plugin : Plugin() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var bridgeCore: WaveChordCapacitorMedia3Bridge? = null
     private var routeUnsubscribe: (() -> Unit)? = null
 
@@ -101,6 +103,9 @@ class WaveChordMedia3Plugin : Plugin() {
 
     override fun load() {
         super.load()
+        if (!scope.isActive) {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        }
         bridgeCore = WaveChordCapacitorMedia3Bridge(context) { eventName, payload ->
             notifyListeners(eventName, JSObject.fromJSONObject(payload))
         }
@@ -114,6 +119,7 @@ class WaveChordMedia3Plugin : Plugin() {
         routeUnsubscribe = null
         bridgeCore?.release()
         bridgeCore = null
+        scope.cancel()
         super.handleOnDestroy()
     }
 
@@ -501,7 +507,7 @@ class WaveChordMedia3Plugin : Plugin() {
 
     @PluginMethod
     fun getStorageCacheStats(call: PluginCall) {
-        pluginScope.launch {
+        scope.launch {
             val stats = MediaCacheManager.getStats(context)
             call.resolve(
                 JSObject().apply {
@@ -518,7 +524,7 @@ class WaveChordMedia3Plugin : Plugin() {
 
     @PluginMethod
     fun getCachedSongs(call: PluginCall) {
-        pluginScope.launch {
+        scope.launch {
             val items = MediaCacheManager.listCachedSongs(context)
             val arr = JSArray()
             items.forEach { (entry, file) ->
@@ -550,7 +556,7 @@ class WaveChordMedia3Plugin : Plugin() {
     fun setSongCacheLimit(call: PluginCall) {
         val limitBytes = call.getDouble("limitBytes")?.toLong()
             ?: MediaCacheManager.DEFAULT_SONG_CACHE_LIMIT_BYTES
-        pluginScope.launch {
+        scope.launch {
             val res = MediaCacheManager.setSongCacheLimit(context, limitBytes)
             val errArr = JSArray()
             res.errors.forEach { errArr.put(it) }
@@ -568,7 +574,7 @@ class WaveChordMedia3Plugin : Plugin() {
     @PluginMethod
     fun setShowCachedSongsFolder(call: PluginCall) {
         val enabled = call.getBoolean("enabled") ?: false
-        pluginScope.launch {
+        scope.launch {
             MediaCacheManager.setShowCachedSongsFolder(context, enabled)
             call.resolve(JSObject().put("saved", true))
         }
@@ -576,7 +582,7 @@ class WaveChordMedia3Plugin : Plugin() {
 
     @PluginMethod
     fun clearSongCache(call: PluginCall) {
-        pluginScope.launch {
+        scope.launch {
             val res = MediaCacheManager.clearSongCache(context)
             val errArr = JSArray()
             res.errors.forEach { errArr.put(it) }
@@ -594,7 +600,7 @@ class WaveChordMedia3Plugin : Plugin() {
 
     @PluginMethod
     fun clearImageCache(call: PluginCall) {
-        pluginScope.launch {
+        scope.launch {
             val res = MediaCacheManager.clearImageCache(context)
             val errArr = JSArray()
             res.errors.forEach { errArr.put(it) }
@@ -613,7 +619,7 @@ class WaveChordMedia3Plugin : Plugin() {
     @PluginMethod
     fun removeCachedSong(call: PluginCall) {
         val trackId = call.getString("trackId") ?: ""
-        pluginScope.launch {
+        scope.launch {
             val (removed, freedBytes) = MediaCacheManager.removeCachedSong(context, trackId)
             call.resolve(
                 JSObject().apply {
@@ -1059,6 +1065,7 @@ class WaveChordCapacitorMedia3Bridge(
 
     fun release() {
         positionTickerJob?.cancel()
+        bridgeScope.cancel()
         mainHandler.post {
             controllerFuture?.let { MediaController.releaseFuture(it) }
             controllerFuture = null

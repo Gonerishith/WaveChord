@@ -1,8 +1,8 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
@@ -22,12 +22,12 @@ fun appBuildConfig(key: String, default: String = ""): String {
 
 android {
     namespace = "com.wavechord.app"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.wavechord.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0.0"
 
@@ -38,6 +38,10 @@ android {
         buildConfigField("String", "SPOTIFY_CLIENT_ID", appBuildConfig("WAVECHORD_SPOTIFY_CLIENT_ID"))
         buildConfigField("String", "YOUTUBE_API_KEY", appBuildConfig("WAVECHORD_YOUTUBE_API_KEY"))
         buildConfigField("String", "JAMENDO_CLIENT_ID", appBuildConfig("WAVECHORD_JAMENDO_CLIENT_ID"))
+    }
+
+    androidResources {
+        ignoreAssetsPattern = "!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~"
     }
 
     buildTypes {
@@ -60,10 +64,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_21
     }
 
-    kotlinOptions {
-        jvmTarget = "21"
-    }
-
     buildFeatures {
         compose = true
         buildConfig = true
@@ -73,6 +73,12 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_21)
     }
 }
 
@@ -130,4 +136,13 @@ dependencies {
     implementation(libs.coil.network.okhttp)
 
     testImplementation(libs.junit)
+}
+
+val capacitorBuildFile = file("capacitor.build.gradle")
+if (capacitorBuildFile.exists()) {
+    apply(from = capacitorBuildFile)
+} else if (findProject(":capacitor-preferences") != null) {
+    dependencies {
+        implementation(project(":capacitor-preferences"))
+    }
 }

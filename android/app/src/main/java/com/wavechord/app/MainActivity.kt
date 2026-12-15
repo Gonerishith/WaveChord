@@ -2,6 +2,7 @@ package com.wavechord.app
 
 import android.content.Intent
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import com.getcapacitor.BridgeActivity
 import com.wavechord.app.bridge.WaveChordAppIconPlugin
@@ -23,6 +24,7 @@ class MainActivity : BridgeActivity() {
         registerPlugin(WaveChordReplayPlugin::class.java)
         registerPlugin(WaveChordAppIconPlugin::class.java)
         super.onCreate(savedInstanceState)
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         handleOAuthIntent(intent)
     }
 

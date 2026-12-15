@@ -135,6 +135,15 @@ class WaveChordAudioEngine {
     if (typeof Audio !== 'undefined') {
       this.attachEvents(this.primaryAudio);
     }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          if (this.audioCtx && this.audioCtx.state === 'suspended') {
+            this.audioCtx.resume().catch(() => {});
+          }
+        }
+      });
+    }
   }
 
   private createAudioElement(withCors: boolean): HTMLAudioElement {
@@ -154,6 +163,9 @@ class WaveChordAudioEngine {
     if (withCors) {
       el.crossOrigin = 'anonymous';
     }
+    el.setAttribute('playsinline', 'true');
+    el.setAttribute('webkit-playsinline', 'true');
+    el.setAttribute('x-webkit-airplay', 'allow');
     return el;
   }
 

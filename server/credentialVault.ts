@@ -25,6 +25,13 @@ const RESERVED_OWNER_KEYS = new Set([
   'ytm_user',
 ]);
 const VALID_UID_REGEX = /^[a-zA-Z0-9_-]{4,128}$/;
+/**
+ * Namespaced owner key for non-primary Firebase projects.
+ * Uses '.' separators which are intentionally outside VALID_UID_REGEX, making collisions with
+ * legacy raw UID keys impossible (legacy keys can never contain '.').
+ */
+const VALID_NAMESPACED_OWNER_KEY_REGEX =
+  /^wcpk\.v1\.[a-zA-Z0-9_-]{1,128}\.[a-zA-Z0-9_-]{4,128}$/;
 
 interface VaultDiskFile {
   version: 2;
@@ -46,18 +53,41 @@ export interface CredentialVault<T> {
   getVaultFilePath: () => string;
 }
 
+function isLegacyRawUid(uid: string): boolean {
+  return VALID_UID_REGEX.test(uid) && !RESERVED_OWNER_KEYS.has(uid.toLowerCase());
+}
+
+function isNamespacedOwnerKey(uid: string): boolean {
+  if (!VALID_NAMESPACED_OWNER_KEY_REGEX.test(uid)) return false;
+  const parts = uid.split('.');
+  // wcpk . v1 . <projectId> . <uid>
+  if (parts.length !== 4) return false;
+  const projectId = parts[2];
+  const rawUid = parts[3];
+  if (!projectId || !rawUid) return false;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(projectId)) return false;
+  if (!isLegacyRawUid(rawUid)) return false;
+  // Project IDs are expected to be Firebase project IDs; keep conservative charset.
+  if (!/^[a-z0-9][a-z0-9-]{3,127}$/i.test(projectId)) return false;
+  return true;
+}
+
+export function isValidOwnerKey(rawUid: unknown): rawUid is string {
+  if (typeof rawUid !== 'string') return false;
+  const uid = rawUid.trim();
+  return isLegacyRawUid(uid) || isNamespacedOwnerKey(uid);
+}
+
 export function assertValidAccountUid(rawUid: unknown): string {
   const uid = typeof rawUid === 'string' ? rawUid.trim() : '';
-  if (!uid || !VALID_UID_REGEX.test(uid) || RESERVED_OWNER_KEYS.has(uid.toLowerCase())) {
+  if (!isValidOwnerKey(uid)) {
     throw new Error('Invalid or unauthorized account UID.');
   }
   return uid;
 }
 
 export function isValidAccountUid(rawUid: unknown): rawUid is string {
-  if (typeof rawUid !== 'string') return false;
-  const uid = rawUid.trim();
-  return Boolean(uid && VALID_UID_REGEX.test(uid) && !RESERVED_OWNER_KEYS.has(uid.toLowerCase()));
+  return isValidOwnerKey(rawUid);
 }
 
 function buildRecordAad(uid: string): string {

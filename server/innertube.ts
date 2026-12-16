@@ -4231,6 +4231,15 @@ function isInnertubeSessionFailure(err: unknown): boolean {
 
 const ytStreamInflight = new Map<string, Promise<ResolvedServerYtmStream>>();
 
+export function invalidateInnertubeStreamUrlCache(videoId: string, ownerKey?: string | null): void {
+  const cleanId = String(videoId || '').trim().replace(/^ytm_/, '');
+  if (!cleanId) return;
+  const verifiedUid = isValidAccountUid(ownerKey) ? ownerKey.trim() : null;
+  const cacheScope = verifiedUid || 'public';
+  const cacheKey = `ytjs:stream_url:v3:${cacheScope}:${cleanId}`;
+  apiCache.delete(cacheKey);
+}
+
 export async function resolveInnertubeAudioStream(
   videoId: string,
   ownerKey?: string | null

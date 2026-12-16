@@ -1747,10 +1747,11 @@ class CustomAddonAudioSource implements AudioSource {
           qualityScore: computeQualityScore(audioInfo, options.preferredQuality),
         },
       };
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       return {
         status: 'unavailable',
-        message: 'Addon server unreachable',
+        message: `Addon server unreachable: ${msg.slice(0,120)}`,
         latencyMs: Date.now() - start,
       };
     }
@@ -2138,6 +2139,21 @@ function buildSmbGatewayPayload(config: SmbSourceConfig) {
     password: config.password || undefined,
   };
 }
+
+export const __resolveTestables = {
+  hashResolveKey,
+  isCacheableResolvePayload,
+  _clearResolveCacheForTests() {
+    resolveResultCache.clear();
+    resolveInflight.clear();
+  },
+  _resolveCacheSize() {
+    return resolveResultCache.size;
+  },
+  _resolveInflightSize() {
+    return resolveInflight.size;
+  },
+};
 
 export async function testSmbGatewayConnection(config: SmbSourceConfig): Promise<{
   ok: boolean;
@@ -2741,9 +2757,116 @@ async function enrichTargetWithCatalog(title: string, artist: string): Promise<{
   return null;
 }
 
+const RESOLVE_CACHE_TTL_MS = 90_000;
+const RESOLVE_CACHE_MAX = 300;
+const RESOLVE_NEGATIVE_TTL_MS = 20_000;
+const SOURCE_TIMEOUT_MS_DEFAULT = 7000;
+const SOURCE_TIMEOUT_MS_YT = 6500;
+const resolveResultCache = new Map<string, { at: number; payload: ResolvedPlaybackPayload; negative: boolean }>();
+const resolveInflight = new Map<string, Promise<ResolvedPlaybackPayload>>();
+
+function stableJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return '{' + keys.map((k) => JSON.stringify(k) + ':' + stableJson(obj[k])).join(',') + '}';
+}
+
+function hasPrivateSourceConfig(req: MultiSourceResolveRequest): boolean {
+  if ((req.customAddons || []).length > 0) return true;
+  if ((req.webdavSources || []).length > 0) return true;
+  if ((req.smbSources || []).length > 0) return true;
+  const cfgs = req.sourceConfigs || {};
+  for (const v of Object.values(cfgs)) {
+    if (v && typeof v === 'object' && Object.keys(v as any).length > 0) return true;
+  }
+  return false;
+}
+
+function hashResolveKey(req: MultiSourceResolveRequest): string {
+  // Only used for public/builtin-only requests. Never includes secrets.
+  const keyObj = {
+    v: 2,
+    title: req.title?.trim().toLowerCase(),
+    artist: req.artist?.trim().toLowerCase(),
+    album: req.album?.trim().toLowerCase() || '',
+    duration: req.duration || 0,
+    releaseYear: req.releaseYear || '',
+    isrc: req.isrc || '',
+    language: req.language || '',
+    videoId: req.videoId || '',
+    mode: req.mode || 'playback',
+    preferredQuality: req.preferredQuality || 'high',
+    trackLengthToleranceSec: req.trackLengthToleranceSec ?? 5,
+    sourceOrder: (req.sourceOrder || []).filter((id) => ['saavn','audius','jamendo','youtube_music'].includes(String(id))),
+    disabledSources: (req.disabledSources || []).filter((id) => ['saavn','audius','jamendo','youtube_music'].includes(String(id))),
+    excludeSourceIds: (req.excludeSourceIds || []).filter((id) => ['saavn','audius','jamendo','youtube_music'].includes(String(id))),
+  };
+  return stableJson(keyObj);
+}
+
+function pruneResolveCache(now: number) {
+  if (resolveResultCache.size <= RESOLVE_CACHE_MAX) return;
+  for (const [k, v] of resolveResultCache) {
+    if (now - v.at > (v.negative ? RESOLVE_NEGATIVE_TTL_MS : RESOLVE_CACHE_TTL_MS)) resolveResultCache.delete(k);
+  }
+  while (resolveResultCache.size > RESOLVE_CACHE_MAX) {
+    const first = resolveResultCache.keys().next().value;
+    if (!first) break;
+    resolveResultCache.delete(first);
+  }
+}
+
+function isCacheableResolvePayload(payload: ResolvedPlaybackPayload, _req?: MultiSourceResolveRequest): boolean {
+  if (!payload.resolved) {
+    const reason = String(payload.reason || '').toLowerCase();
+    if (reason.includes('temporarily unavailable') || reason.includes('timeout') || reason.includes('network') || reason.includes('auth') || reason.includes('credential')) return false;
+    // definitive no-match/unavailable only
+    return true;
+  }
+  // Never cache direct/expiring stream URLs from full-audio providers.
+  // Allow only YouTube official-video metadata results (videoId-based, no signed stream URL in payload).
+  if (payload.sourceType === 'official-video' && payload.sourceId === 'youtube_music') return true;
+  return false;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => T): Promise<T> {
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((resolve) => { timer = setTimeout(() => resolve(onTimeout()), ms); }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function resolvePlaybackAcrossSources(
   req: MultiSourceResolveRequest
 ): Promise<ResolvedPlaybackPayload> {
+  const totalStart = Date.now();
+  const privateRequest = hasPrivateSourceConfig(req);
+  const cacheKey = privateRequest ? '' : hashResolveKey(req);
+  const now0 = Date.now();
+  if (!privateRequest) {
+    pruneResolveCache(now0);
+    const cached = resolveResultCache.get(cacheKey);
+    if (cached && (now0 - cached.at) <= (cached.negative ? RESOLVE_NEGATIVE_TTL_MS : RESOLVE_CACHE_TTL_MS)) {
+      console.log('[PlaybackTiming] resolve cache hit', { ageMs: now0 - cached.at, negative: cached.negative, totalMs: Date.now() - totalStart });
+      return cached.payload;
+    }
+    const inflight = resolveInflight.get(cacheKey);
+    if (inflight) {
+      console.log('[PlaybackTiming] resolve dedupe hit', { totalMs: Date.now() - totalStart });
+      return inflight;
+    }
+  } else {
+    console.log('[PlaybackTiming] resolve cache bypass', { reason: 'private-or-account-scoped-request' });
+  }
+
+  const run = async (): Promise<ResolvedPlaybackPayload> => {
   const title = req.title.trim();
   const artist = req.artist.trim();
   if (!title || !artist) {
@@ -2772,8 +2895,12 @@ export async function resolvePlaybackAcrossSources(
 
   const isYoutubeFallback = req.mode === 'youtube-fallback';
   const targetVersionInfo = analyzeTrackRecordingVersion(title, artist, req.album);
-  if (!isYoutubeFallback && (!target.duration || target.duration <= 35)) {
-    const cat = await enrichTargetWithCatalog(title, artist).catch(() => null);
+  const hasTrustedDuration = !!(target.duration && target.duration > 35);
+  const hasTrustedIdentity = !!(target.isrc || (target.album && hasTrustedDuration));
+  if (!isYoutubeFallback && !hasTrustedDuration && !hasTrustedIdentity) {
+    const enrichStart = Date.now();
+    const cat = await withTimeout(enrichTargetWithCatalog(title, artist).catch(() => null), 1800, () => null);
+    console.log('[PlaybackTiming] catalog enrichment', { ms: Date.now() - enrichStart, hit: !!cat?.duration });
     if (cat?.duration) {
       target = {
         ...target,
@@ -2782,7 +2909,9 @@ export async function resolvePlaybackAcrossSources(
         releaseYear: target.releaseYear || cat.releaseYear,
       };
     } else if (targetVersionInfo.isOriginalStudio) {
-      const mb = await verifyRecordingWithMusicBrainz(title, artist).catch(() => null);
+      const mbStart = Date.now();
+      const mb = await withTimeout(verifyRecordingWithMusicBrainz(title, artist).catch(() => null), 1800, () => null);
+      console.log('[PlaybackTiming] musicbrainz enrichment', { ms: Date.now() - mbStart, hit: !!mb?.duration });
       if (mb?.duration) {
         target = {
           ...target,
@@ -2793,6 +2922,8 @@ export async function resolvePlaybackAcrossSources(
         };
       }
     }
+  } else {
+    console.log('[PlaybackTiming] catalog enrichment skipped', { hasTrustedDuration, hasTrustedIdentity, isYoutubeFallback });
   }
 
   const customSources = (req.customAddons || [])
@@ -2822,7 +2953,8 @@ export async function resolvePlaybackAcrossSources(
   const orderedIds = buildOrderedSourceIds(allBackendIds, req.sourceOrder).filter(
     (id) =>
       backendMap.has(id) &&
-      (isYoutubeFallback ? id !== 'youtube_music' && !disabledSet.has(id) : id === 'youtube_music' || !disabledSet.has(id))
+      !disabledSet.has(id) &&
+      (!isYoutubeFallback || id !== 'youtube_music')
   );
 
   const rawTol = Number(req.trackLengthToleranceSec);
@@ -2832,19 +2964,54 @@ export async function resolvePlaybackAcrossSources(
       ? Math.round(rawTol)
       : 5;
 
-  // Resolve in parallel across enabled sources
-  const results = await Promise.all(
-    orderedIds.map(async (id, priorityIndex) => {
-      const source = backendMap.get(id)!;
-      const res = await source.resolveTrack(target, {
+  // Resolve with bounded per-source timeouts. Do not let a slow low-priority source block an eligible result.
+  const perSource = orderedIds.map((id, priorityIndex) => {
+    const source = backendMap.get(id)!;
+    const timeoutMs = id === 'youtube_music' ? SOURCE_TIMEOUT_MS_YT : SOURCE_TIMEOUT_MS_DEFAULT;
+    const started = Date.now();
+    const p = withTimeout(
+      source.resolveTrack(target, {
         preferredQuality,
         sourceConfig: req.sourceConfigs?.[id],
         maxDurationToleranceSec,
         strictFallback: isYoutubeFallback,
-      });
-      return { source, priorityIndex, res };
-    })
-  );
+      }).catch((err) => ({
+        status: 'unavailable' as const,
+        message: err instanceof Error ? err.message.slice(0, 160) : 'Source failed',
+        latencyMs: Date.now() - started,
+      })),
+      timeoutMs,
+      () => ({ status: 'timeout' as const, message: `Timed out after ${timeoutMs}ms`, latencyMs: Date.now() - started } as AudioSourceResolveResult)
+    ).then((res) => ({ source, priorityIndex, res }));
+    return { source, priorityIndex, p, timeoutMs };
+  });
+
+  // Stage: wait for non-youtube sources first (bounded by their own timeouts), then youtube if needed.
+  const ytEntries = perSource.filter((x) => x.source.id === 'youtube_music');
+  const otherEntries = perSource.filter((x) => x.source.id !== 'youtube_music');
+  const results: Array<{ source: AudioSource; priorityIndex: number; res: AudioSourceResolveResult }> = [];
+
+  // Collect others in priority order but allow early exit when top-priority acceptable full-audio found.
+  // We still launch all requests (above) so we don't lose in-flight work; we just don't wait unnecessarily.
+  const otherPromises = otherEntries.map((e) => e.p.then((r) => ({ kind: 'other' as const, r })));
+  // Simple bounded gather: await all others (they already have timeouts). This avoids wrong-priority picks.
+  const otherResults = await Promise.all(otherPromises.map((p) => p.then((x) => x.r)));
+  results.push(...otherResults);
+
+  const hasAcceptedNonYt = results.some((r) => r.res.candidate && r.source.type !== 'official-video' && r.res.candidate.provider !== 'youtube');
+  if (!(hasAcceptedNonYt && !isYoutubeFallback && req.mode !== 'youtube-fallback')) {
+    // Need YT (either no acceptable audio candidate, or explicit/strict youtube fallback context)
+    const ytResults = await Promise.all(ytEntries.map((e) => e.p));
+    results.push(...ytResults);
+  } else if (ytEntries.length > 0) {
+    // Don't block response on YT; attach it only if it already settled quickly.
+    const ytRace = await Promise.race([
+      Promise.all(ytEntries.map((e) => e.p)),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 250)),
+    ]);
+    if (ytRace) results.push(...ytRace);
+    else console.log('[PlaybackTiming] skipping slow youtube_music after eligible audio candidate', { waitedMs: Date.now() - totalStart });
+  }
 
   const attempts: SourceResolutionAttempt[] = results.map(({ source, res }) => ({
     sourceId: source.id,
@@ -2857,6 +3024,7 @@ export async function resolvePlaybackAcrossSources(
     bitrateKbps: res.candidate?.audioInfo.bitrateKbps,
     isLossless: res.candidate?.audioInfo.isLossless,
   }));
+  console.log('[PlaybackTiming] resolve sources', { totalMs: Date.now() - totalStart, attempts: attempts.map(a=>({id:a.sourceId,status:a.status,latencyMs:a.latencyMs})) });
 
   const validCandidates = results
     .filter((r) => Boolean(r.res.candidate))
@@ -3189,4 +3357,44 @@ export async function resolvePlaybackAcrossSources(
     officialVideoCandidate: null,
     reason: 'No enabled audio source has a verified recording for this track.',
   };
+  }; // end run
+
+  if (privateRequest) {
+    const payload = await run();
+    const totalMs = Date.now() - totalStart;
+    console.log('[PlaybackTiming] resolve total', {
+      totalMs,
+      resolved: payload.resolved,
+      sourceId: payload.sourceId || null,
+      sourceType: payload.sourceType,
+      cached: false,
+      cacheStored: false,
+      cacheBypassed: 'private-or-account-scoped-request',
+      attempts: (payload.attempts || []).map((a) => ({ id: a.sourceId, status: a.status, ms: a.latencyMs })),
+    });
+    return payload;
+  }
+
+  resolveInflight.set(cacheKey, run());
+  try {
+    const payload = await resolveInflight.get(cacheKey)!;
+    const totalMs = Date.now() - totalStart;
+    const cacheable = isCacheableResolvePayload(payload, req);
+    if (cacheable) {
+      pruneResolveCache(Date.now());
+      resolveResultCache.set(cacheKey, { at: Date.now(), payload, negative: !payload.resolved });
+    }
+    console.log('[PlaybackTiming] resolve total', {
+      totalMs,
+      resolved: payload.resolved,
+      sourceId: payload.sourceId || null,
+      sourceType: payload.sourceType,
+      cached: false,
+      cacheStored: cacheable,
+      attempts: (payload.attempts || []).map((a) => ({ id: a.sourceId, status: a.status, ms: a.latencyMs })),
+    });
+    return payload;
+  } finally {
+    resolveInflight.delete(cacheKey);
+  }
 }

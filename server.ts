@@ -81,6 +81,7 @@ import {
   initInnertubeAuthOnBoot,
   logoutInnertube,
   resolveInnertubeAudioStream,
+  invalidateInnertubeStreamUrlCache,
   searchInnertubeSongs,
   selectInnertubeProfile,
   startInnertubeDeviceLogin,
@@ -929,13 +930,13 @@ export async function getApp(): Promise<express.Application> {
         upstreamHeaders.Range = forwardedRange;
       }
 
-      const upstream = await fetch(targetUrl, {
+      let upstream = await fetch(targetUrl, {
         method: 'GET',
         headers: upstreamHeaders,
         signal: upstreamAbort.signal,
       });
 
-      const upstreamHeadersMs = Number((performance.now() - streamStartMs).toFixed(2));
+      let upstreamHeadersMs = Number((performance.now() - streamStartMs).toFixed(2));
 
       if (upstream.status === 416) {
         const upstreamContentRange = upstream.headers.get('content-range');
@@ -944,6 +945,18 @@ export async function getApp(): Promise<express.Application> {
         if (upstreamContentRange) res.setHeader('Content-Range', upstreamContentRange);
         res.end();
         return;
+      }
+
+      // Expired/forbidden upstream URL: invalidate cached public URL and retry once.
+      if (!upstream.ok && upstream.status !== 206 && !ticket && (upstream.status === 401 || upstream.status === 403 || upstream.status === 410)) {
+        invalidateInnertubeStreamUrlCache(cleanId, null);
+        const retried = await resolveInnertubeAudioStream(cleanId, null);
+        if (retried.ok && retried.url) {
+          console.log('[PlaybackTiming] YT stream URL expired, retried resolve', { videoId: cleanId, upstreamStatus: upstream.status });
+          targetUrl = retried.url;
+          upstream = await fetch(targetUrl, { method: 'GET', headers: upstreamHeaders, signal: upstreamAbort.signal });
+          upstreamHeadersMs = Number((performance.now() - streamStartMs).toFixed(2));
+        }
       }
 
       if (!upstream.ok && upstream.status !== 206) {

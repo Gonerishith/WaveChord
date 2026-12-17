@@ -414,6 +414,57 @@ export async function getApp(): Promise<express.Application> {
     res.setHeader('Set-Cookie', cookieParts.join('; '));
   };
 
+  const allowedCorsOrigins = new Set<string>([
+    'https://localhost',
+    'http://localhost',
+    'capacitor://localhost',
+  ]);
+  const configuredPublicOrigin = (() => {
+    try {
+      const raw = process.env.PUBLIC_APP_URL || process.env.APP_URL || '';
+      return raw ? new URL(raw).origin : null;
+    } catch {
+      return null;
+    }
+  })();
+  if (configuredPublicOrigin) allowedCorsOrigins.add(configuredPublicOrigin);
+
+  const applyApiCors: express.RequestHandler = (req, res, next) => {
+    const origin = req.get('origin');
+    if (!origin) {
+      next();
+      return;
+    }
+    let allowed = false;
+    try {
+      const parsed = new URL(origin);
+      const expectedHost = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+      const isSameHost = Boolean(expectedHost) && parsed.host.toLowerCase() === expectedHost;
+      const isLocalDev =
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+      allowed = isSameHost || isLocalDev || allowedCorsOrigins.has(parsed.origin);
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
+      next();
+      return;
+    }
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Content-Type, Authorization, X-Spotify-Session, X-WaveChord-Client'
+    );
+    res.setHeader('Access-Control-Max-Age', '86400');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  };
+
   const verifySameOriginMutation: express.RequestHandler = (req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
       next();
@@ -439,6 +490,7 @@ export async function getApp(): Promise<express.Application> {
     next();
   };
 
+  app.use('/api', applyApiCors);
   app.use('/api/spotify', verifySameOriginMutation);
   app.use('/api/integrations', verifySameOriginMutation);
   app.use('/api/ytm', verifySameOriginMutation);

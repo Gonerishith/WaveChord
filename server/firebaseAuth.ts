@@ -324,7 +324,7 @@ export const optionalFirebaseAuth: RequestHandler = defaultMiddlewares.optionalF
 /**
  * Returns the verified storage-safe owner key attached by auth middleware.
  * For the primary website Firebase project this is the raw UID (preserving existing users).
- * For additional explicitly trusted projects it is namespaced (`projectId__uid`) to prevent
+ * For additional explicitly trusted projects it is namespaced (`wcpk.v1.<projectId>.<uid>`) to prevent
  * cross-project UID collisions.
  * Never reads client-supplied headers (`x-wc-account`), query params, or fallback `'default'`.
  */

@@ -4229,6 +4229,17 @@ function isInnertubeSessionFailure(err: unknown): boolean {
   );
 }
 
+const ytStreamInflight = new Map<string, Promise<ResolvedServerYtmStream>>();
+
+export function invalidateInnertubeStreamUrlCache(videoId: string, ownerKey?: string | null): void {
+  const cleanId = String(videoId || '').trim().replace(/^ytm_/, '');
+  if (!cleanId) return;
+  const verifiedUid = isValidAccountUid(ownerKey) ? ownerKey.trim() : null;
+  const cacheScope = verifiedUid || 'public';
+  const cacheKey = `ytjs:stream_url:v3:${cacheScope}:${cleanId}`;
+  apiCache.delete(cacheKey);
+}
+
 export async function resolveInnertubeAudioStream(
   videoId: string,
   ownerKey?: string | null
@@ -4273,6 +4284,14 @@ export async function resolveInnertubeAudioStream(
     };
   }
 
+  const inflightKey = cacheKey;
+  const existing = ytStreamInflight.get(inflightKey);
+  if (existing) {
+    console.log('[PlaybackTiming] YT stream dedupe hit', { videoId: cleanId, ownerScope: cacheScope });
+    return existing;
+  }
+
+  const runResolve = async (): Promise<ResolvedServerYtmStream> => {
   try {
     let lastClientError = '';
     let sessionLookupMs = 0;
@@ -4490,6 +4509,14 @@ export async function resolveInnertubeAudioStream(
       ok: false,
       error: String(err?.message || 'Unable to extract YouTube audio stream on server.'),
     };
+  }
+  }; // end runResolve
+
+  ytStreamInflight.set(inflightKey, runResolve());
+  try {
+    return await ytStreamInflight.get(inflightKey)!;
+  } finally {
+    ytStreamInflight.delete(inflightKey);
   }
 }
 
